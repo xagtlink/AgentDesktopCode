@@ -128,6 +128,7 @@ test('rotates trusted root and stages verified archive for each desktop platform
   }
 });
 
+
 test('Windows verifier stages signed archives, checks rollout and rechecks withdrawal before commitment', async t => {
   const repo = await repository(t);
   const options = { ...repo.options({ ...repo.installed, platform: 'windows' }), cohort: '12'.repeat(16) };

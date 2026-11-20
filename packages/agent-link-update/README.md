@@ -1,4 +1,4 @@
-# Agent Link update verification prototype
+# Agent Link update verification
 
 This package verifies a signed `link-release/1` record and stages the archive it
 names. Both files are TUF targets. The archive length and SHA-256 in the release
