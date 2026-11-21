@@ -1455,12 +1455,16 @@ export class LocalTaskAccess {
       if (name === 'limit' && /^[1-9][0-9]?$/.test(value) && Number(value) <= (transcript ? 20 : 50)) continue;
       if (transcript && name === 'before' && /^[1-9][0-9]{0,14}$/.test(value)) continue;
       if (transcript && name === 'after' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
+      // Long-poll hold (seconds); the bridge caps it at 8 — under the 12 s
+      // transport read timeout.
+      if (transcript && name === 'wait' && /^[1-8]$/.test(value)) continue;
       if (!transcript && name === 'cursor' && /^[A-Za-z0-9_-]{1,1024}$/.test(value)) continue;
       if (!transcript && name === 'q' && Buffer.byteLength(value) <= 200) continue;
       fail('INVALID_REQUEST', 400);
     }
     if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
     if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
+    if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
   }
 
   private static validateMessagesQuery(query: string): void {
