@@ -397,6 +397,11 @@ def main() -> int:
     #               even starts; reaching here means the mode changed without
     #               a reshim — treat as open.
     mode = "phone" if os.environ.get("AGENT_LINK_TASK") else agent_mode(agent)
+    # Launch-picked 授权模式 rides the spawn env and overrides both defaults:
+    # a phone session can pin workspace confinement or open abstention.
+    override = os.environ.get("AGENT_LINK_MODE", "")
+    if override in ("workspace", "phone", "open"):
+        mode = override
     if mode in ("open", "unmanaged"):
         return 0
     if mode == "workspace":

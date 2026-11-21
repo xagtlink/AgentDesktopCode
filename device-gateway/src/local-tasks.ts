@@ -888,11 +888,23 @@ export class LocalTaskAccess {
             || parsed.sizeBytes <= 0 || parsed.sizeBytes > 20 * 1024 * 1024
             || !/^[a-f0-9]{64}$/.test(asText(parsed.sha256))) fail('INVALID_MATERIAL', 400);
         const target = parsed.target;
-        if (!isRecord(target) || Object.keys(target).length !== 1
-            || typeof target.taskId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.taskId)) {
+        if (!isRecord(target)) fail('INVALID_REQUEST', 400);
+        if (typeof target.taskId === 'string' && Object.keys(target).length === 1) {
+          // Message-bound upload: pinned to one existing task, authorized as
+          // an interaction on that conversation.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.taskId)) fail('INVALID_REQUEST', 400);
+          await this.auth.authorizeLocal(token, backend, target.taskId, 'INTERACT');
+        } else if (typeof target.projectId === 'string' && typeof target.engineId === 'string'
+            && Object.keys(target).length === 2) {
+          // Launch-bound upload: the consuming task is spawned later, so the
+          // pin is the project and the authority is launch — same grant a
+          // create call needs.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.projectId)
+              || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.engineId)) fail('INVALID_REQUEST', 400);
+          await this.auth.authorizeLaunch(token, backend, target.projectId, target.engineId);
+        } else {
           fail('INVALID_REQUEST', 400);
         }
-        await this.auth.authorizeLocal(token, backend, target.taskId, 'INTERACT');
         const suffix = '-begin';
         if (key !== clientKey + suffix || parsed.requestKey !== key) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
         wkey = sourceKey + suffix;
@@ -1493,7 +1505,7 @@ export class LocalTaskAccess {
     // model/effort are optional per-task selections; exact() is strict both
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
-    const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, linkFile: _f,
+    const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
       adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
@@ -1518,6 +1530,13 @@ export class LocalTaskAccess {
       if (body.context !== undefined) {
         if (typeof body.context !== 'number' || !Number.isInteger(body.context) || body.context <= 0 || body.context > 4000000) fail('INVALID_REQUEST', 400);
         parsed.context = body.context;
+      }
+      // Launch-picked 授权模式 — same enum the bridge/hook postures use:
+      // workspace confines, phone asks, open abstains. Forwarded verbatim;
+      // the worker re-validates at spawn.
+      if (body.accessMode !== undefined) {
+        if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open') fail('INVALID_REQUEST', 400);
+        parsed.accessMode = body.accessMode;
       }
       if (!office) {
         // Session adoption/handoff: adoptSessionId names a vendor session file
@@ -1548,6 +1567,30 @@ export class LocalTaskAccess {
       if (body.sharedSession !== true || office || body.linkFile !== undefined
           || parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('INVALID_REQUEST', 400);
       parsed.sharedSession = true;
+    }
+    // Launch-bound materials: same shape contract as message materials, but
+    // pins go to the project — the task being spawned does not exist yet.
+    if (isRecord(body) && body.materials !== undefined) {
+      if (office || !Array.isArray(body.materials)
+          || body.materials.length === 0 || body.materials.length > 8) {
+        fail('INVALID_REQUEST', 400);
+      }
+      const mats: Json[] = [];
+      const seen = new Set<string>();
+      for (const item of body.materials) {
+        if (!isRecord(item)) fail('INVALID_REQUEST', 400);
+        const m = exact(item, 'materialRef', 'sha256', 'role');
+        const ref = asText(m.materialRef);
+        if (!ref.startsWith('material://')
+            || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(ref.substring(11))
+            || !/^[a-f0-9]{64}$/.test(asText(m.sha256))
+            || !/^[A-Z_]{1,40}$/.test(asText(m.role)) || seen.has(ref)) {
+          fail('INVALID_REQUEST', 400);
+        }
+        seen.add(ref);
+        mats.push({ materialRef: ref, sha256: m.sha256, role: m.role });
+      }
+      parsed.materials = mats;
     }
     if (office && engine !== 'macos') fail('LOCAL_PROFILE_NOT_SUPPORTED', 409);
     let attachment: FileAttachment | undefined;
