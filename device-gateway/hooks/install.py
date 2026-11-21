@@ -82,8 +82,17 @@ def stage() -> Path:
 
 
 def hook_command(agent: str) -> str:
-    # The interpreter may live inside the signed Agent Link app bundle.
-    return f'{shlex.quote(sys.executable)} -B {shlex.quote(str(STAGED))} {agent}'
+    # /bin/sh shim: a CLI session whose engine sits in the "不接管" mode exits
+    # on one stat (~2ms) — the bundled Python interpreter never starts, so an
+    # unmanaged desktop/terminal call pays nothing. The bridge marks its own
+    # spawned sessions AGENT_LINK_TASK; those always exec the real hook
+    # because the phone channel's gate lives inside it.
+    # The interpreter itself may live inside the signed Agent Link app bundle.
+    inner = f'{shlex.quote(sys.executable)} -B {shlex.quote(str(STAGED))} {agent}'
+    skip = f'$HOME/.agent-gateway/cli-hook-skip-{agent}'
+    shell = (f'[ -z "$AGENT_LINK_TASK" ] && [ -f "{skip}" ] && exit 0; '
+             f'exec {inner}')
+    return f'/bin/sh -c {shlex.quote(shell)}'
 
 
 AGENTS = {

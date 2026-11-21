@@ -213,19 +213,22 @@ def permission_question(payload: dict, tool_input: dict, fallback: str) -> str:
 
 
 def agent_mode(agent: str) -> str:
-    """Owner-picked permission posture from ~/.agent-gateway/agent-modes.json
-    (Agent Link popover). "phone" asks the phone for risky calls. "workspace"
-    is OUR deterministic confinement: this script denies calls that touch
-    user files outside the project (the spawned OS sandbox is only a
-    backstop). "open" abstains — nothing decides."""
+    """Owner-picked CLI-session posture from ~/.agent-gateway/agent-modes.json
+    (Agent Link popover's CLI 会话权限 menu — owner-run sessions only; spawned
+    phone sessions never reach this). "phone" asks the phone for risky calls.
+    "workspace" is OUR deterministic confinement: this script denies calls
+    that touch user files outside the project (the spawned OS sandbox is only
+    a backstop). "open"/"unmanaged" abstain — nothing decides. CLI interception
+    is opt-in: an absent or unreadable modes file defaults to unmanaged so a
+    corrupted state can never hijack a desktop or terminal session."""
     try:
         modes = json.loads((Path.home() / ".agent-gateway" / "agent-modes.json").read_text())
         mode = modes.get(agent)
-        if mode in ("workspace", "open"):
+        if mode in ("workspace", "open", "phone"):
             return mode
     except (OSError, ValueError, AttributeError):
         pass
-    return "phone"
+    return "unmanaged"
 
 
 # Credential dirs stay out of reach even in modes that otherwise ignore
@@ -379,15 +382,22 @@ def main() -> int:
     except (OSError, ValueError):
         pass  # no state file — cooperative mode stays on
 
-    # Per-agent posture — the decision is OURS, never the engine's:
-    #   open      → abstain; the call proceeds (spawned with full access).
+    # Two channels. The bridge marks ITS spawned sessions AGENT_LINK_TASK —
+    # those are the phone channel: the phone is the gate by design and the
+    # CLI modes file is never consulted. Everything without the marker is an
+    # owner-run CLI session (terminal, desktop app) governed by the CLI
+    # 会话权限 modes:
+    #   open      → abstain; the call proceeds.
     #   workspace → deterministic deny when the call reaches user content
     #               outside the project; PermissionRequest escalations deny
     #               too. Otherwise abstain — the OS sandbox argv backstops
     #               writes the heuristic could miss.
     #   phone     → the phone card decides below.
-    mode = agent_mode(agent)
-    if mode == "open":
+    #   unmanaged → same as open but the /bin/sh shim exits before Python
+    #               even starts; reaching here means the mode changed without
+    #               a reshim — treat as open.
+    mode = "phone" if os.environ.get("AGENT_LINK_TASK") else agent_mode(agent)
+    if mode in ("open", "unmanaged"):
         return 0
     if mode == "workspace":
         if event == "PermissionRequest" or not workspace_ok(tool_input, cwd):
