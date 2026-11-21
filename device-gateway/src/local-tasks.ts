@@ -1458,6 +1458,9 @@ export class LocalTaskAccess {
       // Long-poll hold (seconds); the bridge caps it at 8 — under the 12 s
       // transport read timeout.
       if (transcript && name === 'wait' && /^[1-8]$/.test(value)) continue;
+      // Echo of the live tail's seq — lets a long-poll return only when the
+      // spawned session's streaming row actually changed.
+      if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       if (!transcript && name === 'cursor' && /^[A-Za-z0-9_-]{1,1024}$/.test(value)) continue;
       if (!transcript && name === 'q' && Buffer.byteLength(value) <= 200) continue;
       fail('INVALID_REQUEST', 400);
