@@ -1804,7 +1804,22 @@ export class LocalTaskAccess {
         try {
           const result = await this.source(backend, 'GET', `/task-requests/${r.sourceKey}`);
           if (result.status === 200) {
-            await this.acceptLaunch(r, result);
+            const op = result.data;
+            if (isRecord(op) && 'result' in op) {
+              // worker-local-op/1 envelopes nest the launch reply under
+              // `result` — the direct POST returns it at top level, so the
+              // binding check must run on the unwrapped object or every
+              // replay fails LOCAL_BINDING_MISMATCH. A null result means the
+              // op is still in flight; a terminal REJECTED maps to the record.
+              if (isRecord(op.result)) {
+                await this.acceptLaunch(r, { status: result.status, data: op.result });
+              } else if (op.state === 'REJECTED') {
+                r.code = typeof op.code === 'string' ? op.code : 'LAUNCH_REJECTED';
+                r.state = 'REJECTED';
+              }
+            } else {
+              await this.acceptLaunch(r, result);
+            }
           } else if (result.status !== 404) {
             r.code = isRecord(result.data) && typeof result.data.code === 'string'
               ? result.data.code : 'LOCAL_REPLY_UNCONFIRMED';
