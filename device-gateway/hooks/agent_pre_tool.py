@@ -16,6 +16,10 @@ Session auto-approve: ~/.agent-gateway/auto-{session_id} marker file.
 Usage: agent_pre_tool.py <agent>     (agent = claude, codex, ...)
 """
 
+# `X | Y` annotations appear in signatures below; keep them lazy so the hook
+# still loads on the 3.8/3.9 system pythons old macOS CLTs ship.
+from __future__ import annotations
+
 import json
 import os
 import subprocess
