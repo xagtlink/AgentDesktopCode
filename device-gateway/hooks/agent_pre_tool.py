@@ -45,8 +45,18 @@ HARMLESS = {
 }
 
 
+# Newer claude builds (2.1.x desktop/cowork) emit lowercase tool names —
+# exec/write/edit/read/get_output. A case-sensitive RISKY whitelist misses
+# every one of them, which silently allows writes in phone mode. Match on the
+# lowercased name so both dialects ask.
+RISKY_LOWER = {"write", "edit", "multiedit", "notebookedit", "bash", "exec",
+               "shell", "apply_patch", "patch", "webfetch", "websearch"}
+
+
 def worth_asking(agent: str, tool: str) -> bool:
     if tool.startswith("mcp__") or tool.startswith("MCP:"):
+        return True
+    if tool.lower() in RISKY_LOWER:
         return True
     if agent in RISKY:
         return tool in RISKY[agent]
@@ -432,8 +442,12 @@ def main() -> int:
         return 0  # no paired phone — desktop dialog handles it
 
     # PermissionRequest payloads carry no tool_use_id — pid keeps concurrent
-    # requests in the same turn from colliding on one approval id.
-    approval_id = f"{agent}-{tool_use_id or str(os.getpid())}-{int(time.time() * 1000)}"[:128]
+    # requests in the same turn from colliding on one approval id. The gateway
+    # validates approvalId as [A-Za-z0-9._-]; claude tool ids carry ':0#' etc,
+    # so anything outside the charset folds to '-'.
+    raw_tid = tool_use_id or str(os.getpid())
+    safe_tid = "".join(c if c.isalnum() or c in "._-" else "-" for c in raw_tid)
+    approval_id = f"{agent}-{safe_tid}-{int(time.time() * 1000)}"[:128]
     question = question_for(tool, tool_input if isinstance(tool_input, dict) else {})
     shown_input = tool_input
     if event == "PermissionRequest":
