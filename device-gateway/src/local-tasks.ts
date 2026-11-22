@@ -823,6 +823,25 @@ export class LocalTaskAccess {
       return { status: 200, body: { ...out, backendStoreId: backend } };
     }
 
+    // Discovered-session signals: pause/resume/stop the live CLI process
+    // behind a session row. Gated like history — a device that may adopt
+    // this backend's sessions may also signal the ones it sees running.
+    if (method === 'POST' && p.length === 5 && p[1] === 'history'
+        && p[2] === 'sessions' && p[4] === 'commands') {
+      if (!(d.actions ?? []).includes('LAUNCH')
+          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+        fail('DEVICE_SCOPE_DENIED', 403);
+      }
+      const parsed = exact(body, 'requestKey', 'intent', 'engine');
+      if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
+      const intent = text(parsed, 'intent');
+      if (!['PAUSE', 'RESUME', 'STOP'].includes(intent)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
+      if ('engine' in parsed) text(parsed, 'engine');
+      const out = this.ok(await this.source(
+        backend, 'POST', `/history/sessions/${p[3]}/commands`, parsed, key ?? undefined));
+      return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
+    }
+
     // Session side-questions: the same detached read-only Q&A as task
     // questions, but the context is a vendor session file, not a live task.
     // Gated like history — adoption and session questions are launch acts.
