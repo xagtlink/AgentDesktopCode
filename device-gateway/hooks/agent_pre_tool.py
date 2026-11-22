@@ -429,7 +429,13 @@ def main() -> int:
                             "仅限工作区模式：不碰工作区外的用户文件。"))
         return 0
 
-    asking = event == "PermissionRequest" or worth_asking(agent, tool)
+    # Codex phone posture runs workspace-write + approval_policy=on-request:
+    # in-workspace calls execute under the sandbox unasked, and out-of-work
+    # escalations arrive as PermissionRequest. Asking on PreToolUse too would
+    # double-prompt the same escalation, and with the hook dead the OS
+    # sandbox still confines — fail closed, not open.
+    asking = (event == "PermissionRequest"
+              or (agent != "codex" and worth_asking(agent, tool)))
     # Gemini marks MCP calls by mcp_context presence, not a name prefix.
     if not asking and agent == "gemini" and payload.get("mcp_context"):
         asking = True
