@@ -412,6 +412,15 @@ def main() -> int:
     override = os.environ.get("AGENT_LINK_MODE", "")
     if override in ("workspace", "phone", "open"):
         mode = override
+    # Our own bridge MCP tools (files_stage / ask_user / ask_user_check) — the
+    # card or staged file IS the user-facing surface, so the call itself is
+    # always allowed, in every mode including workspace. Headless claude
+    # auto-denies unapproved MCP tools; without this the phone could never be
+    # asked anything. Owner-run sessions never get the files MCP injected, so
+    # this branch is unreachable outside phone-spawned tasks.
+    if tool.startswith(("mcp__files__", "files__", "files.")):
+        print(approve_out(agent, event))
+        return 0
     if mode in ("open", "unmanaged"):
         return 0
     if mode == "workspace":
