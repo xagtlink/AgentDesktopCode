@@ -582,7 +582,7 @@ export class LocalTaskAccess {
       operation: r.operation,
       state: r.state,
     };
-    if (r.operation?.startsWith('GRAPHICS_') || ['STOP','PAUSE','RESUME','CONTINUE'].includes(r.operation ?? '')) {
+    if (r.operation?.startsWith('GRAPHICS_') || ['STOP','PAUSE','RESUME','CONTINUE','ACCESS_MODE'].includes(r.operation ?? '')) {
       out.sourceRequestKey = r.sourceKey;
     }
     if (r.taskId !== undefined) out.taskId = r.taskId;
@@ -1942,7 +1942,7 @@ export class LocalTaskAccess {
     // worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, linkFile: _f, materials: _ma, ...r }) => r)(body) : body;
     const parsed = exact(rest,
-      ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys']
+      ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys', 'accessMode']
         : response ? ['requestKey', 'response', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']
         : question ? ['requestKey', 'question', 'engine']
         : ['requestKey', 'kind', 'content', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']));
@@ -1969,11 +1969,16 @@ export class LocalTaskAccess {
     if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
     const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : question ? 'QUESTION' : text(parsed, 'kind');
     const action = stop ? 'CONTROL' : response ? 'APPROVE' : 'INTERACT';
-    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE'].includes(operation))
+    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE', 'ACCESS_MODE'].includes(operation))
         || (!stop && !response && !question && !['NATIVE_STEER', 'NATIVE_FOLLOW_UP'].includes(operation))) {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
     if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
+      fail('INVALID_REQUEST', 400);
+    }
+    if ('accessMode' in parsed
+        && (operation !== 'ACCESS_MODE'
+            || !['workspace', 'phone', 'open'].includes(parsed.accessMode as string))) {
       fail('INVALID_REQUEST', 400);
     }
     if ('sealedUploadKeys' in parsed
