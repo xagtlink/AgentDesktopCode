@@ -816,6 +816,16 @@ internal sealed class LinkHost : IDisposable
                     return new(true, Data: await managed.HistoryReadAsync(
                         histArgs["engine"]?.GetValue<string>() ?? "",
                         histArgs["file"]?.GetValue<string>(), cancellation));
+                case "agentSessionList" when request.Id is { } slKey:
+                    return new(true, Data: await managed.SessionListAsync(slKey, cancellation));
+                case "agentSessionTranscript" when request.Id is { } trKey && request.Args is { } trArgs:
+                    return new(true, Data: await managed.SessionTranscriptAsync(trKey,
+                        trArgs["sessionId"]?.GetValue<string>(), trArgs, cancellation));
+                case "agentSessionSend" when request.Id is { } ssKey && request.Args is { } ssArgs:
+                    return new(true, Data: await managed.SessionSendAsync(ssKey,
+                        ssArgs["sessionId"]?.GetValue<string>(),
+                        ssArgs["text"]?.GetValue<string>(),
+                        ssArgs["requestKey"]?.GetValue<string>(), cancellation));
                 case "devices":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
                 case "localScheduleGrant" or "setLocalScheduleGrant":

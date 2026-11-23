@@ -1,0 +1,58 @@
+{
+  "generatedAt": "2026-11-21T11:09:12.238Z",
+  "generator": "esbuild 0.28.2",
+  "dependencies": {
+    "markdown-it": "15.0.3",
+    "highlight.js": "11.12.0",
+    "esbuild": "0.28.2"
+  },
+  "inputs": [
+    {
+      "path": "src/transcript.js",
+      "sha256": "0d511332171826e9f0a0689c65bca8317543bf5982b3d7fa0746f67e36856568"
+    },
+    {
+      "path": "src/render.js",
+      "sha256": "0bd41aed1dda8c9f76328899376680f79c630653b64e17674a877ea56b7d5531"
+    },
+    {
+      "path": "src/rich-fences.js",
+      "sha256": "0852613006a83fbd9aebc42d107b36ad23170c3304a1507b78a0a1d3e3644a33"
+    },
+    {
+      "path": "src/transcript.css",
+      "sha256": "bed2033ae58c65520b44bcd46ac9299e29ccf0244e5e4b2b79d0587da7de1e96"
+    },
+    {
+      "path": "src/index.html",
+      "sha256": "5cbb05da0e938068d943643d252dcf864385f269ad51a4e7210b9cce7ac16de9"
+    }
+  ],
+  "outputs": [
+    {
+      "path": "index.html",
+      "sha256": "5cbb05da0e938068d943643d252dcf864385f269ad51a4e7210b9cce7ac16de9"
+    },
+    {
+      "path": "transcript.js",
+      "sha256": "59de0869aed25c8283c4c4bdbfbe140d9e78bb63613c008b07dbe6ce87ac951a"
+    },
+    {
+      "path": "transcript.css",
+      "sha256": "bed2033ae58c65520b44bcd46ac9299e29ccf0244e5e4b2b79d0587da7de1e96"
+    },
+    {
+      "path": "LICENSE.markdown-it.txt",
+      "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473"
+    },
+    {
+      "path": "LICENSE.highlight-js.txt",
+      "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490"
+    }
+  ],
+  "licenses": [
+    "markdown-it 15.0.3 — MIT License — https://github.com/markdown-it/markdown-it",
+    "highlight.js 11.12.0 — BSD-3-Clause License — https://github.com/highlightjs/highlight.js",
+    "esbuild 0.28.2 — MIT License — https://github.com/evanw/esbuild (build tool only, not shipped)"
+  ]
+}

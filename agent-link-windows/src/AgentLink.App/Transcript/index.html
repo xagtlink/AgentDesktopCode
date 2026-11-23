@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src agent-transcript:; style-src agent-transcript:; img-src 'none'; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
+<title>transcript</title>
+<link rel="stylesheet" href="agent-transcript://bundle/transcript.css">
+</head>
+<body>
+<main id="transcript" role="feed" aria-label="会话正文"></main>
+<div id="running" class="running" hidden><span class="running-dot" aria-hidden="true"></span>来源正在处理 · 等待后续内容</div>
+<div id="toast" class="toast" role="status"></div>
+<script src="agent-transcript://bundle/transcript.js"></script>
+</body>
+</html>

@@ -607,8 +607,16 @@ public partial class LinkWindow : Window
                 Content = "查看…", Padding = new Thickness(10, 2, 10, 2), MinHeight = 26,
                 HorizontalAlignment = HorizontalAlignment.Right,
             };
+            var sessButton = new Button
+            {
+                Content = "会话…", Padding = new Thickness(10, 2, 10, 2), MinHeight = 26,
+                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 6, 0),
+            };
             DockPanel.SetDock(histButton, Dock.Right);
+            DockPanel.SetDock(sessButton, Dock.Right);
             histRow.Children.Add(histButton);
+            histRow.Children.Add(sessButton);
+            sessButton.Click += (_, _) => new SessionsWindow(this, agent).Show();
             histRow.Children.Add(new TextBlock
             {
                 Text = "历史会话  ", FontWeight = FontWeights.SemiBold, FontSize = 11,
