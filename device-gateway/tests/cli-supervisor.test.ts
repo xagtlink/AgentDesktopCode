@@ -30,12 +30,23 @@ const fakeChild = (): ChildProcess => {
 describe('cli presence detection', () => {
   it('finds engines whose binaries exist in the scanned dirs', () => {
     const dir = tmp();
+    // Scan isolation: this machine really does have whitelisted CLIs under
+    // the well-known roots — the assertion is about the scanned dir only.
+    const oldAppdata = process.env.APPDATA;
+    const oldLocal = process.env.LOCALAPPDATA;
+    const oldUser = process.env.USERPROFILE;
+    delete process.env.APPDATA;
+    delete process.env.LOCALAPPDATA;
+    delete process.env.USERPROFILE;
     try {
       const names = process.platform === 'win32' ? ['pi.cmd', 'codex.cmd'] : ['pi', 'codex'];
       for (const name of names) writeFileSync(join(dir, name), 'x');
       expect(detectLocalClis(['pi', 'codex', 'claude'], [dir])).toEqual(['pi', 'codex']);
       expect(cliPresent('claude', [dir])).toBe(false);
     } finally {
+      if (oldAppdata !== undefined) process.env.APPDATA = oldAppdata;
+      if (oldLocal !== undefined) process.env.LOCALAPPDATA = oldLocal;
+      if (oldUser !== undefined) process.env.USERPROFILE = oldUser;
       rmSync(dir, { recursive: true, force: true });
     }
   });
