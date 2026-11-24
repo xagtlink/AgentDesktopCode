@@ -133,8 +133,10 @@ it('fails digest mismatch, over-declared bodies, unknown streams and a third str
   sock.feed(open({ streamId: '4', declaredTotalLength: '5' }));
   sock.feed(open({ streamId: '5', declaredTotalLength: '5' }));
   await until(() => sock.frames().filter(f => f.type === 'ERROR').length >= 3, 'stream cap');
+  // A full box is capacity exhaustion, not an oversized frame — the
+  // codes must stay distinct so the client shows 繁忙, not 过大.
   expect(sock.frames().filter(f => f.type === 'ERROR')[2])
-    .toMatchObject({ code: 'RELAY_FRAME_TOO_LARGE', streamId: '5' });
+    .toMatchObject({ code: 'RELAY_CAPACITY_EXHAUSTED', streamId: '5' });
   sock.close();
   await running;
 });

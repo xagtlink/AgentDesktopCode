@@ -8,7 +8,9 @@ it('decodes + validates each frame kind and parses decimal-string fields', () =>
   expect(auth.type).toBe('AUTH');
   const open = frame({ type: 'OPEN', streamId: '7', serviceId: 'svc', operation: 'pac.read',
     requestKey: 'k', declaredTotalLength: '42' });
-  expect(open._streamId).toBe(7);
+  // 62-bit ids arrive as decimal strings and must not collapse to a
+  // lossy number (accept-62-bit-streamIds change).
+  expect(open._streamId).toBe('7');
   expect(open._declaredTotal).toBe(42);
   const data = frame({ type: 'DATA', streamId: '7', direction: 'PHONE_TO_PC',
     sequence: '1', offset: '0', bodyLength: '3', bytes: Buffer.from('abc').toString('base64') });

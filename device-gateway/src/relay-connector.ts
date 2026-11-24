@@ -287,8 +287,16 @@ export class PacConnector {
   }
 
   private async onOpen(ws: RelaySocket, frame: RelayFrame): Promise<void> {
-    if (this.streams.size >= MAX_STREAMS
-        || protocol.num(frame.declaredTotalLength ?? '0', 'declaredTotalLength') > MAX_ENVELOPE_BYTES) {
+    // Stream admission and envelope size are different verdicts: a full
+    // box answers CAPACITY_EXHAUSTED (busy, retry later) — only an
+    // over-sized declared request is FRAME_TOO_LARGE.
+    if (this.streams.size >= MAX_STREAMS) {
+      ws.send(protocol.encode(protocol.errorFrame(
+        'RELAY_CAPACITY_EXHAUSTED', 'connector stream bound reached',
+        { streamId: String(frame.streamId) })));
+      return;
+    }
+    if (protocol.num(frame.declaredTotalLength ?? '0', 'declaredTotalLength') > MAX_ENVELOPE_BYTES) {
       ws.send(protocol.encode(protocol.errorFrame(
         'RELAY_FRAME_TOO_LARGE', 'PAC request exceeds connector bound',
         { streamId: String(frame.streamId) })));
