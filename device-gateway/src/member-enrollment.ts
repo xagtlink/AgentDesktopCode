@@ -318,6 +318,44 @@ export class MemberEnrollment {
     this.save(next);
   }
 
+  /** Redeem a member-minted pair ticket a phone presented on the direct
+   *  listener — the relay ingress used to carry the member attestation;
+   *  on LAN/Tailscale there is none, so the center's atomic introspect
+   *  substitutes for it. The response triple is cross-checked against the
+   *  live session: a ticket minted for another device or member can never
+   *  authorize this host's pairing. */
+  async introspectPairTicket(ticket: string): Promise<Json> {
+    if (typeof ticket !== 'string' || !/^pair-[A-Za-z0-9_-]{32,64}$/.test(ticket)) {
+      fail('INVALID_REQUEST', 400);
+    }
+    const session = this.saved;
+    if (this.closed || session === undefined || this.current() === undefined) {
+      fail('MEMBER_SESSION_REQUIRED', 503);
+    }
+    let { ok, status, value } = await this.request(session.origin,
+      '/pair-tickets/introspect', { ticket }, session.bearer);
+    if (status === 401) {
+      await this.refresh().catch(() => { /* a dead family stays dead */ });
+      // rotate() already fences member/workspace/instance identity — a
+      // fresh row only needs the new bearer, not the old session id.
+      const rotated = this.saved;
+      if (rotated === undefined) return fail('MEMBER_SESSION_REQUIRED', 503);
+      ({ ok, value } = await this.request(rotated.origin,
+        '/pair-tickets/introspect', { ticket }, rotated.bearer));
+    }
+    if (!ok) {
+      fail(isRecord(value) && typeof value.code === 'string' && value.code.length <= 64
+        ? value.code : 'PAIR_TICKET_INVALID', 403);
+    }
+    if (value.schemaVersion !== 'member-pair-ticket/1'
+        || value.instanceId !== session.instanceId
+        || value.memberId !== session.memberId
+        || value.workspaceId !== session.workspaceId) {
+      fail('PAIR_TICKET_INVALID', 403);
+    }
+    return value;
+  }
+
   async logout(): Promise<Json> {
     const session = this.saved;
     this.generation++;

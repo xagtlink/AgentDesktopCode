@@ -146,6 +146,146 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
   }
 });
 
+it('free member holds the directory row — RELAY_NOT_ENTITLED polls, origins flow, upgrade links', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-relay-free-'));
+  try {
+    const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'pac-device-key.json')));
+    const sockets: FakeSocket[] = [];
+    const memberCalls: { method: string; path: string; body: Record<string, unknown> }[] = [];
+    let paid = false;
+    let origins = ['https://lan.test:60899', 'https://tail.test:60899'];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+      memberCalls.push({ method: String(init?.method ?? 'GET'), path: url.pathname, body });
+      if (url.pathname === '/api/daily/v1/member/relay/devices/challenges') {
+        return Response.json({ challengeId: 'ch-1', nonce: 'nonce-1', expiresAt: 1735689600 });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/devices/proofs') {
+        return Response.json({ relayServiceId: 'svc-1', relayTarget: { ...pacRelay } });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/services/svc-1/origins') {
+        expect(init?.method).toBe('PUT');
+        return Response.json({ serviceId: 'svc-1', origins: body.origins });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/assignments') {
+        if (!paid) return Response.json({ code: 'RELAY_NOT_ENTITLED' }, { status: 403 });
+        return Response.json({ assignmentId: 'asg-1' });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/tickets') {
+        return Response.json({ ticket: 'ticket-1', endpoint: 'https://node.test' });
+      }
+      throw new Error('unexpected member call ' + init?.method + ' ' + url.pathname);
+    };
+
+    const member = new MemberEnrollment(sessionFile(dir), 'install-1', () => {}, fetcher);
+    const sleeps: number[] = [];
+    const relay = new MemberRelay({
+      member, deviceKeys, relayOrigin: 'https://127.0.0.1:9',
+      trust: { ...pacRelay, certificatePem: pem },
+      dialOrigins: () => origins, directoryPollMs: 5_000,
+      fetcher,
+      connect: async () => {
+        const sock = new FakeSocket();
+        sockets.push(sock);
+        setTimeout(() => sock.feed({ type: 'AUTH_OK', sessionId: 's-1', assignmentId: 'asg-1',
+          routeEpoch: '1', expiresAt: '9' }), 1);
+        return sock;
+      },
+      // Instant resolve would starve the event loop's timer phase — the
+      // directory poll must still yield once per iteration.
+      sleep: async (ms) => { sleeps.push(ms); await new Promise((r) => setTimeout(r, 0)); },
+    });
+    relay.start();
+
+    // The data plane refuses but the consent-registered directory row
+    // stands — the lane reports DIRECTORY, not ERROR, and no route leaks.
+    await until(() => relay.status().state === 'DIRECTORY', 'directory phase');
+    expect(relay.status()).toMatchObject({ detail: 'RELAY_NOT_ENTITLED' });
+    expect(relay.status().route).toBeUndefined();
+    await until(() => memberCalls.some(
+      (c) => c.method === 'PUT' && c.path.endsWith('/services/svc-1/origins')), 'origins push');
+    const push = memberCalls.find((c) => c.method === 'PUT')!;
+    expect(push.body).toEqual({ origins: ['https://lan.test:60899', 'https://tail.test:60899'] });
+    expect(sleeps).toContain(5_000);
+
+    // Repeated directory polls dedupe the same address set — one PUT only.
+    await until(() => memberCalls.filter(
+      (c) => c.path.endsWith('/assignments')).length >= 3, 'directory polls');
+    expect(memberCalls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+
+    // Entitlement upgrade: the next poll links without a restart.
+    paid = true;
+    await until(() => relay.status().state === 'LINKED', 'link after upgrade');
+    await until(() => sockets[0]?.frames().some((f) => f.type === 'AUTH') === true, 'AUTH');
+    relay.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('pushes changed origins while the lane is linked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-relay-origins-'));
+  try {
+    const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'pac-device-key.json')));
+    const memberCalls: { method: string; path: string; body: Record<string, unknown> }[] = [];
+    let origins = ['https://lan.test:60899'];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+      memberCalls.push({ method: String(init?.method ?? 'GET'), path: url.pathname, body });
+      if (url.pathname === '/api/daily/v1/member/relay/devices/challenges') {
+        return Response.json({ challengeId: 'ch-1', nonce: 'nonce-1', expiresAt: 1735689600 });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/devices/proofs') {
+        return Response.json({ relayServiceId: 'svc-1', relayTarget: { ...pacRelay } });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/services/svc-1/origins') {
+        return Response.json({ serviceId: 'svc-1', origins: body.origins });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/assignments') {
+        return Response.json({ assignmentId: 'asg-1' });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/tickets') {
+        return Response.json({ ticket: 'ticket-1', endpoint: 'https://node.test' });
+      }
+      throw new Error('unexpected member call ' + url.pathname);
+    };
+    const member = new MemberEnrollment(sessionFile(dir), 'install-1', () => {}, fetcher);
+    const relay = new MemberRelay({
+      member, deviceKeys, relayOrigin: 'https://127.0.0.1:9',
+      trust: { ...pacRelay, certificatePem: pem },
+      dialOrigins: () => origins,
+      fetcher,
+      connect: async () => {
+        const sock = new FakeSocket();
+        setTimeout(() => sock.feed({ type: 'AUTH_OK', sessionId: 's-1', assignmentId: 'asg-1',
+          routeEpoch: '1', expiresAt: '9' }), 1);
+        return sock;
+      },
+      sleep: async () => {},
+    });
+    relay.start();
+    await until(() => relay.status().state === 'LINKED', 'link');
+    await until(() => memberCalls.some((c) => c.method === 'PUT'), 'initial origins push');
+    expect(memberCalls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+
+    // Devices.setAlternateOrigins fires originsChanged() on a DHCP/tailnet
+    // change — the directory row refreshes eagerly, still deduped.
+    origins = ['https://lan.test:60899', 'https://newtail.test:60899'];
+    relay.originsChanged();
+    await until(() => memberCalls.filter((c) => c.method === 'PUT').length === 2, 'origins refresh');
+    const push = memberCalls.filter((c) => c.method === 'PUT')[1]!;
+    expect(push.body).toEqual({ origins: ['https://lan.test:60899', 'https://newtail.test:60899'] });
+    relay.originsChanged();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(memberCalls.filter((c) => c.method === 'PUT')).toHaveLength(2);
+    relay.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('retries connection-admission failures only — certificate and read errors stay terminal', () => {
   const fetchFailed = (cause: unknown) => {
     const error = new TypeError('fetch failed');

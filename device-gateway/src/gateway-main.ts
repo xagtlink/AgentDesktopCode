@@ -867,6 +867,9 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const memberRelay = member !== undefined && deviceKeys !== undefined && opts.relayPort !== undefined
     ? new MemberRelay({
       member, deviceKeys, relayOrigin: `https://127.0.0.1:${opts.relayPort}`,
+      // The directory row carries the same dial candidates invites and
+      // mDNS advertise — setAlternateOrigins keeps the getter live.
+      dialOrigins: () => devices.dialOrigins(),
       trust: {
         personalHostId: host.id, storeId: host.storeId,
         certificateSha256: config.certificateSha256!,
@@ -1233,6 +1236,7 @@ export async function main(): Promise<void> {
       if (origins.join('|') === currentAlternates.join('|')) return;
       currentAlternates = origins;
       built.devices.setAlternateOrigins(origins);
+      built.memberRelay?.originsChanged();
       mdns.update({
         // Only an explicit pin overrides the per-interface A record —
         // refreshing with lan[0] would re-pin to whatever enumerates first

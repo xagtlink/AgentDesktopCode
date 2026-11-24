@@ -92,6 +92,10 @@ export interface GatewayAuth {
    * absent implementations fail closed.
    */
   memberRequest?(body: JsonObject, scope: ScopeRecord): MaybePromise<JsonObject>;
+  /** Non-destructive member-pairing replay check — true when a stored
+   *  member pairing already carries this request's fingerprint. Lets a
+   *  consumed pair ticket's retry skip a second introspection. */
+  memberRequestExists?(body: JsonObject): MaybePromise<boolean>;
   /** LAN Bonjour-discovered pairing — always PENDING until owner approval. */
   discoveryRequest?(body: JsonObject, scope: ScopeRecord): MaybePromise<JsonObject>;
   /** GET /personal/v1/pairing-requests/{id} (bearer = polling secret). */

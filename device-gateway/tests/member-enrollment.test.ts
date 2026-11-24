@@ -205,6 +205,80 @@ it('re-enrolls over an expired session file but fences a live one', async () => 
   }
 });
 
+it('redeems pair tickets under the bound session and cross-checks the triple', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-ticket-'));
+  try {
+    const file = join(dir, 'member-session.json');
+    writeFileSync(file, JSON.stringify({
+      origin, installationId: 'installation', sessionId: 'sess',
+      memberId: 'member', workspaceId: 'workspace', instanceId: 'instance',
+      bearer: 'bearer-fixture-1234567890', refresh: 'refresh-fixture-1234567890',
+      expiresAt: Date.now() + 300_000, refreshAt: Date.now() + 240_000,
+    }));
+    chmodSync(file, 0o600);
+    const ticket = 'pair-' + 'a'.repeat(43);
+    const bearers: (string | null)[] = [];
+    let instanceId = 'instance';
+    let introspects = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/pair-tickets/introspect')) {
+        introspects++;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        bearers.push(headers.Authorization ?? null);
+        expect(JSON.parse(String(init?.body))).toEqual({ ticket });
+        if (introspects === 1) return Response.json({ code: 'TOKEN_EXPIRED' }, { status: 401 });
+        return Response.json({ schemaVersion: 'member-pair-ticket/1',
+          memberId: 'member', workspaceId: 'workspace', instanceId, label: 'iPhone' });
+      }
+      if (url.pathname.endsWith('/oauth/token')) {
+        // The 401 rotates the family — the retry must carry the new bearer.
+        return Response.json({ ...token, accessToken: 'updated-access-fixture' });
+      }
+      throw Error('unexpected ' + url.pathname);
+    };
+    const member = new MemberEnrollment(file, 'installation', () => {}, fetcher);
+
+    // refreshAt is in the future so refresh() no-ops — put it in the past
+    // by rewriting the file so the 401 retry actually rotates.
+    writeFileSync(file, JSON.stringify({
+      origin, installationId: 'installation', sessionId: 'sess',
+      memberId: 'member', workspaceId: 'workspace', instanceId: 'instance',
+      bearer: 'bearer-fixture-1234567890', refresh: 'refresh-fixture-1234567890',
+      expiresAt: Date.now() + 300_000, refreshAt: Date.now() - 1,
+    }));
+    chmodSync(file, 0o600);
+    const rotated = new MemberEnrollment(file, 'installation', () => {}, fetcher);
+    const proof = await rotated.introspectPairTicket(ticket);
+    expect(proof).toMatchObject({ memberId: 'member', instanceId: 'instance', label: 'iPhone' });
+    expect(bearers).toEqual([
+      'Bearer bearer-fixture-1234567890', 'Bearer updated-access-fixture']);
+
+    // A response naming another instance can never authorize this host.
+    instanceId = 'other-device';
+    bearers.length = 0;
+    introspects = 1; // skip the 401 leg
+    await expect(rotated.introspectPairTicket(ticket))
+      .rejects.toMatchObject({ code: 'PAIR_TICKET_INVALID' });
+    instanceId = 'instance';
+
+    // Malformed tickets never reach the wire.
+    await expect(rotated.introspectPairTicket('not-a-ticket'))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(rotated.introspectPairTicket('pair-' + 'a'.repeat(10)))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    // No live session → the direct listener cannot attest anyone.
+    const anonymous = new MemberEnrollment(join(dir, 'missing.json'), 'installation',
+      () => {}, fetcher);
+    await expect(anonymous.introspectPairTicket(ticket))
+      .rejects.toMatchObject({ code: 'MEMBER_SESSION_REQUIRED' });
+    rotated.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('rejects device verification that points at a different origin', async () => {
   const fetcher: typeof fetch = async () =>
     Response.json({ ...device, verificationUri: 'https://elsewhere.test/member/device?userCode=ABCD-EFGH' }, { status: 201 });

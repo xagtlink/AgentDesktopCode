@@ -242,6 +242,26 @@ const memberPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonOb
 };
 
 /**
+ * Member-attested pairing on the direct listener: the phone minted a
+ * one-shot pair ticket at the center (member+instance bound, 120s) and
+ * presents it instead of the relay channel's implicit attestation. The
+ * device redeems it under its own agent session; the approved scope is
+ * the same local catalog. A lost first response means minting a fresh
+ * ticket — the consumed one can never be replayed by design.
+ */
+const ticketPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonObject> => {
+  if (ctx.member === undefined || ctx.auth.memberRequest === undefined) {
+    fail('OPERATION_NOT_ALLOWED', 403);
+  }
+  // Replay tolerance: a consumed ticket already approved this exact
+  // request — only a genuinely new pairing spends an introspection.
+  if (await ctx.auth.memberRequestExists?.(b) !== true) {
+    await ctx.member.introspectPairTicket(text(b, 'memberPairTicket'));
+  }
+  return ctx.auth.memberRequest(b, await localCatalogScope(ctx));
+};
+
+/**
  * LAN discovery pairing — the Bonjour-discovered phone has no sealed invite.
  * Whether the tap on 配对 is itself the owner's intent (auto-approve, the
  * product default) or must wait for an explicit owner decision (PENDING)
@@ -428,7 +448,8 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   if (path === '/personal/v1/pairing-requests' && method === 'POST') {
     rate(ctx, req);
     const b = exact(jsonBody(req),
-      'pairingRequestId', 'inviteId', 'inviteSecret', 'installationId', 'label', 'pollingSecretHash', 'member', 'discovery');
+      'pairingRequestId', 'inviteId', 'inviteSecret', 'installationId', 'label',
+      'pollingSecretHash', 'member', 'discovery', 'memberPairTicket');
     // Member-attested pairing: reaching the relay listener at all means the
     // member service authenticated the caller and routed it to this bound
     // host, so the channel itself is the grant — no sealed invitation. The
@@ -438,6 +459,16 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     // decided by Devices.pairingApprovalRequired (default auto-approve).
     // It is meaningless via relay (member attestation already applies).
     if (b.discovery !== undefined && req.relayIngress === true) fail('INVALID_REQUEST', 400);
+    // Direct-listener member attestation: the one-shot center ticket
+    // substitutes for the relay channel. It combines with nothing — no
+    // invite, no member marker, and it is meaningless via relay.
+    if (b.memberPairTicket !== undefined) {
+      if (req.relayIngress === true || b.member === true || b.discovery === true
+          || b.inviteId !== undefined || b.inviteSecret !== undefined) {
+        fail('INVALID_REQUEST', 400);
+      }
+      return { status: 202, body: await ticketPairing(ctx, b) };
+    }
     if (req.relayIngress === true && b.inviteId === undefined) {
       return { status: 202, body: await memberPairing(ctx, b) };
     }

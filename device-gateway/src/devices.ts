@@ -153,6 +153,14 @@ export class Devices {
       .filter((o) => o !== this.origin);
   }
 
+  /** The full dialable candidate set a phone probes, best-first: primary
+   *  origin then live alternates (Bonjour name, LAN IPv4s, tailnet). The
+   *  member directory publishes this same list so member phones reach the
+   *  host direct before paying for the relay. */
+  dialOrigins(): string[] {
+    return this.origin === '' ? [] : [this.origin, ...this.alternateOrigins];
+  }
+
   private now(): number {
     return this.clock();
   }
@@ -458,6 +466,18 @@ export class Devices {
       this.store.put('pairing', rid, p);
       return this.pairingView(p);
     });
+  }
+
+  /** Non-destructive replay check for ticket pairing: a consumed ticket
+   *  means the first POST already approved this exact request — the retry
+   *  surfaces the stored pairing instead of dying on the spent proof. */
+  memberRequestExists(body: Json): boolean {
+    try {
+      const fp = hash(JSON.stringify(['member', text(body, 'installationId'),
+        text(body, 'label'), text(body, 'pollingSecretHash')]));
+      const previous = this.store.get<Pairing>('pairing', text(body, 'pairingRequestId'));
+      return previous != null && previous.fingerprint === fp;
+    } catch { return false; }
   }
 
   /**

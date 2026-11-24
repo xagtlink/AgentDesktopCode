@@ -110,6 +110,15 @@ export class PacMemberBinding {
     return { serviceId: this.serviceId, assignmentId: this.assignmentId };
   }
 
+  /** Directory origins refresh — the control plane is free, so every
+   *  member's service row carries the live dial candidates the phone
+   *  probes direct before paying for the relay data plane. */
+  async pushOrigins(origins: string[]): Promise<Json> {
+    if (this.serviceId === undefined) fail('RELAY_SERVICE_UNAVAILABLE', 503);
+    return this.request('PUT', `/member/relay/services/${this.serviceId}/origins`,
+      { origins }, idemKey());
+  }
+
   async ticket(): Promise<Json> {
     if (this.assignmentId === undefined) {
       fail('RELAY_ASSIGNMENT_REQUIRED', 409);

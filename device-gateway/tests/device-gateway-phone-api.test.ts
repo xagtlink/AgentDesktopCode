@@ -389,6 +389,93 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth).toEqual([]);
   });
 
+  it('public listener + memberPairTicket → introspect then memberRequest APPROVED', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = () => ({
+      available: true, backendStoreId: 'local-1', projects: [], engines: [],
+    });
+    const tickets: string[] = [];
+    ctx.member = {
+      introspectPairTicket: async (t: string) => { tickets.push(t); return { instanceId: 'i' }; },
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    let seen: unknown;
+    ctx.auth.memberRequest = (body, scope) => { seen = { body, scope }; return { pairingRequestId: 'pr-t', state: 'APPROVED' }; };
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ pairingRequestId: 'pr-t', state: 'APPROVED' });
+    expect(tickets).toEqual(['pair-' + 'a'.repeat(43)]);
+    expect(seen).toBeDefined();
+  });
+
+  it('memberPairTicket combines with nothing — relay/member/discovery/invite all 400', async () => {
+    const base = {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    };
+    for (const [extra, ingress] of [
+      [{}, true],
+      [{ member: true }, undefined],
+      [{ discovery: true }, undefined],
+      [{ inviteId: 'iv-1' }, undefined],
+      [{ inviteSecret: 's' }, undefined],
+    ] as const) {
+      const ctx = fakeCtx({ withLocalTasks: true });
+      const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests',
+        { ...base, ...extra },
+        ingress === true ? { relayIngress: true } : undefined));
+      expect(res.status).toBe(400);
+      expect((res.body as JsonObject).code).toBe('INVALID_REQUEST');
+      expect(ctx.calls.auth).toEqual([]);
+    }
+  });
+
+  it('memberPairTicket without a member session → 403 OPERATION_NOT_ALLOWED', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(403);
+    expect((res.body as JsonObject).code).toBe('OPERATION_NOT_ALLOWED');
+    expect(ctx.calls.auth).toEqual([]);
+  });
+
+  it('memberPairTicket replay: stored pairing skips a second introspection', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = () => ({
+      available: true, backendStoreId: 'local-1', projects: [], engines: [],
+    });
+    let introspects = 0;
+    ctx.member = {
+      introspectPairTicket: async () => { introspects++; return {}; },
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    ctx.auth.memberRequestExists = () => true;   // consumed ticket already approved
+    ctx.auth.memberRequest = () => ({ pairingRequestId: 'pr-t', state: 'APPROVED' });
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(202);
+    expect(introspects).toBe(0);
+  });
+
+  it('memberPairTicket introspect rejection → error propagates, no pairing', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.member = {
+      introspectPairTicket: async () => fail('PAIR_TICKET_INVALID', 403),
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    ctx.auth.memberRequest = () => { throw new Error('must not be reached'); };
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(403);
+    expect((res.body as JsonObject).code).toBe('PAIR_TICKET_INVALID');
+  });
+
   it('relay ingress without the member marker falls back to invite validation', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {

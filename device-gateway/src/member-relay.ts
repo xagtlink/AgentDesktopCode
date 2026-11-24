@@ -6,6 +6,7 @@
  * takes an assignment and holds the `service-relay-1` wss lane against
  * the pinned loopback PAC ingress.
  */
+import { randomBytes } from 'node:crypto';
 import { GatewayError, isRecord } from './protocol.js';
 import type { CloudMemberIdentity, MemberEnrollment, PacRelayDeclaration } from './member-enrollment.js';
 import type { DeviceKeys } from './device-keys.js';
@@ -16,7 +17,7 @@ import { maintainConnector, type RelaySocketFactory } from './relay-connector.js
 type Json = Record<string, unknown>;
 const API = '/api/daily/v1';
 
-export type RelayPhase = 'connecting' | 'linked' | 'error';
+export type RelayPhase = 'connecting' | 'linked' | 'directory' | 'error';
 
 export interface MemberRelayOptions {
   readonly member: MemberEnrollment;
@@ -25,6 +26,13 @@ export interface MemberRelayOptions {
   readonly trust: PacRelayDeclaration & { certificatePem: string };
   /** Loopback relay listener origin (`https://127.0.0.1:{relayPort}`). */
   readonly relayOrigin: string;
+  /** Live dial candidates (Devices.dialOrigins) published to the member
+   *  directory — free control plane; phones probe direct before the
+   *  paid relay data plane. */
+  readonly dialOrigins?: () => string[];
+  /** Entitlementless directory poll cadence — re-proves and re-asks for
+   *  an assignment so a later upgrade links without a restart. */
+  readonly directoryPollMs?: number;
   readonly fetcher?: typeof fetch;
   /** Test seams. */
   readonly connect?: RelaySocketFactory;
@@ -37,6 +45,9 @@ interface ActiveRelay {
   identity: CloudMemberIdentity;
   readonly abort: AbortController;
   route?: { serviceId: string; assignmentId: string; memberOrigin: string };
+  binding?: PacMemberBinding;
+  /** Dedup signature `serviceId|o1|o2…` of the last accepted origins push. */
+  originsSignature?: string;
 }
 
 const identityKey = (s: CloudMemberIdentity): string =>
@@ -111,6 +122,13 @@ export class MemberRelay {
     // equivalent (member.refresh() is a no-op before refreshAt).
     this.refreshTimer = setInterval(() => {
       void this.opts.member.refresh().catch(() => { /* next tick retries */ });
+      const active = this.active;
+      if (active !== undefined) {
+        // Address churn (DHCP, tailnet join) is a runtime fact — the
+        // keepalive is the safety net behind Devices.setAlternateOrigins'
+        // eager originsChanged() signal.
+        void this.pushOrigins(active).catch(() => { /* next tick retries */ });
+      }
     }, 30_000);
     this.refreshTimer.unref?.();
     this.onSession();
@@ -133,7 +151,9 @@ export class MemberRelay {
     // dead lane's stale route after the phase dropped to error/retry.
     const route = this.phase === 'linked' ? this.active?.route : undefined;
     return {
-      state: this.phase === 'linked' ? 'LINKED' : this.phase === 'error' ? 'ERROR' : 'CONNECTING',
+      state: this.phase === 'linked' ? 'LINKED'
+        : this.phase === 'directory' ? 'DIRECTORY'
+        : this.phase === 'error' ? 'ERROR' : 'CONNECTING',
       ...(this.detail !== undefined ? { detail: this.detail } : {}),
       ...(route !== undefined
         ? { route: {
@@ -143,6 +163,15 @@ export class MemberRelay {
           } }
         : {}),
     };
+  }
+
+  /** Eager signal from Devices.setAlternateOrigins — the live dial set
+   *  changed, so the directory row refreshes now instead of waiting for
+   *  the keepalive tick. Deduped; no session or service row is a no-op. */
+  originsChanged(): void {
+    const active = this.active;
+    if (active === undefined) return;
+    void this.pushOrigins(active).catch(() => { /* next tick retries */ });
   }
 
   private onSession(): void {
@@ -212,6 +241,30 @@ export class MemberRelay {
     };
   }
 
+  /** Publish the current dial candidates to the directory row — deduped
+   *  on serviceId+list so the 30s tick and each directory poll stay
+   *  silent until the address set actually changes. */
+  private async pushOrigins(relay: ActiveRelay): Promise<void> {
+    const binding = relay.binding;
+    // The center caps a service row at 8 candidates (_ORIGIN_MAX) — the
+    // best-first list keeps hostname + first LAN addresses when a
+    // hypervisor multi-homes the host.
+    const origins = (this.opts.dialOrigins?.() ?? []).slice(0, 8);
+    const serviceId = binding?.serviceId;
+    if (serviceId === undefined || origins.length === 0) return;
+    const signature = serviceId + '|' + origins.join('|');
+    if (signature === relay.originsSignature) return;
+    // Claim before the await — the tick, originsChanged() and a directory
+    // poll can overlap, and only the first may put bytes on the wire.
+    relay.originsSignature = signature;
+    try {
+      await binding!.pushOrigins(origins);
+    } catch (error) {
+      if (relay.originsSignature === signature) relay.originsSignature = undefined;
+      throw error;
+    }
+  }
+
   private async run(relay: ActiveRelay): Promise<void> {
     const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     let backoff = 1000;
@@ -223,10 +276,28 @@ export class MemberRelay {
           this.request(relay), device.sign, device.publicKey,
           relay.identity.memberId, relay.identity.workspaceId, relay.identity.instanceId,
           this.opts.trust);
+        relay.binding = binding;
         // A phone may take longer than the pending assignment TTL to
         // finish service registration. Reprove the same bound key, then
         // ask the center to keep the healthy route or issue a fresh one.
-        const prepared = await binding.prepareDevice();
+        let prepared: Json;
+        try {
+          prepared = await binding.prepareDevice();
+        } catch (error) {
+          // Free member: the consent-registered directory row stands and
+          // origins keep flowing — only the paid data plane refuses. Hold
+          // a slow poll instead of an error storm so an upgrade links
+          // without a restart and phones can dial direct meanwhile.
+          if (error instanceof GatewayError && error.code === 'RELAY_NOT_ENTITLED'
+              && binding.serviceId !== undefined) {
+            this.phase = 'directory';
+            this.detail = 'RELAY_NOT_ENTITLED';
+            await this.pushOrigins(relay).catch(() => { /* next poll retries */ });
+            await sleep(this.opts.directoryPollMs ?? 60_000);
+            continue;
+          }
+          throw error;
+        }
         if (generation !== this.generation || relay.abort.signal.aborted) return;
         const serviceId = typeof prepared.serviceId === 'string' ? prepared.serviceId : undefined;
         if (serviceId === undefined) {
@@ -238,6 +309,7 @@ export class MemberRelay {
         };
         this.phase = 'linked';
         this.detail = undefined;
+        await this.pushOrigins(relay).catch(() => { /* the 30s tick retries */ });
         const target = new PacTarget({
           baseUrl: this.opts.relayOrigin,
           certificatePem: this.opts.trust.certificatePem,
