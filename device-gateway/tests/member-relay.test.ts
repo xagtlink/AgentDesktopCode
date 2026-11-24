@@ -1,0 +1,147 @@
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { DeviceKeys, FileDeviceKeyStore } from '../src/device-keys';
+import { MemberEnrollment } from '../src/member-enrollment';
+import { MemberRelay } from '../src/member-relay';
+import type { RelaySocket } from '../src/relay-connector';
+
+const origin = 'https://member.test';
+const der = Buffer.from('fixture-der-body');
+const pem = '-----BEGIN CERTIFICATE-----\n' + der.toString('base64') + '\n-----END CERTIFICATE-----\n';
+const pin = createHash('sha256').update(der).digest('hex');
+const pacRelay = { personalHostId: 'host-1', storeId: 'store-1', certificateSha256: pin };
+
+class FakeSocket implements RelaySocket {
+  readonly sent: string[] = [];
+  private inbox: (string | undefined)[] = [];
+  private waiters: ((value: string | undefined) => void)[] = [];
+  closed = false;
+  send(text: string) { this.sent.push(text); }
+  feed(frame: unknown) { this.push(JSON.stringify(frame)); }
+  close() { if (!this.closed) { this.closed = true; this.push(undefined); } }
+  private push(value: string | undefined) {
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(value); else this.inbox.push(value);
+  }
+  next(): Promise<string | undefined> {
+    const value = this.inbox.shift();
+    if (value !== undefined || this.closed) return Promise.resolve(value);
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+  frames() { return this.sent.map(s => JSON.parse(s) as Record<string, unknown>); }
+}
+
+const until = async (fn: () => boolean, what: string) => {
+  for (let i = 0; i < 2000; i++) {
+    if (fn()) return;
+    await new Promise(r => setTimeout(r, 1));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
+const sessionFile = (dir: string) => {
+  const file = join(dir, 'member-session.json');
+  writeFileSync(file, JSON.stringify({
+    origin, installationId: 'install-1', sessionId: 'sess-1',
+    memberId: 'member-1', workspaceId: 'ws-1', instanceId: 'inst-1',
+    bearer: 'bearer-fixture-1234567890', refresh: 'refresh-fixture-1234567890',
+    expiresAt: Date.now() + 3_600_000, refreshAt: Date.now() + 3_000_000,
+  }));
+  chmodSync(file, 0o600);
+  return file;
+};
+
+it('enrolls, proves, registers and holds the relay lane; logout tears it down', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-relay-'));
+  try {
+    const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'pac-device-key.json')));
+    const sockets: FakeSocket[] = [];
+    const memberCalls: { path: string; body: Record<string, unknown> }[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+      memberCalls.push({ path: url.pathname, body });
+      if (url.pathname === '/api/daily/v1/member/relay/devices/challenges') {
+        expect(body.instanceId).toBe('inst-1');
+        expect(Buffer.from(String(body.publicKey), 'base64')).toHaveLength(32);
+        return Response.json({ challengeId: 'ch-1', nonce: 'nonce-1', expiresAt: 1735689600 });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/devices/proofs') {
+        // Verify the exact canonical bytes Center verifies.
+        const device = deviceKeys.identity();
+        const payload = Buffer.from(JSON.stringify({
+          audience: 'relay-device-proof', expiresAt: 1735689600,
+          instanceId: 'inst-1', memberId: 'member-1', nonce: 'nonce-1',
+          publicKey: device.publicKey, workspaceId: 'ws-1',
+        }));
+        const pub = createPublicKey({ key: Buffer.concat([
+          Buffer.from('302a300506032b6570032100', 'hex'),
+          Buffer.from(device.publicKey, 'base64')]), format: 'der', type: 'spki' });
+        expect(verify(null, payload, pub,
+          Buffer.from(String(body.signature), 'base64'))).toBe(true);
+        return Response.json({ relayServiceId: 'svc-1', relayTarget: { ...pacRelay } });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/assignments') {
+        expect(body).toEqual({ connectorInstanceId: 'inst-1' });
+        return Response.json({ assignmentId: 'asg-1' });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/tickets') {
+        expect(body).toMatchObject({ assignmentId: 'asg-1', role: 'connector',
+          operations: ['pac.read', 'pac.write'] });
+        return Response.json({ ticket: 'ticket-1', endpoint: 'https://node.test' });
+      }
+      if (url.pathname === '/api/daily/v1/member/agent/self') {
+        return Response.json({ agentInstanceId: 'inst-1', bindingRevision: 1 });
+      }
+      if (url.pathname === '/api/daily/v1/member/agent/self/revoke') {
+        return Response.json({ changed: true });
+      }
+      throw new Error('unexpected member call ' + url.pathname);
+    };
+
+    const member = new MemberEnrollment(sessionFile(dir), 'install-1', () => {}, fetcher);
+    expect(member.current()).toMatchObject({ memberId: 'member-1', instanceId: 'inst-1' });
+    const relay = new MemberRelay({
+      member, deviceKeys, relayOrigin: 'https://127.0.0.1:9',
+      trust: { ...pacRelay, certificatePem: pem },
+      fetcher,
+      connect: async (url) => {
+        expect(url).toBe('wss://node.test/relay/v1/connectors');
+        const sock = new FakeSocket();
+        sockets.push(sock);
+        setTimeout(() => sock.feed({ type: 'AUTH_OK', sessionId: 's-1', assignmentId: 'asg-1',
+          routeEpoch: '1', expiresAt: '9' }), 1);
+        return sock;
+      },
+      sleep: async () => { /* reconnect backoff collapses; sockets park */ },
+    });
+    relay.start();
+
+    await until(() => relay.status().state === 'LINKED', 'link');
+    await until(() => sockets.length >= 1 && sockets[0]!.frames().some(f => f.type === 'AUTH'), 'AUTH');
+    const auth = sockets[0]!.frames()[0]!;
+    expect(auth).toMatchObject({ type: 'AUTH', ticket: 'ticket-1',
+      metadata: { servicesManifest: { 'svc-1': ['pac.read', 'pac.write'] } } });
+    expect(relay.status().route).toEqual({
+      serviceId: 'svc-1', assignmentId: 'asg-1', memberOrigin: origin,
+      personalHostId: 'host-1', storeId: 'store-1', certificateSha256: pin,
+    });
+    const paths = memberCalls.map(c => c.path);
+    expect(paths).toEqual([
+      '/api/daily/v1/member/relay/devices/challenges',
+      '/api/daily/v1/member/relay/devices/proofs',
+      '/api/daily/v1/member/relay/assignments',
+      '/api/daily/v1/member/relay/tickets',
+    ]);
+
+    // Logout revokes the session → the lane aborts and the socket closes.
+    await member.logout();
+    await until(() => sockets[0]!.closed, 'socket close on logout');
+    relay.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,496 @@
+/**
+ * PAC connector over the existing authenticated, metered relay protocol —
+ * TypeScript port of daily_relay/fixture_connector.py (stream loop),
+ * pac_connector.py (bounds, watchdog, execution detachment) and
+ * wsclient.py (`service-relay-1` subprotocol).
+ *
+ * The caller supplies a fresh short-ticket provider backed by its member
+ * device session. Credentials/configuration are never persisted here.
+ * Reconnection renews transport authorization; it never replays an
+ * OPEN/body.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import * as protocol from './relay-protocol.js';
+import type { RelayFrame } from './relay-protocol.js';
+import type { ConnectorTarget } from './pac-target.js';
+
+// The relay can expire a session without closing the socket; TCP-level
+// keepalive then leaves a zombie that blackholes every OPEN frame while
+// the phone's exchanges hang until their own deadline. Any inbound frame
+// proves liveness, so idle beyond this window gets one PING probe before
+// we treat the session as dead and let maintainConnector rebuild it.
+const WATCHDOG_IDLE_MS = 90_000;
+const WATCHDOG_PROBE_MS = 15_000;
+
+const WINDOW_GRANT = 65536;
+const STREAM_CREDIT_MAX = 1_048_576;
+const MAX_STREAMS = 2;
+const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
+const CREDIT_WAIT_MS = 60_000;
+
+/** Minimal ws seam — the connected socket; `next()` yields each inbound
+ *  text message and resolves undefined once the channel is closed. The
+ *  default implementation wraps the built-in undici WebSocket. */
+export interface RelaySocket {
+  send(text: string): void;
+  close(): void;
+  next(): Promise<string | undefined>;
+}
+
+export type RelaySocketFactory = (url: string) => Promise<RelaySocket>;
+
+/** Default `service-relay-1` wss connect over Node's built-in WebSocket. */
+export const webSocketFactory: RelaySocketFactory = (url) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(url, protocol.PROTOCOL);
+  const pending: string[] = [];
+  const waiters: ((value: string | undefined) => void)[] = [];
+  let opened = false;
+  let closed = false;
+  const deliver = (value: string | undefined) => {
+    const waiter = waiters.shift();
+    if (waiter) waiter(value);
+    else if (value !== undefined) pending.push(value);
+  };
+  ws.onopen = () => {
+    opened = true;
+    resolve({
+      send: (text) => ws.send(text),
+      close: () => { try { ws.close(); } catch { /* already closing */ } },
+      next: () => new Promise<string | undefined>((resolveNext) => {
+        const queued = pending.shift();
+        if (queued !== undefined) { resolveNext(queued); return; }
+        if (closed) { resolveNext(undefined); return; }
+        waiters.push(resolveNext);
+      }),
+    });
+  };
+  ws.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      deliver(event.data);
+    } else {
+      // Binary frames violate the contract — the connection is closed
+      // rather than drained (§7).
+      try { ws.close(); } catch { /* already closing */ }
+      deliver(undefined);
+    }
+  };
+  ws.onerror = () => { /* close follows; errors carry no detail anyway */ };
+  ws.onclose = () => {
+    closed = true;
+    if (!opened) reject(new Error('relay connection failed'));
+    deliver(undefined);
+  };
+});
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+class ConnectorStream {
+  readonly streamId: string;
+  readonly serviceId: string;
+  readonly operation: string;
+  readonly requestKey: string;
+  readonly bodyDigest?: string;
+  readonly declared: number;
+  seen = 0;
+  readonly hasher = createHash('sha256');
+  bodyParts: Buffer[] = [];
+  expectedSeq = 1;
+  readonly dedupe = new Map<number, [number, string]>();
+  sendSeq = 0;
+  sendOffset = 0;
+  closed = false;
+  executing = false;
+  credit = 0;
+  creditWaiters: (() => void)[] = [];
+
+  constructor(frame: RelayFrame) {
+    this.streamId = String(frame.streamId);
+    this.serviceId = String(frame.serviceId);
+    this.operation = String(frame.operation);
+    this.requestKey = String(frame.requestKey);
+    const digest = frame.bodyDigest;
+    this.bodyDigest = typeof digest === 'string' ? digest : undefined;
+    this.declared = protocol.num(frame.declaredTotalLength ?? '0', 'declaredTotalLength');
+  }
+
+  grantCredit(allowed: number): void {
+    this.credit = Math.min(this.credit + allowed, STREAM_CREDIT_MAX);
+    this.wake();
+  }
+
+  wake(): void {
+    const waiters = this.creditWaiters.splice(0);
+    for (const wake of waiters) wake();
+  }
+
+  waitCredit(): Promise<void> {
+    return new Promise((resolve) => this.creditWaiters.push(resolve));
+  }
+}
+
+export interface PacConnectorConfig {
+  nodeUrl: string;
+  ticket: string;
+  serviceId: string;
+  target: ConnectorTarget;
+  /** Test seam — defaults to the built-in wss client. */
+  connect?: RelaySocketFactory;
+}
+
+export class PacConnector {
+  readonly errors: RelayFrame[] = [];
+  authOk?: RelayFrame;
+  private readonly streams = new Map<string, ConnectorStream>();
+  private readonly executions = new Set<Promise<void>>();
+  private ws?: RelaySocket;
+  private inbound = false;
+  private inboundWaiters: (() => void)[] = [];
+  private readonly watchdogStop = { stopped: false };
+
+  constructor(private readonly cfg: PacConnectorConfig) {}
+
+  private markInbound(): void {
+    this.inbound = true;
+    const waiters = this.inboundWaiters.splice(0);
+    for (const wake of waiters) wake();
+  }
+
+  private waitInbound(ms: number): Promise<boolean> {
+    return Promise.race([
+      new Promise<void>((resolve) => {
+        if (this.inbound) { resolve(); return; }
+        this.inboundWaiters.push(resolve);
+      }).then(() => true),
+      delay(ms).then(() => false),
+    ]);
+  }
+
+  async run(): Promise<void> {
+    const connect = this.cfg.connect ?? webSocketFactory;
+    const manifest = this.cfg.target.manifest(this.cfg.serviceId);
+    try {
+      this.ws = await connect(this.cfg.nodeUrl);
+      const ws = this.ws;
+      ws.send(protocol.encode({
+        type: 'AUTH', ticket: this.cfg.ticket,
+        metadata: { servicesManifest: manifest },
+      }));
+      const raw = await ws.next();
+      if (raw === undefined) throw new Error('connector auth failed: channel closed');
+      const frame = protocol.validateFrame(protocol.decode(raw));
+      if (frame.type !== 'AUTH_OK') {
+        throw new Error(`connector auth failed: ${String(frame.type)}`);
+      }
+      this.authOk = frame;
+      await this.loop(ws);
+    } finally {
+      this.watchdogStop.stopped = true;
+      // Release anything parked on stream credit so executions unwind
+      // instead of hanging the session teardown.
+      for (const st of this.streams.values()) {
+        st.closed = true;
+        st.wake();
+      }
+      this.streams.clear();
+      this.markInbound();
+      await Promise.allSettled([...this.executions]);
+    }
+  }
+
+  stop(): void {
+    this.watchdogStop.stopped = true;
+    for (const st of this.streams.values()) {
+      st.closed = true;
+      st.wake();
+    }
+    this.ws?.close();
+  }
+
+  // ---------------- main loop ----------------
+
+  private async loop(ws: RelaySocket): Promise<void> {
+    const watchdog = this.sessionWatchdog(ws);
+    try {
+      for (;;) {
+        const raw = await ws.next();
+        if (raw === undefined) return; // node closed the channel — a normal end
+        this.markInbound();
+        const frame = protocol.validateFrame(protocol.decode(raw));
+        const kind = frame.type;
+        if (kind === 'OPEN') {
+          await this.onOpen(ws, frame);
+        } else if (kind === 'DATA') {
+          await this.onData(ws, frame);
+        } else if (kind === 'WINDOW') {
+          const st = this.streams.get(String(frame.streamId));
+          if (st) st.grantCredit(frame._allowed ?? 0);
+        } else if (kind === 'ERROR') {
+          this.errors.push(frame);
+          const st = this.streams.get(String(frame.streamId ?? ''));
+          if (st) {
+            st.closed = true;
+            st.wake();
+            this.streams.delete(st.streamId);
+          }
+        } else if (kind === 'CLOSE') {
+          return;
+        } else if (kind === 'PING') {
+          ws.send(protocol.encode({ type: 'PONG', pingId: frame.pingId }));
+        }
+      }
+    } finally {
+      this.watchdogStop.stopped = true;
+      this.markInbound();
+      await watchdog;
+    }
+  }
+
+  private async sessionWatchdog(ws: RelaySocket): Promise<void> {
+    // Idle window elapsed → probe once; still silent → close so
+    // maintainConnector rebuilds with a fresh ticket. In-flight streams
+    // are bounded by their own deadlines and are recoverable by original
+    // key, so a silent session is never worth keeping.
+    while (!this.watchdogStop.stopped) {
+      this.inbound = false;
+      if (await this.waitInbound(WATCHDOG_IDLE_MS)) continue;
+      if (this.watchdogStop.stopped) return;
+      this.inbound = false;
+      try {
+        ws.send(protocol.encode({ type: 'PING', pingId: randomBytes(4).toString('hex') }));
+      } catch { /* a dead write is decided by the probe window below */ }
+      if (await this.waitInbound(WATCHDOG_PROBE_MS)) continue;
+      if (this.watchdogStop.stopped) return;
+      // Session silent beyond the probe window — reconnect.
+      try { ws.close(); } catch { /* best effort */ }
+      return;
+    }
+  }
+
+  private async onOpen(ws: RelaySocket, frame: RelayFrame): Promise<void> {
+    if (this.streams.size >= MAX_STREAMS
+        || protocol.num(frame.declaredTotalLength ?? '0', 'declaredTotalLength') > MAX_ENVELOPE_BYTES) {
+      ws.send(protocol.encode(protocol.errorFrame(
+        'RELAY_FRAME_TOO_LARGE', 'PAC request exceeds connector bound',
+        { streamId: String(frame.streamId) })));
+      return;
+    }
+    const st = new ConnectorStream(frame);
+    this.streams.set(st.streamId, st);
+    // Advertise a bounded receive budget; top up per consumed frame.
+    ws.send(protocol.encode({
+      type: 'WINDOW', streamId: st.streamId,
+      allowedReceiveBytes: protocol.dec(WINDOW_GRANT),
+    }));
+    if (st.declared === 0) this.execute(ws, st);
+  }
+
+  private async onData(ws: RelaySocket, frame: RelayFrame): Promise<void> {
+    const sid = String(frame.streamId);
+    const st = this.streams.get(sid);
+    const body = frame._body!;
+    const seq = frame._seq!;
+    if (st === undefined || st.closed) {
+      ws.send(protocol.encode({
+        type: 'ACK', streamId: sid, sequence: protocol.dec(seq),
+        receiveStatus: 'REJECTED',
+      }));
+      return;
+    }
+    const digest = createHash('sha256').update(body).digest('hex');
+    if (seq < st.expectedSeq) {
+      const seen = st.dedupe.get(seq);
+      if (seen !== undefined && seen[0] === frame._offset && seen[1] === digest) {
+        // Same seq+offset+digest → transport ACK only (§12).
+        ws.send(protocol.encode({
+          type: 'ACK', streamId: sid, sequence: protocol.dec(seq),
+          receiveStatus: 'DUPLICATE',
+        }));
+        return;
+      }
+      await this.failStream(ws, st, 'RELAY_PROTOCOL', '同序号不同内容');
+      return;
+    }
+    if (seq > st.expectedSeq) {
+      await this.failStream(ws, st, 'RELAY_PROTOCOL', 'DATA 序号跳变');
+      return;
+    }
+    st.expectedSeq = seq + 1;
+    st.dedupe.set(seq, [frame._offset!, digest]);
+    st.seen += body.length;
+    st.hasher.update(body);
+    st.bodyParts.push(body);
+    // Top up receive credit exactly by what we consumed.
+    ws.send(protocol.encode({
+      type: 'WINDOW', streamId: sid,
+      allowedReceiveBytes: protocol.dec(body.length),
+    }));
+    ws.send(protocol.encode({
+      type: 'ACK', streamId: sid, sequence: protocol.dec(seq),
+      receiveStatus: 'RECEIVED',
+    }));
+    if (st.seen > st.declared) {
+      await this.failStream(ws, st, 'RELAY_FRAME_TOO_LARGE', '请求体超过声明总长');
+      return;
+    }
+    if (st.seen === st.declared) {
+      if (st.bodyDigest !== undefined && st.hasher.digest('hex') !== st.bodyDigest) {
+        await this.failStream(ws, st, 'RELAY_BODY_DIGEST_MISMATCH', '请求体摘要不一致');
+        return;
+      }
+      this.execute(ws, st);
+    }
+  }
+
+  private execute(ws: RelaySocket, st: ConnectorStream): void {
+    // Keep receiving WINDOW/PING while HTTP or response flow control
+    // waits. Detach the body once admitted and prohibit duplicate
+    // execution.
+    if (st.executing) return;
+    st.executing = true;
+    const task = this.runExecution(ws, st);
+    this.executions.add(task);
+    void task.finally(() => this.executions.delete(task));
+  }
+
+  private async runExecution(ws: RelaySocket, st: ConnectorStream): Promise<void> {
+    try {
+      await this.executeStream(ws, st);
+    } catch {
+      await this.failStream(ws, st, 'CONNECTION_UNAVAILABLE',
+        'PAC response unavailable; recover by original key');
+    } finally {
+      this.streams.delete(st.streamId);
+      st.bodyParts = [];
+    }
+  }
+
+  private async executeStream(ws: RelaySocket, st: ConnectorStream): Promise<void> {
+    const target = this.cfg.target;
+    let out;
+    try {
+      out = await target.execute(st.operation, st.requestKey, Buffer.concat(st.bodyParts));
+    } catch (error) {
+      await this.failStream(ws, st, 'VALIDATION',
+        error instanceof Error ? error.message : 'INVALID_REQUEST');
+      return;
+    }
+    const body = out.body;
+    for (let pos = 0; pos < body.length; pos += target.chunkSize) {
+      const piece = body.subarray(pos, pos + target.chunkSize);
+      if (out.chunked && target.chunkDelayMs) await delay(target.chunkDelayMs);
+      await this.sendData(ws, st, piece);
+    }
+    const receipt = out.receipt;
+    ws.send(protocol.encode({
+      type: 'RESULT', streamId: st.streamId, requestKey: st.requestKey,
+      receipt: String(receipt.receiptId ?? ''), status: String(receipt.status ?? 'completed'),
+    }));
+    ws.send(protocol.encode({
+      type: 'END', streamId: st.streamId, requestKey: st.requestKey,
+      receipt: String(receipt.receiptId ?? ''), status: String(out.status),
+    }));
+    st.closed = true;
+  }
+
+  /** End-to-end window honour: never push past the phone's receive
+   *  credit — wait for WINDOW top-ups instead of draining (§9). */
+  private async sendData(ws: RelaySocket, st: ConnectorStream, body: Buffer): Promise<void> {
+    for (;;) {
+      if (st.closed) throw new Error('stream closed');
+      if (body.length <= st.credit) break;
+      const got = await Promise.race([
+        st.waitCredit().then(() => true),
+        delay(CREDIT_WAIT_MS).then(() => false),
+      ]);
+      if (!got) throw new Error('stream credit wait timeout');
+    }
+    st.credit -= body.length;
+    st.sendSeq += 1;
+    ws.send(protocol.encode({
+      type: 'DATA', streamId: st.streamId, direction: 'PC_TO_PHONE',
+      sequence: String(st.sendSeq), offset: String(st.sendOffset),
+      bodyLength: String(body.length), bytes: protocol.b64enc(body),
+    }));
+    st.sendOffset += body.length;
+  }
+
+  private async failStream(ws: RelaySocket, st: ConnectorStream, code: string, reason: string): Promise<void> {
+    st.closed = true;
+    try {
+      ws.send(protocol.encode(protocol.errorFrame(code, reason, { streamId: st.streamId })));
+    } catch { /* best effort */ }
+    st.wake();
+    this.streams.delete(st.streamId);
+  }
+}
+
+export interface MaintainOptions {
+  target: ConnectorTarget;
+  serviceId: () => string;
+  ticketProvider: () => Promise<{ ticket: string; endpoint: string }>;
+  stop: AbortSignal;
+  /** Test seams. */
+  connect?: RelaySocketFactory;
+  sleep?: (ms: number) => Promise<void>;
+  onError?: (error: unknown) => void;
+  now?: () => number;
+}
+
+const abortable = (signal: AbortSignal, ms: number): Promise<void> => new Promise((resolve) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const done = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    signal.removeEventListener('abort', done);
+    resolve();
+  };
+  if (signal.aborted) { done(); return; }
+  timer = setTimeout(done, ms);
+  signal.addEventListener('abort', done, { once: true });
+});
+
+/**
+ * Run until stopped. Provider returns {ticket, endpoint} for the
+ * connector role. Provider must obtain fresh member/device-bound
+ * tickets, never cached ones. A stopped/lost connection drops streams,
+ * requiring PAC original-key reads. Reconnect uses the §5.3 ladder:
+ * 1s → 2s → … → 60s cap with jitter, reset after a healthy minute.
+ */
+export async function maintainConnector(opts: MaintainOptions): Promise<void> {
+  const sleep = (ms: number) => opts.sleep ? opts.sleep(ms) : abortable(opts.stop, ms);
+  let backoff = 1000;
+  while (!opts.stop.aborted) {
+    let connector: PacConnector | undefined;
+    const started = (opts.now ?? Date.now)();
+    try {
+      const ticket = await opts.ticketProvider();
+      const endpoint = new URL(ticket.endpoint);
+      if ((endpoint.protocol !== 'https:' && endpoint.protocol !== 'wss:')
+          || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+        throw new Error('HTTPS_ORIGIN_REQUIRED');
+      }
+      const url = `wss://${endpoint.host}/relay/v1/connectors`;
+      connector = new PacConnector({
+        target: opts.target, serviceId: opts.serviceId(),
+        ticket: ticket.ticket, nodeUrl: url,
+        ...(opts.connect !== undefined ? { connect: opts.connect } : {}),
+      });
+      const abort = () => connector?.stop();
+      opts.stop.addEventListener('abort', abort, { once: true });
+      try {
+        await connector.run();
+      } finally {
+        opts.stop.removeEventListener('abort', abort);
+      }
+    } catch (error) {
+      if (opts.stop.aborted) return;
+      // Deliberately omit exception text: auth failures may contain
+      // tickets.
+      opts.onError?.(error);
+    }
+    if (opts.stop.aborted) return;
+    const healthy = (opts.now ?? Date.now)() - started >= 60_000;
+    const wait = healthy ? 1000 : backoff;
+    backoff = healthy ? 1000 : Math.min(backoff * 2, 60_000);
+    await sleep(Math.trunc(wait * (0.75 + Math.random() * 0.5)));
+  }
+}

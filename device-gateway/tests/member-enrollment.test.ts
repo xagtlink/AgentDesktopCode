@@ -1,0 +1,180 @@
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { DeviceKeys, FileDeviceKeyStore } from '../src/device-keys';
+import { adoptLegacyConnectorSession, MemberEnrollment } from '../src/member-enrollment';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+
+const origin = 'https://member.test';
+const deviceCode = 'device-code-fixture';
+const device = { deviceCode, userCode: 'ABCD-EFGH', verificationUri: '/member/device?userCode=ABCD-EFGH',
+  expiresIn: 60, interval: 2 };
+const token = { sessionId: 'session', memberId: 'member', workspaceId: 'workspace', agentInstanceId: 'instance',
+  accessToken: 'access-token-fixture', refreshToken: 'refresh-token-fixture', accessExpiresIn: 16 };
+
+it.skipIf(typeof process.getuid !== 'function')('enrolls privately and fences an in-flight refresh on logout', async () => {
+  vi.useFakeTimers();
+  const dir = mkdtempSync(join(tmpdir(), 'linux-member-'));
+  const path = join(dir, 'member-session.json');
+  const reset = vi.fn();
+  let approved = false;
+  let sendRefresh!: () => void;
+  let revocations = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(origin);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.pathname.endsWith('/oauth/device')) {
+      expect(body.binding.installationId).toBe('installation');
+      return Response.json(device, { status: 201 });
+    }
+    if (url.pathname.endsWith('/oauth/token')) {
+      if (body.grantType === 'refresh_token') {
+        await new Promise<void>(resolve => { sendRefresh = resolve; });
+        return Response.json({ ...token, accessToken: 'updated-access-fixture' });
+      }
+      expect(body.deviceCode).toBe(deviceCode);
+      return approved ? Response.json(token) : Response.json({ code: 'authorization_pending' }, { status: 400 });
+    }
+    if (url.pathname.endsWith('/agent/self')) return Response.json({ agentInstanceId: 'instance', bindingRevision: 1 });
+    if (url.pathname.endsWith('/agent/self/revoke')) {
+      expect(body.expectedBindingRevision).toBe(1);
+      revocations++;
+      return Response.json({ changed: true });
+    }
+    throw Error('Unexpected member call');
+  };
+
+  try {
+    const member = new MemberEnrollment(path, 'installation', reset, fetcher);
+    const pending = await member.begin(origin);
+    expect(pending).not.toHaveProperty('deviceCode');
+    expect(await member.poll(pending.id)).toMatchObject({ state: 'pending', retryAfterMs: 2000 });
+    vi.advanceTimersByTime(2000);
+    expect(await member.poll(pending.id)).toMatchObject({ state: 'pending' });
+    expect(existsSync(path)).toBe(false);
+    approved = true;
+    vi.advanceTimersByTime(2000);
+    expect(await member.poll(pending.id)).toMatchObject({ state: 'signed_in', agentInstanceId: 'instance' });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(new MemberEnrollment(path, 'different-installation', reset, fetcher).status()).toEqual({ state: 'signed_out' });
+    chmodSync(path, 0o644);
+    expect(new MemberEnrollment(path, 'installation', reset, fetcher).status()).toEqual({ state: 'signed_out' });
+    chmodSync(path, 0o600);
+
+    const restarted = new MemberEnrollment(path, 'installation', reset, fetcher);
+    expect(restarted.status()).toMatchObject({ state: 'signed_in' });
+    vi.advanceTimersByTime(12001);
+    const rotation = restarted.refresh();
+    expect(restarted.refresh()).toBe(rotation);
+    expect(await restarted.logout()).toEqual({ state: 'signed_out', remoteRevoked: true });
+    sendRefresh();
+    await rotation;
+    expect(restarted.current()).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
+    expect(revocations).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('declares the device key and PAC relay trust in the enrollment binding', async () => {
+  vi.useFakeTimers();
+  const dir = mkdtempSync(join(tmpdir(), 'member-enroll-'));
+  try {
+    let deviceBody: Record<string, unknown> | undefined;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      if (url.pathname.endsWith('/oauth/device')) {
+        deviceBody = body;
+        return Response.json(device, { status: 201 });
+      }
+      if (url.pathname.endsWith('/oauth/token')) return Response.json(token);
+      throw Error('Unexpected member call');
+    };
+    const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'pac-device-key.json')));
+    const pacRelay = { personalHostId: 'host-1', storeId: 'store-1', certificateSha256: 'a'.repeat(64) };
+    const seen: (string | null)[] = [];
+    const member = new MemberEnrollment(join(dir, 'member-session.json'), 'installation',
+      () => {}, fetcher, { device: () => deviceKeys.identity(), pacRelay });
+    member.onSession(session => seen.push(session?.memberId ?? null));
+
+    const pending = await member.begin(origin);
+    const binding = deviceBody!.binding as Record<string, unknown>;
+    const identity = deviceKeys.identity();
+    expect(binding).toMatchObject({
+      installationId: 'installation',
+      pubkey: identity.publicKey,
+      pubkeyFingerprint: identity.publicKeyFingerprint,
+      pacRelay,
+    });
+    expect(Object.keys(binding.pacRelay as object).sort())
+      .toEqual(['certificateSha256', 'personalHostId', 'storeId']);
+    expect(Buffer.from(String(binding.pubkey), 'base64')).toHaveLength(32);
+    expect(deviceBody!.scope).toContain('relay:connect');
+
+    vi.advanceTimersByTime(2000);
+    expect(await member.poll(pending.id)).toMatchObject({ state: 'signed_in' });
+    expect(seen).toEqual(['member']);           // onSession fired once, with the identity
+    member.stop();
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('adopts the retired connector env file into session + device key, once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-adopt-'));
+  try {
+    const seed = Buffer.from(generateKeyPairSync('ed25519').privateKey
+      .export({ format: 'der', type: 'pkcs8' })).subarray(-32);
+    const envFile = join(dir, 'pac-relay.env');
+    writeFileSync(envFile, [
+      'PAC_RELAY_MEMBER_ORIGIN=https://member.test',
+      'PAC_RELAY_CLIENT_ID=agent-link',
+      'PAC_RELAY_AGENT_ACCESS_TOKEN=access-fixture-1234567890',
+      'PAC_RELAY_AGENT_REFRESH_TOKEN=refresh-fixture-1234567890',
+      'PAC_RELAY_MEMBER_ID=member-9',
+      'PAC_RELAY_WORKSPACE_ID=ws-9',
+      'PAC_RELAY_AGENT_INSTANCE_ID=inst-9',
+      'PAC_RELAY_DEVICE_PRIVATE_KEY_B64=' + seed.toString('base64'),
+    ].join('\n'));
+    writeFileSync(envFile + '.dpapi', 'sealed-fixture');
+    const sessionFile = join(dir, 'member-session.json');
+    const keyFile = join(dir, 'pac-device-key.json');
+
+    expect(adoptLegacyConnectorSession(envFile, sessionFile, keyFile, 'install-1')).toBe(true);
+    expect(existsSync(envFile)).toBe(false);
+    expect(existsSync(envFile + '.dpapi')).toBe(false);
+    const member = new MemberEnrollment(sessionFile, 'install-1', () => {},
+      async () => { throw Error('offline'); });
+    expect(member.current()).toMatchObject({
+      origin: 'https://member.test', memberId: 'member-9',
+      workspaceId: 'ws-9', instanceId: 'inst-9', bearer: 'access-fixture-1234567890',
+    });
+    // Same key material → the pubkey the phone approved still proves this device.
+    expect(new FileDeviceKeyStore(keyFile).load()).toEqual(seed);
+    // Already-populated session → a stale env file is left untouched.
+    writeFileSync(envFile, 'PAC_RELAY_AGENT_ACCESS_TOKEN=stale');
+    expect(adoptLegacyConnectorSession(envFile, sessionFile, keyFile, 'install-1')).toBe(false);
+    expect(existsSync(envFile)).toBe(true);
+    // Incomplete env credentials are rejected without writing anything.
+    expect(adoptLegacyConnectorSession(envFile, join(dir, 'other.json'),
+      join(dir, 'other-key.json'), 'install-2')).toBe(false);
+    expect(existsSync(join(dir, 'other.json'))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('rejects device verification that points at a different origin', async () => {
+  const fetcher: typeof fetch = async () =>
+    Response.json({ ...device, verificationUri: 'https://elsewhere.test/member/device?userCode=ABCD-EFGH' }, { status: 201 });
+  const member = new MemberEnrollment('/dev/null', 'installation', () => {}, fetcher);
+  await expect(member.begin(origin)).rejects.toMatchObject({ code: 'MEMBER_VERIFICATION_URL_INVALID' });
+  expect(member.status()).toEqual({ state: 'signed_out' });
+});

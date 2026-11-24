@@ -464,7 +464,10 @@ export interface GatewayContext {
   updatePreparation?: import('./update-preparation.js').UpdatePreparation;
   startupUpdate?: { operationId: string; ready: boolean };
   cloudLaunchGrant?: (request?: JsonObject) => Promise<JsonObject>;
-  linuxMember?: import('./linux-member.js').LinuxMemberEnrollment;
+  member?: import('./member-enrollment.js').MemberEnrollment;
+  /** Built-in PAC relay connector runtime (spec §10.1) — replaces the
+   *  external daily_relay connector process. */
+  memberRelay?: import('./member-relay.js').MemberRelay;
   localSchedules?: import('./local-schedules.js').LocalSchedules;
   scheduleOwnership?: (ruleId: string, request: JsonObject) => Promise<JsonObject>;
   scheduleOwnershipDirectory?: () => Promise<JsonObject>;
