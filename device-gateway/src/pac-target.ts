@@ -274,6 +274,9 @@ export class PacTarget implements ConnectorTarget {
         payload = Buffer.from(JSON.stringify(value), 'utf8');
         headers['Content-Type'] = 'application/json';
       }
+      // http.client sets this implicitly; without it Node falls back to
+      // chunked transfer encoding the loopback need not accept.
+      headers['Content-Length'] = String(payload.length);
     }
     let status: number, contentType: string, response: Buffer;
     try {

@@ -42,6 +42,42 @@ interface ActiveRelay {
 const identityKey = (s: CloudMemberIdentity): string =>
   JSON.stringify([s.origin, s.memberId, s.workspaceId, s.instanceId]);
 
+/** Connection-admission errno set — undici wraps socket failures in
+ *  TypeError('fetch failed') with the real error under `cause`. */
+const CONNECT_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ETIMEDOUT',
+  'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ENETDOWN',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_CONNECT',
+]);
+
+/** True only for connection-admission failures (connect/lookup refused),
+ *  never for certificate, TLS or read-phase errors — exported for tests. */
+export function connectFailure(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false;
+  const cause = (error as { cause?: unknown }).cause;
+  // A cause-less TypeError is not a network failure worth replaying.
+  if (cause === undefined || cause === null) return false;
+  const queue: unknown[] = [cause];
+  const seen = new Set<unknown>();
+  let connect = false;
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (item === undefined || item === null || seen.has(item)) continue;
+    seen.add(item);
+    if (!(item instanceof Error)) continue;
+    const code = (item as NodeJS.ErrnoException).code;
+    if (code !== undefined) {
+      // Certificate, TLS and read-phase failures stay terminal — a write
+      // may have reached the server and is never replayed.
+      if (!CONNECT_CODES.has(code)) return false;
+      connect = true;
+      continue;
+    }
+    if (item instanceof AggregateError) queue.push(...item.errors);
+  }
+  return connect;
+}
+
 /** Retry connection admission only, retaining the exact request and key.
  *  Read/write failures can have an unknown server outcome and are not
  *  replayed. Certificate validation, HTTP rejection and cancellation
@@ -52,9 +88,7 @@ async function initialConnectionRequest<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (error) {
-      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code ?? '' : '';
-      const tls = /^(UNABLE_TO_|CERT_|DEPTH_|SELF_SIGNED|ERR_TLS|EPROTO)/.test(code);
-      if (tls || attempt >= 5 || !(error instanceof TypeError)) throw error;
+      if (attempt >= 5 || !connectFailure(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(2 ** attempt, 16) * 1000));
     }
   }
@@ -95,7 +129,9 @@ export class MemberRelay {
    *  consumes phase/userCode and, when linked, `route` feeds the invite
    *  relay block (same fields as the connector's pac-relay/1 line). */
   status(): Json {
-    const route = this.active?.route;
+    // Route only while LINKED — invitation injection must never see a
+    // dead lane's stale route after the phase dropped to error/retry.
+    const route = this.phase === 'linked' ? this.active?.route : undefined;
     return {
       state: this.phase === 'linked' ? 'LINKED' : this.phase === 'error' ? 'ERROR' : 'CONNECTING',
       ...(this.detail !== undefined ? { detail: this.detail } : {}),

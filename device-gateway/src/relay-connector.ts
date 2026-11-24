@@ -55,7 +55,14 @@ export const webSocketFactory: RelaySocketFactory = (url) => new Promise((resolv
     opened = true;
     resolve({
       send: (text) => ws.send(text),
-      close: () => { try { ws.close(); } catch { /* already closing */ } },
+      // The close handshake can linger forever on a dead peer — mark the
+      // channel ended and wake a parked next() so the loop unwinds; the
+      // underlying socket finishes on its own clock.
+      close: () => {
+        closed = true;
+        try { ws.close(); } catch { /* already closing */ }
+        deliver(undefined);
+      },
       next: () => new Promise<string | undefined>((resolveNext) => {
         const queued = pending.shift();
         if (queued !== undefined) { resolveNext(queued); return; }
@@ -135,6 +142,9 @@ export interface PacConnectorConfig {
   target: ConnectorTarget;
   /** Test seam — defaults to the built-in wss client. */
   connect?: RelaySocketFactory;
+  /** AUTH_OK wait bound — the python side relied on the websockets
+   *  library's keepalive pings, which Node's undici socket lacks. */
+  authTimeoutMs?: number;
 }
 
 export class PacConnector {
@@ -156,13 +166,18 @@ export class PacConnector {
   }
 
   private waitInbound(ms: number): Promise<boolean> {
-    return Promise.race([
-      new Promise<void>((resolve) => {
-        if (this.inbound) { resolve(); return; }
-        this.inboundWaiters.push(resolve);
-      }).then(() => true),
-      delay(ms).then(() => false),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    });
+    const heard = new Promise<true>((resolve) => {
+      if (this.inbound) { resolve(true); return; }
+      this.inboundWaiters.push(() => resolve(true));
+    });
+    return Promise.race([heard, timeout]).then((value) => {
+      if (timer !== undefined) clearTimeout(timer);
+      return value;
+    });
   }
 
   async run(): Promise<void> {
@@ -175,7 +190,12 @@ export class PacConnector {
         type: 'AUTH', ticket: this.cfg.ticket,
         metadata: { servicesManifest: manifest },
       }));
-      const raw = await ws.next();
+      const raw = await Promise.race([
+        ws.next(),
+        delay(this.cfg.authTimeoutMs ?? 30_000).then(() => {
+          throw new Error('connector auth failed: AUTH_OK wait expired');
+        }),
+      ]);
       if (raw === undefined) throw new Error('connector auth failed: channel closed');
       const frame = protocol.validateFrame(protocol.decode(raw));
       if (frame.type !== 'AUTH_OK') {
@@ -366,6 +386,10 @@ export class PacConnector {
 
   private async executeStream(ws: RelaySocket, st: ConnectorStream): Promise<void> {
     const target = this.cfg.target;
+    if (!target.OPERATIONS.has(st.operation)) {
+      await this.failStream(ws, st, 'RELAY_OPERATION_FORBIDDEN', '操作不在白名单');
+      return;
+    }
     let out;
     try {
       out = await target.execute(st.operation, st.requestKey, Buffer.concat(st.bodyParts));
@@ -392,16 +416,25 @@ export class PacConnector {
     st.closed = true;
   }
 
+  private waitCredit(st: ConnectorStream): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), CREDIT_WAIT_MS);
+    });
+    return Promise.race([st.waitCredit().then(() => true as const), timeout])
+      .then((value) => {
+        if (timer !== undefined) clearTimeout(timer);
+        return value;
+      });
+  }
+
   /** End-to-end window honour: never push past the phone's receive
    *  credit — wait for WINDOW top-ups instead of draining (§9). */
   private async sendData(ws: RelaySocket, st: ConnectorStream, body: Buffer): Promise<void> {
     for (;;) {
       if (st.closed) throw new Error('stream closed');
       if (body.length <= st.credit) break;
-      const got = await Promise.race([
-        st.waitCredit().then(() => true),
-        delay(CREDIT_WAIT_MS).then(() => false),
-      ]);
+      const got = await this.waitCredit(st);
       if (!got) throw new Error('stream credit wait timeout');
     }
     st.credit -= body.length;

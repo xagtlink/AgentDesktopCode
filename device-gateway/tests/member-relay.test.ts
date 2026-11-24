@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { DeviceKeys, FileDeviceKeyStore } from '../src/device-keys';
 import { MemberEnrollment } from '../src/member-enrollment';
-import { MemberRelay } from '../src/member-relay';
+import { connectFailure, MemberRelay } from '../src/member-relay';
 import type { RelaySocket } from '../src/relay-connector';
 
 const origin = 'https://member.test';
@@ -144,4 +144,21 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('retries connection-admission failures only — certificate and read errors stay terminal', () => {
+  const fetchFailed = (cause: unknown) => {
+    const error = new TypeError('fetch failed');
+    (error as { cause?: unknown }).cause = cause;
+    return error;
+  };
+  const coded = (code: string) => Object.assign(new Error(code), { code });
+
+  expect(connectFailure(fetchFailed(coded('ECONNREFUSED')))).toBe(true);
+  expect(connectFailure(fetchFailed(new AggregateError([coded('ETIMEDOUT')])))).toBe(true);
+  expect(connectFailure(fetchFailed(coded('CERT_HAS_EXPIRED')))).toBe(false);
+  expect(connectFailure(fetchFailed(coded('UND_ERR_SOCKET')))).toBe(false);
+  expect(connectFailure(fetchFailed(undefined))).toBe(false);
+  expect(connectFailure(new TypeError('fetch failed'))).toBe(false);
+  expect(connectFailure(new Error('boom'))).toBe(false);
 });

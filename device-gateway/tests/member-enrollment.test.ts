@@ -171,6 +171,40 @@ it('adopts the retired connector env file into session + device key, once', () =
   }
 });
 
+it('re-enrolls over an expired session file but fences a live one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-relink-'));
+  try {
+    const file = join(dir, 'member-session.json');
+    const session = (expiresAt: number) => JSON.stringify({
+      origin, installationId: 'installation', sessionId: 'sess',
+      memberId: 'member', workspaceId: 'workspace', instanceId: 'instance',
+      bearer: 'access-token-fixture', refresh: 'refresh-token-fixture',
+      expiresAt, refreshAt: expiresAt - 60_000,
+    });
+    const fetcher: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/oauth/device')) return Response.json(device, { status: 201 });
+      throw Error('Unexpected member call');
+    };
+
+    // Dead session → a fresh device flow may start (it replaces on approval).
+    writeFileSync(file, session(Date.now() - 1000));
+    chmodSync(file, 0o600);
+    const member = new MemberEnrollment(file, 'installation', () => {}, fetcher);
+    expect(member.status().state).toBe('expired');
+    const pending = await member.begin(origin);
+    expect(pending.userCode).toBe('ABCD-EFGH');
+
+    // Live session → a parallel enrollment stays fenced.
+    writeFileSync(file, session(Date.now() + 300_000));
+    chmodSync(file, 0o600);
+    const live = new MemberEnrollment(file, 'installation', () => {}, fetcher);
+    await expect(live.begin(origin)).rejects.toMatchObject({ code: 'MEMBER_ALREADY_LINKED' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('rejects device verification that points at a different origin', async () => {
   const fetcher: typeof fetch = async () =>
     Response.json({ ...device, verificationUri: 'https://elsewhere.test/member/device?userCode=ABCD-EFGH' }, { status: 201 });

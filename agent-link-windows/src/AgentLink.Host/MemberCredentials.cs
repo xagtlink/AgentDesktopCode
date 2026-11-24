@@ -70,6 +70,8 @@ internal static class MemberCredentials
                 && session["memberId"]?.GetValue<string>() is { Length: > 0 } memberId
                 && session["workspaceId"]?.GetValue<string>() is { Length: > 0 } workspaceId
                 && session["instanceId"]?.GetValue<string>() is { Length: > 0 } instanceId
+                && session["expiresAt"]?.GetValue<long>() is long expiresAt
+                && expiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                 && !LogoutPending)
             {
                 return (bearer, string.Join('\n', memberId, workspaceId, instanceId));

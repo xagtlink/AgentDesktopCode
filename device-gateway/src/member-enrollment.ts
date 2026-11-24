@@ -218,7 +218,12 @@ export class MemberEnrollment {
   }
 
   async begin(originInput?: unknown): Promise<Json> {
-    if (this.closed || this.saved) fail('MEMBER_ALREADY_LINKED', 409);
+    // A live session blocks a parallel enrollment; a dead one must not —
+    // an expired file otherwise walls the member out of re-linking short
+    // of manual logout (the retired connector's --link always re-ran).
+    if (this.closed || (this.saved !== undefined && this.current() !== undefined)) {
+      fail('MEMBER_ALREADY_LINKED', 409);
+    }
     const origin = memberOrigin(originInput ?? 'https://api.steercrew.com');
     const generation = ++this.generation;
     this.pending = undefined;

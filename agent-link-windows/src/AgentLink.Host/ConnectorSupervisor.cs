@@ -181,15 +181,19 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             packagePresent = true;
             var memberState = body["state"]?.GetValue<string>();
-            if (memberState is "signed_in" or "expired")
+            if (memberState == "signed_in")
             {
                 wantLink = false;
                 linkId = null;
                 browserOpened = false;
                 userCode = null;
                 var relay = body["relay"] as JsonObject;
-                route = relay?["route"] is JsonObject parsed ? ParseRoute(parsed) : null;
-                phase = relay?["state"]?.GetValue<string>() switch
+                var relayState = relay?["state"]?.GetValue<string>();
+                // A route only exists while the lane reports LINKED — a
+                // stale one must not reach invitation injection on ERROR.
+                route = relayState == "LINKED" && relay?["route"] is JsonObject parsed
+                    ? ParseRoute(parsed) : null;
+                phase = relayState switch
                 {
                     "LINKED" when route is not null => Phase.Ready,
                     "ERROR" => Phase.Failed,
@@ -200,7 +204,8 @@ internal sealed class ConnectorSupervisor : IDisposable
             }
             else if (linkId is null)
             {
-                // signed_out/pending without an in-flight link of ours.
+                // signed_out/expired/pending without an in-flight link of
+                // ours — an expired session may still be re-enrolled.
                 route = null;
                 if (wantLink) needLogin = true;
                 else { phase = Phase.Off; userCode = null; detail = null; }

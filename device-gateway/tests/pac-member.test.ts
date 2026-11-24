@@ -75,6 +75,17 @@ it('rejects a proof result whose relayTarget drifts from the declared trust', as
   expect(binding.serviceId).toBeUndefined();
 });
 
+it('rejects a relayTarget carrying undeclared extra keys — python dict equality', async () => {
+  const { device } = memKeys();
+  const { request } = fakeRequest({
+    '/member/relay/devices/challenges': challenge,
+    '/member/relay/devices/proofs': proofs({ relayTarget: { ...trust, extra: 'x' } }),
+  });
+  const binding = new PacMemberBinding(request, device.sign, device.publicKey,
+    'member-1', 'ws-1', 'inst-1', trust);
+  await expect(binding.proveDevice()).rejects.toMatchObject({ code: 'PAC_RELAY_BINDING_MISMATCH' });
+});
+
 it('bind() falls back to the manage seam only when consent registration is absent', async () => {
   const { device } = memKeys();
   const manageCalls: string[] = [];

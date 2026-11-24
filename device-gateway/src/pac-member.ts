@@ -63,10 +63,13 @@ export class PacMemberBinding {
       signature: this.sign(payload),
     }, { idempotent: false });
     if (typeof result.relayServiceId === 'string' && result.relayServiceId) {
-      if (!isRecord(result.relayTarget)
-          || result.relayTarget.personalHostId !== this.targetSummary.personalHostId
-          || result.relayTarget.storeId !== this.targetSummary.storeId
-          || result.relayTarget.certificateSha256 !== this.targetSummary.certificateSha256) {
+      // The center must echo exactly the declared trust triple — python's
+      // dict equality tolerates no extra keys either.
+      const target = result.relayTarget;
+      if (!isRecord(target) || Object.keys(target).length !== 3
+          || target.personalHostId !== this.targetSummary.personalHostId
+          || target.storeId !== this.targetSummary.storeId
+          || target.certificateSha256 !== this.targetSummary.certificateSha256) {
         fail('PAC_RELAY_BINDING_MISMATCH', 502);
       }
       this.serviceId = result.relayServiceId;

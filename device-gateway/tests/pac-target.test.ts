@@ -50,6 +50,13 @@ it('dispatches a validated envelope to loopback PAC with bearer/key passthrough'
   expect(Buffer.from(wire.bodyBase64, 'base64').toString()).toBe('{"ok":true}');
 });
 
+it('sends no Content-Length when the envelope carries no body', async () => {
+  const { calls, target } = targetWith({ status: 200, contentType: 'application/json',
+    body: Buffer.from('{}') });
+  await target.execute('pac.read', 'req-1', envelope());
+  expect(calls[0]!.headers['Content-Length']).toBeUndefined();
+});
+
 it('maps envelope violations to the wire codes the phone expects', async () => {
   const { target } = targetWith({ status: 200, contentType: 'application/json', body: Buffer.from('{}') });
   // envelope() carries key 'req-1'; matching requestKey exercises the later checks.
@@ -101,6 +108,9 @@ it('POST bodies ride as JSON; transcriptions becomes multipart with a key-derive
   const post = calls[1]!;
   const boundary = 'pac' + createHash('sha256').update('req-3', 'utf8').digest('hex').slice(0, 32);
   expect(post.headers['Content-Type']).toBe(`multipart/form-data; boundary=${boundary}`);
+  // Bodies carry an explicit length (http.client parity); GET stays header-free.
+  expect(calls[0]!.headers['Content-Length']).toBe(String(calls[0]!.payload!.length));
+  expect(post.headers['Content-Length']).toBe(String(post.payload!.length));
   const payload = post.payload!.toString('latin1');
   expect(payload).toContain('name="metadata"');
   expect(payload).toContain('{"language":"zh"}');

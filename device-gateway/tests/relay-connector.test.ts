@@ -167,12 +167,36 @@ it('blocks response DATA until the phone grants WINDOW credit', async () => {
   await running;
 });
 
+it('fails a non-whitelisted operation before touching the target', async () => {
+  const sock = new FakeSocket();
+  let executed = 0;
+  const { running } = await start(sock, stubTarget(async () => {
+    executed++;
+    throw new Error('target must not run');
+  }));
+  sock.feed(open({ operation: 'relay.manage', declaredTotalLength: '0' }));
+  await until(() => sock.frames().some(f => f.type === 'ERROR'), 'forbidden');
+  expect(sock.frames().find(f => f.type === 'ERROR'))
+    .toMatchObject({ code: 'RELAY_OPERATION_FORBIDDEN', streamId: '1' });
+  expect(executed).toBe(0);
+  sock.close();
+  await running;
+});
+
 it('throws when the relay rejects AUTH', async () => {
   const sock = new FakeSocket();
   const connector = new PacConnector({ nodeUrl: 'wss://node.test/relay/v1/connectors',
     ticket: 'bad', serviceId: 'svc-1', target: stubTarget({}), connect: async () => sock });
   sock.feed({ type: 'ERROR', code: 'RELAY_AUTH_FAILED', retryable: false });
   await expect(connector.run()).rejects.toThrow('connector auth failed');
+});
+
+it('bounds the AUTH_OK wait — a silent socket cannot park the session', async () => {
+  const sock = new FakeSocket(); // never answers AUTH
+  const connector = new PacConnector({ nodeUrl: 'wss://node.test/relay/v1/connectors',
+    ticket: 't', serviceId: 'svc-1', target: stubTarget({}),
+    connect: async () => sock, authTimeoutMs: 20 });
+  await expect(connector.run()).rejects.toThrow('AUTH_OK wait expired');
 });
 
 it('maintainConnector validates the endpoint, retries with the §5.3 ladder and stops cleanly', async () => {
