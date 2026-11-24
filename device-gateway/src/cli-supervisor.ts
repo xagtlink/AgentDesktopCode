@@ -75,6 +75,9 @@ export interface CliSupervisorDeps {
   /** Injectable seams for tests. */
   spawnChild?: typeof spawn;
   fetchFn?: typeof fetch;
+  /** Adapter-engine probe; defaults to `host.mjs detect` via spawn. Tests
+   * inject a stub — the spawn path is exercised e2e. */
+  detectEngines?: (bridgePath: string) => Promise<string[]>;
 }
 
 export interface CliChild {
@@ -142,6 +145,54 @@ export const detectLocalClis = (
   dirs = listPathEntries(),
 ): string[] => engines.filter((e) => cliPresent(e, dirs));
 
+/**
+ * Adapter-owned engine surfaces the bridge itself reports — `host.mjs
+ * detect` is the supported host-side probe (worker-adapter/1 §detect): each
+ * row carries the resolved binary and/or existing data/install dirs. This
+ * is where `claude-desktop`/`codex-desktop` come from: those adapters CLAIM
+ * sessions out of the stock engines' file stores, so a gateway that only
+ * spawns stock CLIs drops every desktop session from every listing. An
+ * engine is reported when the adapter can see anything on this machine —
+ * resolved binary, data dirs or install dirs; the bridge's own startup
+ * checks still apply after spawn.
+ */
+export const detectAdapterEngines = (
+  bridgePath: string,
+): Promise<string[]> =>
+  new Promise((resolveEngines) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(process.execPath, [bridgePath, 'detect'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      resolveEngines([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill();
+      resolveEngines([]);
+    }, 15_000);
+    timer.unref?.();
+    let out = '';
+    child.stdout?.on('data', (c: Buffer) => { out += c.toString('utf8'); });
+    const done = (ids: string[]) => { clearTimeout(timer); resolveEngines(ids); };
+    child.once('error', () => done([]));
+    child.once('exit', () => {
+      try {
+        const report = JSON.parse(out) as { engines?: Json[] };
+        const dirs = (v: unknown) => Array.isArray(v) && v.length > 0;
+        done((report.engines ?? [])
+          .filter((r) => typeof r?.id === 'string' && !r['unsupported']
+            && (typeof r['bin'] === 'string' || typeof r['binPath'] === 'string'
+              || dirs(r['dataDirs']) || dirs(r['installDirs'])))
+          .map((r) => r['id'] as string));
+      } catch {
+        done([]);
+      }
+    });
+  });
+
 const freePort = (): Promise<number> =>
   new Promise((resolvePort, rejectPort) => {
     const probe = createServer();
@@ -170,8 +221,10 @@ export class CliSupervisor {
    */
   async start(): Promise<CliChild[]> {
     const engines = detectLocalClis(this.opts.engines ?? CLI_WHITELIST);
+    const probe = this.deps.detectEngines ?? detectAdapterEngines;
+    this.adapterEngines = new Set(await probe(this.opts.bridgePath));
     const results = await Promise.all(
-      engines.map((engineId) => this.startEngine(engineId).catch((error) => {
+      [...new Set([...engines, ...this.adapterEngines])].map((engineId) => this.startEngine(engineId).catch((error) => {
         this.deps.log?.('cli-supervisor.engine-failed', {
           engineId,
           error: error instanceof Error ? error.message : String(error),
@@ -198,6 +251,10 @@ export class CliSupervisor {
    */
   private readonly restartTimers: ReturnType<typeof setTimeout>[] = [];
   private readonly restartState = new Map<string, { attempts: number; since: number }>();
+  /** Adapter engines the last `detect` probe reported as present — they
+   * have no PATH binary of their own, so startEngine skips cliPresent for
+   * them (their presence came from the probe). */
+  private adapterEngines = new Set<string>();
 
   private watchExit(engineId: string, child: ChildProcess, healthyAt: number): void {
     child.on('exit', (code) => {
@@ -233,7 +290,7 @@ export class CliSupervisor {
   }
 
   private async startEngine(engineId: string): Promise<CliChild | undefined> {
-    if (!cliPresent(engineId)) return undefined;
+    if (!this.adapterEngines.has(engineId) && !cliPresent(engineId)) return undefined;
     const connectionId = `cli:${engineId}`;
     const port = await freePort();
     if (port === 0) throw new Error('no free loopback port');
