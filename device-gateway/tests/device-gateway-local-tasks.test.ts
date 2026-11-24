@@ -827,6 +827,17 @@ describe('LocalTaskAccess launches', () => {
       { ...launchBody, model: 42 }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
+  it('forwards phoneTools:false and rejects any other value', async () => {
+    const { access } = harness();
+    const out = await remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, phoneTools: false }, 'key-1');
+    expect(out.status).toBe(200);
+    const posted = fx.posts('/local/v1/tasks').at(-1)!.body as Record<string, unknown>;
+    expect(posted.phoneTools).toBe(false);
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, phoneTools: true }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
   it('requires Idempotency-Key == requestKey and a launch scope', async () => {
     const { access } = harness();
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`, launchBody, 'other-key')))

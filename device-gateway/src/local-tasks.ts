@@ -1525,7 +1525,7 @@ export class LocalTaskAccess {
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
-      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, ...r }) => r)(body) : body;
+      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, phoneTools: _pt, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
       parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction', 'nativeWorkSpec');
@@ -1556,6 +1556,13 @@ export class LocalTaskAccess {
       if (body.accessMode !== undefined) {
         if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open') fail('INVALID_REQUEST', 400);
         parsed.accessMode = body.accessMode;
+      }
+      // Phone-tools opt-out: false declines the bridge's files-MCP lane
+      // (card + file drop) for this task. Forwarded verbatim; the worker
+      // owns whether the engine can carry the lane.
+      if (body.phoneTools !== undefined) {
+        if (body.phoneTools !== false) fail('INVALID_REQUEST', 400);
+        parsed.phoneTools = false;
       }
       if (!office) {
         // Session adoption/handoff: adoptSessionId names a vendor session file
