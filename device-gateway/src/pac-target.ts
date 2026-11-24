@@ -88,6 +88,7 @@ export class PacTarget implements ConnectorTarget {
   private readonly timeoutMs: number;
   private readonly origin: { hostname: string; port: number };
   private readonly certificatePem: string;
+  private readonly agent: https.Agent;
   private readonly open: Opener;
 
   constructor(trust: PacTrust, opts: { timeoutMs?: number; opener?: Opener } = {}) {
@@ -113,6 +114,10 @@ export class PacTarget implements ConnectorTarget {
     this.timeoutMs = opts.timeoutMs ?? 45_000;
     this.certificatePem = trust.certificatePem;
     this.origin = { hostname: origin.hostname, port: origin.port === '' ? 443 : Number(origin.port) };
+    // Every request must see the leaf cert: a resumed TLS session skips the
+    // certificate flight, getPeerCertificate() returns {} and the pin check
+    // would fail closed. maxCachedSessions:0 forces a full handshake.
+    this.agent = new https.Agent({ maxCachedSessions: 0 });
     this.open = opts.opener ?? ((method, path, headers, payload) => this.http(method, path, headers, payload));
   }
 
@@ -126,6 +131,7 @@ export class PacTarget implements ConnectorTarget {
       const request = https.request({
         hostname: this.origin.hostname, port: this.origin.port,
         method, path, headers,
+        agent: this.agent,
         ca: this.certificatePem,
         // The fixed loopback socket differs from the invite's LAN hostname.
         // Exact DER pinning below is the identity check; chain validation
@@ -138,6 +144,11 @@ export class PacTarget implements ConnectorTarget {
         const peer = socket.getPeerCertificate(true);
         const der = peer && (peer.raw as Buffer | undefined);
         if (!der || createHash('sha256').update(der).digest('hex') !== this.pin) {
+          console.log(JSON.stringify({
+            listener: 'pac-target', event: 'pin_mismatch', method, path,
+            presented: der ? createHash('sha256').update(der).digest('hex') : null,
+            pin: this.pin, remote: `${socket.remoteAddress}:${socket.remotePort}`,
+          }));
           request.destroy(new Error('TLS_TRUST_FAILED'));
           return;
         }
@@ -291,6 +302,13 @@ export class PacTarget implements ConnectorTarget {
     } catch (error) {
       const tls = error instanceof Error && (error.message === 'TLS_TRUST_FAILED'
         || /^(UNABLE_TO_|CERT_|DEPTH_|SELF_SIGNED|ERR_TLS)/.test((error as NodeJS.ErrnoException).code ?? ''));
+      if (tls || error instanceof Error) {
+        console.log(JSON.stringify({
+          listener: 'pac-target', event: 'open_error', method, path, tls,
+          message: error instanceof Error ? error.message : String(error),
+          code: (error as NodeJS.ErrnoException)?.code ?? null,
+        }));
+      }
       if (tls) {
         status = 502; contentType = 'application/json';
         response = Buffer.from('{"code":"TLS_TRUST_FAILED"}', 'utf8');

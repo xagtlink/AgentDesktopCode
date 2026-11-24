@@ -59,7 +59,7 @@ export class RelayProtocolError extends Error {
 
 export interface RelayFrame {
   [key: string]: unknown;
-  _streamId?: number;
+  _streamId?: number | string;
   _seq?: number;
   _sequence?: number;
   _offset?: number;
@@ -82,6 +82,20 @@ export function num(value: unknown, field: string): number {
     if (Number.isSafeInteger(parsed)) return parsed;
   }
   throw new RelayProtocolError('VALIDATION', `${field} 不是非负整数`);
+}
+
+/** Stream ids are decimal strings; phone clients allocate them from a random
+ *  62-bit space which exceeds the JS safe-integer range (§5.2 allows it).
+ *  They are identity tokens, never arithmetic operands — preserve the exact
+ *  lexical form instead of forcing a lossy Number. */
+export function streamIdNum(value: unknown): number | string {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return value;
+  }
+  throw new RelayProtocolError('VALIDATION', `streamId 不是非负整数`);
 }
 
 export const dec = (n: number): string => String(Math.trunc(n));
@@ -179,7 +193,7 @@ export function validateFrame(frame: RelayFrame, frameMax = FRAME_MAX): RelayFra
   if ('streamId' in frame) {
     // decimalString on every frame kind that carries it (§5.2) — a
     // malformed id is a protocol violation, not an unknown stream.
-    frame._streamId = num(frame.streamId, 'streamId');
+    frame._streamId = streamIdNum(frame.streamId);
   }
   if (ftype === 'DATA') {
     if (!((DIRECTIONS as readonly string[]).includes(frame.direction as string))) {
@@ -204,9 +218,8 @@ export function validateFrame(frame: RelayFrame, frameMax = FRAME_MAX): RelayFra
   } else if (ftype === 'WINDOW') {
     frame._allowed = num(frame.allowedReceiveBytes, 'allowedReceiveBytes');
   } else if (ftype === 'OPEN' || ftype === 'ACK' || ftype === 'RESULT' || ftype === 'END') {
-    for (const f of ['streamId', 'sequence']) {
-      if (f in frame) frame['_' + f] = num(frame[f], f);
-    }
+    if ('streamId' in frame) frame._streamId = streamIdNum(frame.streamId);
+    if ('sequence' in frame) frame._sequence = num(frame.sequence, 'sequence');
     if (ftype === 'OPEN' && frame.declaredTotalLength !== undefined && frame.declaredTotalLength !== null) {
       frame._declaredTotal = num(frame.declaredTotalLength, 'declaredTotalLength');
     }
