@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs';
 const origin = 'https://member.test';
 const deviceCode = 'device-code-fixture';
 const device = { deviceCode, userCode: 'ABCD-EFGH', verificationUri: '/member/device?userCode=ABCD-EFGH',
-  expiresIn: 60, interval: 2 };
+  qrToken: 'qr-secret-fixture-0123456789abcdef', expiresIn: 60, interval: 2 };
 const token = { sessionId: 'session', memberId: 'member', workspaceId: 'workspace', agentInstanceId: 'instance',
   accessToken: 'access-token-fixture', refreshToken: 'refresh-token-fixture', accessExpiresIn: 16 };
 
@@ -51,6 +51,7 @@ it.skipIf(typeof process.getuid !== 'function')('enrolls privately and fences an
     const member = new MemberEnrollment(path, 'installation', reset, fetcher);
     const pending = await member.begin(origin);
     expect(pending).not.toHaveProperty('deviceCode');
+    expect(pending).toMatchObject({ userCode: 'ABCD-EFGH', qrToken: device.qrToken });
     expect(await member.poll(pending.id)).toMatchObject({ state: 'pending', retryAfterMs: 2000 });
     vi.advanceTimersByTime(2000);
     expect(await member.poll(pending.id)).toMatchObject({ state: 'pending' });
@@ -104,6 +105,7 @@ it('declares the device key and PAC relay trust in the enrollment binding', asyn
     member.onSession(session => seen.push(session?.memberId ?? null));
 
     const pending = await member.begin(origin);
+    expect(pending.qrToken).toBe(device.qrToken);
     const binding = deviceBody!.binding as Record<string, unknown>;
     const identity = deviceKeys.identity();
     expect(binding).toMatchObject({

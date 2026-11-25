@@ -14,7 +14,7 @@ internal sealed class ConnectorSupervisor : IDisposable
     internal enum Phase { Off, Starting, Linking, Ready, Failed }
 
     internal sealed record Snapshot(Phase Phase, string? Detail, RelayRoute? Route,
-        string? UserCode, bool PackagePresent);
+        string? UserCode, string? Qr, bool PackagePresent);
 
     private readonly string memberOrigin;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
@@ -27,6 +27,7 @@ internal sealed class ConnectorSupervisor : IDisposable
     private string? detail;
     private RelayRoute? route;
     private string? userCode;
+    private string? qr;
     private string? linkId;
     private bool wantLink;
     private bool wantLogout;
@@ -78,6 +79,7 @@ internal sealed class ConnectorSupervisor : IDisposable
             linkId = null;
             browserOpened = false;
             userCode = null;
+            qr = null;
             phase = Phase.Off;
             detail = null;
         }
@@ -96,6 +98,7 @@ internal sealed class ConnectorSupervisor : IDisposable
             phase = Phase.Off;
             route = null;
             userCode = null;
+            qr = null;
             detail = null;
         }
         Kick();
@@ -106,8 +109,8 @@ internal sealed class ConnectorSupervisor : IDisposable
         lock (gate)
         {
             if (MemberCredentials.LogoutPending || wantLogout)
-                return new(Phase.Off, null, null, null, packagePresent);
-            return new(phase, detail, route, userCode, packagePresent);
+                return new(Phase.Off, null, null, null, null, packagePresent);
+            return new(phase, detail, route, userCode, qr, packagePresent);
         }
     }
 
@@ -168,6 +171,7 @@ internal sealed class ConnectorSupervisor : IDisposable
                     phase = Phase.Off;
                     route = null;
                     userCode = null;
+                    qr = null;
                     detail = null;
                 }
             }
@@ -187,6 +191,7 @@ internal sealed class ConnectorSupervisor : IDisposable
                 linkId = null;
                 browserOpened = false;
                 userCode = null;
+                qr = null;
                 var relay = body["relay"] as JsonObject;
                 var relayState = relay?["state"]?.GetValue<string>();
                 // A route only exists while the lane reports LINKED — a
@@ -208,7 +213,7 @@ internal sealed class ConnectorSupervisor : IDisposable
                 // ours — an expired session may still be re-enrolled.
                 route = null;
                 if (wantLink) needLogin = true;
-                else { phase = Phase.Off; userCode = null; detail = null; }
+                else { phase = Phase.Off; userCode = null; qr = null; detail = null; }
             }
             link = linkId;
         }
@@ -232,12 +237,19 @@ internal sealed class ConnectorSupervisor : IDisposable
                 || device["userCode"]?.GetValue<string>() is not { Length: > 0 } code
                 || !Uri.TryCreate(url, UriKind.Absolute, out var target)
                 || target.Scheme != "https") return;
+            // qrToken is optional (older centers omit it). When present the
+            // desktop renders a Control-scannable claim code bound to the
+            // verified verification origin — never an unvalidated host.
+            string? qrClaim = null;
+            if (device["qrToken"]?.GetValue<string>() is { Length: > 0 } qrToken)
+                qrClaim = target.GetLeftPart(UriPartial.Path) + "?qrToken=" + Uri.EscapeDataString(qrToken);
             var first = false;
             lock (gate)
             {
                 if (!wantLink || linkId is not null || disposed) return;
                 linkId = id;
                 userCode = code;
+                qr = qrClaim;
                 phase = Phase.Linking;
                 detail = null;
                 first = !browserOpened;
@@ -265,7 +277,7 @@ internal sealed class ConnectorSupervisor : IDisposable
             {
                 lock (gate)
                 {
-                    if (linkId == link) { linkId = null; userCode = null; }
+                    if (linkId == link) { linkId = null; userCode = null; qr = null; }
                 }
             }
             return;
@@ -280,6 +292,7 @@ internal sealed class ConnectorSupervisor : IDisposable
                     wantLink = false;
                     browserOpened = false;
                     userCode = null;
+                    qr = null;
                     phase = Phase.Starting;
                     detail = null;
                     break;
@@ -289,6 +302,7 @@ internal sealed class ConnectorSupervisor : IDisposable
                     wantLink = false;
                     browserOpened = false;
                     userCode = null;
+                    qr = null;
                     phase = Phase.Off;
                     detail = "会员授权未完成或已过期";
                     break;

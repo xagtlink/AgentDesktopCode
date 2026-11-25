@@ -476,7 +476,8 @@ internal sealed class LinkHost : IDisposable
                 ?? (!member.PackagePresent ? "此安装不包含会员连接组件" : null),
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
-            cap?["localSchedules"]?.GetValue<bool>() == true);
+            cap?["localSchedules"]?.GetValue<bool>() == true,
+            member.Qr);
     }
 
     private static string MemberStateName(ConnectorSupervisor.Phase phase) => phase switch
@@ -864,7 +865,7 @@ internal sealed class LinkHost : IDisposable
                     var login = connector.GetSnapshot();
                     return new(true, Data: JsonSerializer.SerializeToNode(new
                     {
-                        state = MemberStateName(login.Phase), userCode = login.UserCode,
+                        state = MemberStateName(login.Phase), userCode = login.UserCode, qr = login.Qr,
                     }, LinkProtocol.Json));
                 case "memberCancel":
                     connector.RequestCancel();

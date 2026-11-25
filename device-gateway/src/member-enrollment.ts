@@ -244,6 +244,10 @@ export class MemberEnrollment {
         typeof value.expiresIn !== 'number' || !Number.isSafeInteger(value.expiresIn) || value.expiresIn <= 0 ||
         value.expiresIn > 3600 || typeof value.interval !== 'number' || !Number.isSafeInteger(value.interval) ||
         value.interval < 1 || value.interval > 120) fail('MEMBER_DEVICE_REQUEST_REJECTED', 502);
+    // qrToken is optional — pre-QR centers simply omit it and the
+    // desktop falls back to the typed user code + browser approval.
+    if (value.qrToken !== undefined && !credential(value.qrToken))
+      fail('MEMBER_DEVICE_REQUEST_REJECTED', 502);
     let verification: URL;
     try { verification = new URL(value.verificationUri, origin); }
     catch { return fail('MEMBER_VERIFICATION_URL_INVALID', 502); }
@@ -254,7 +258,8 @@ export class MemberEnrollment {
     const expiresAt = Date.now() + value.expiresIn * 1000;
     const id = randomUUID();
     this.pending = { id, origin, deviceCode: value.deviceCode, expiresAt, intervalMs, nextPollAt: Date.now() + intervalMs };
-    return { id, verificationUrl: verification.href, userCode: value.userCode, expiresAt, retryAfterMs: intervalMs };
+    return { id, verificationUrl: verification.href, userCode: value.userCode, expiresAt, retryAfterMs: intervalMs,
+      ...(typeof value.qrToken === 'string' ? { qrToken: value.qrToken } : {}) };
   }
 
   async poll(id: unknown): Promise<Json> {
