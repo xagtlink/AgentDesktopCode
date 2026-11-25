@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -142,8 +143,30 @@ internal sealed class SessionsWindow : Window
             Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 1, 0, 1),
         };
-        button.Click += (_, _) => new SessionWindow(agent, sessionId, title).Show();
+        button.Click += (_, _) => LaunchTui(sessionId);
         return button;
+    }
+
+    /// The transcript surface is a terminal, not a window — AgentLink.Tui.exe
+    /// sits beside the tray app and renders the shared-session feed itself.
+    /// Windows Terminal gets the prettier host when present; otherwise the
+    /// plain console window works fine.
+    private void LaunchTui(string sessionId)
+    {
+        var tui = Path.Combine(AppContext.BaseDirectory, "AgentLink.Tui.exe");
+        var args = $"--agent \"{agent.Key}\" --session \"{sessionId}\"";
+        try
+        {
+            if (File.Exists(tui))
+                Process.Start(new ProcessStartInfo(tui, args) { UseShellExecute = true });
+            else
+                status.Text = "缺少 AgentLink.Tui.exe（与 AgentLink.exe 同目录）";
+        }
+        catch (Exception error)
+        {
+            status.Text = "打开会话终端失败：" + error.Message;
+            status.Foreground = (Brush)Resources["LinkWarn"];
+        }
     }
 
     private static string FormatAt(string at) =>

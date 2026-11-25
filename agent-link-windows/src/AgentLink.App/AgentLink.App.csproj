@@ -8,30 +8,9 @@
     <ApplicationIcon>Assets/AgentLink.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <!-- Self-contained transcript page shared with the Mac transcript window
-         (agent-link/Sources/AgentLink/Conversation). WebView2 serves these over
-         the agent-transcript:// scheme so the bundled CSP stays byte-identical. -->
-    <EmbeddedResource Include="Transcript/index.html" />
-    <EmbeddedResource Include="Transcript/transcript.css" />
-    <EmbeddedResource Include="Transcript/transcript.js" />
-    <EmbeddedResource Include="Transcript/THIRD-PARTY-NOTICES.txt" />
-    <EmbeddedResource Include="Transcript/LICENSE.highlight-js.txt" />
-    <EmbeddedResource Include="Transcript/LICENSE.markdown-it.txt" />
     <Resource Include="Assets/AgentLink.ico" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <ProjectReference Include="../AgentLink.Contracts/AgentLink.Contracts.csproj" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
   </ItemGroup>
-  <!-- Transcript bundle freshness gate. Default: sync from the sibling Mac
-       checkout when present, else verify the embedded copy's integrity.
-       -p:LinkTranscriptSync=check → fail the build on drift (CI gate)
-       -p:LinkTranscriptSync=false → skip entirely -->
-  <PropertyGroup Condition="'$(LinkTranscriptSync)' == 'check'">
-    <LinkTranscriptSyncArgs>-Check</LinkTranscriptSyncArgs>
-  </PropertyGroup>
-  <Target Name="SyncTranscriptBundle" BeforeTargets="BeforeBuild"
-          Condition="'$(LinkTranscriptSync)' != 'false'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\sync-transcript.ps1&quot; $(LinkTranscriptSyncArgs)" />
-  </Target>
 </Project>

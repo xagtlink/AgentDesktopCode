@@ -642,7 +642,8 @@ internal sealed class LinkHost : IDisposable
                     updateAcknowledged = request.Operation == "prepare-update" && reply.Ok;
                     if (reply.Ok && (request.Operation == "exit" || updateAcknowledged)) stop.Cancel();
                 }
-                catch (Exception error) when (error is IOException or OperationCanceledException or JsonException) { }
+                catch (Exception error) when (error is IOException or OperationCanceledException or JsonException
+                    or InvalidDataException) { }
                 finally
                 {
                     if (!updateAcknowledged && preparedUpdate is { } abandoned)

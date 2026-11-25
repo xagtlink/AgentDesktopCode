@@ -1,3 +1,0 @@
-markdown-it 15.0.3 — MIT License — https://github.com/markdown-it/markdown-it
-highlight.js 11.12.0 — BSD-3-Clause License — https://github.com/highlightjs/highlight.js
-esbuild 0.28.2 — MIT License — https://github.com/evanw/esbuild (build tool only, not shipped)

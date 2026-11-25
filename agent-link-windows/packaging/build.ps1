@@ -80,6 +80,11 @@ $gateway = Join-Path $repo 'device-gateway'
 if ($LASTEXITCODE) { throw 'Gateway build failed.' }
 & $Dotnet publish (Join-Path $product 'src/AgentLink.App') -c Release -r win-x64 --self-contained -o $payload @versionArgs
 if ($LASTEXITCODE) { throw 'Tray build failed.' }
+# Terminal transcript surface: self-contained like the tray (end-user machines
+# have no .NET); single file keeps the payload tidy. ~70MB self-contained is
+# the price — revisit with PublishTrimmed only if MSI size becomes a problem.
+& $Dotnet publish (Join-Path $product 'src/AgentLink.Tui') -c Release -r win-x64 --self-contained -o $payload @versionArgs -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+if ($LASTEXITCODE) { throw 'Tui build failed.' }
 & $Dotnet publish (Join-Path $product 'src/AgentLink.Host') -c Release -r win-x64 --self-contained -o $hostOutput @versionArgs
 if ($LASTEXITCODE) { throw 'Host build failed.' }
 $fileVersion = (Get-Item -LiteralPath (Join-Path $payload 'AgentLink.exe')).VersionInfo.FileVersion

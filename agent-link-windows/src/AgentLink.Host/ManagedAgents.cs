@@ -566,33 +566,35 @@ internal sealed class ManagedAgents : IDisposable
     }
 
     /// <summary>Phone-parity send: the shared-session launch contract —
-    /// POST /local/v1/tasks {sharedSession:true, adoptSessionId}. The bridge
-    /// injects into a managed TUI when the session's window is open, otherwise
-    /// spawns the engine's resume so the turn streams through the transcript
-    /// the window polls. Errors surface as the bridge's {code}.</summary>
+    /// POST /local/v1/tasks {sharedSession:true, adoptSessionId}. With a
+    /// sessionId the bridge adopts it (injects into a managed TUI when the
+    /// session's window is open, otherwise spawns the engine's resume);
+    /// without one it launches a fresh session — that's the "new session"
+    /// path. Errors surface as the bridge's {code}.</summary>
     internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
         string? instruction, string? requestKey, CancellationToken cancellation)
     {
         var (entry, child) = Running(key);
-        if (sessionId is not { Length: > 0 and < 129 })
-            throw new IOException("缺少会话 ID");
+        if (sessionId is { Length: >= 129 })
+            throw new IOException("会话 ID 无效");
         if (instruction is not { Length: > 0 } text || text.Trim().Length == 0)
             throw new IOException("消息内容为空");
         if (System.Text.Encoding.UTF8.GetByteCount(text) > 16384)
             throw new IOException("消息太长");
         var key0 = requestKey is { Length: > 0 and < 129 } ? requestKey
             : "link-" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+        var body = new JsonObject
+        {
+            ["requestKey"] = key0,
+            ["projectId"] = ProjectId(entry.Project),
+            ["engineId"] = entry.Engine,
+            ["instruction"] = text,
+            ["sharedSession"] = true,
+        };
+        if (sessionId is { Length: > 0 }) body["adoptSessionId"] = sessionId;
         using var request = BridgeRequest(child, HttpMethod.Post, "local/v1/tasks");
         request.Headers.Add("Idempotency-Key", key0);
-        request.Content = System.Net.Http.Json.JsonContent.Create(new
-        {
-            requestKey = key0,
-            projectId = ProjectId(entry.Project),
-            engineId = entry.Engine,
-            instruction = text,
-            sharedSession = true,
-            adoptSessionId = sessionId,
-        });
+        request.Content = System.Net.Http.Json.JsonContent.Create(body);
         using var response = await sessionClient.SendAsync(request, cancellation);
         return await BridgeJsonAsync(response, cancellation);
     }
