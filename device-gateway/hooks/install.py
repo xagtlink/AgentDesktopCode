@@ -159,9 +159,10 @@ def install(agent: str, settings_path: Path) -> None:
     print(f"installed: {settings_path} -> {EVENTS.get(agent, ['PreToolUse'])} {hook_command(agent)}")
 
 
-def set_protocol(agent: str, settings_path: Path) -> None:
-    # Protocol channel: approvals ride the bridge's spawn-time vendor surface,
-    # so the agent's config file should carry NO entry — strip a stale one.
+def set_protocol(agent: str, settings_path: Path, channel: str = "protocol") -> None:
+    # Protocol/off channels: no config entry is wanted — strip a stale one.
+    # 'protocol' = approvals ride the spawn-time vendor surface; 'off' = the
+    # owner silenced managed approval entirely.
     settings = read_json(settings_path)
     hooks = settings.get("hooks")
     if isinstance(hooks, dict):
@@ -180,8 +181,8 @@ def set_protocol(agent: str, settings_path: Path) -> None:
                 hooks.pop(name)
         if changed:
             write_json(settings_path, settings)
-    record_intent(agent, True, channel="protocol")
-    print(f"protocol channel: {agent} (no config entry)")
+    record_intent(agent, True, channel=channel)
+    print(f"{channel} channel: {agent} (no config entry)")
 
 
 def without_our_hooks(event: list) -> list:
@@ -231,12 +232,13 @@ def main() -> int:
                                                if AGENTS[k].parent.exists()),
                     help="comma list: claude,codex (default: detected)")
     ap.add_argument("--uninstall", action="store_true")
-    ap.add_argument("--channel", choices=["hook", "protocol"], default="hook",
+    ap.add_argument("--channel", choices=["hook", "protocol", "off"], default="hook",
                     help="approval channel: 'hook' installs the config entry "
                          "(also covers owner-run terminal sessions); "
                          "'protocol' records intent only — the bridge answers "
                          "approvals on the spawn-time vendor permission "
-                         "surface and the config stays clean (default: hook)")
+                         "surface and the config stays clean; 'off' records "
+                         "intent but silences managed approval (default: hook)")
     args = ap.parse_args()
 
     agents = [a.strip() for a in args.agents.split(",") if a.strip() in AGENTS]
@@ -246,9 +248,9 @@ def main() -> int:
         # Keep the shared script/config for other agents and in-flight calls.
         return 0
 
-    if args.channel == "protocol":
+    if args.channel in ("protocol", "off"):
         for agent in agents:
-            set_protocol(agent, AGENTS[agent])
+            set_protocol(agent, AGENTS[agent], args.channel)
         return 0
 
     if not args.port or not args.token_file:
