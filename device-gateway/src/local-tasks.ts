@@ -743,6 +743,12 @@ export class LocalTaskAccess {
         LocalTaskAccess.validateMessagesQuery(query);
       }
       else if (messagesPage) LocalTaskAccess.validateMessagesQuery(query);
+      else if (p[1] === 'terminals') {
+        for (const item of query.split('&')) {
+          const [name, value] = item.split('=', 2);
+          if (name !== 'since' || !/^\d{1,18}$/.test(value ?? '')) fail('INVALID_REQUEST', 400);
+        }
+      }
       else LocalTaskAccess.validateQuery(query);
     }
 
@@ -792,6 +798,26 @@ export class LocalTaskAccess {
       const now = await this.auth.authenticate(token);
       if (d.revision !== now.revision) fail('GRANT_REVISION_CONFLICT', 409);
       return { status: 200, body: catalog };
+    }
+
+    // Escape-pod terminals: raw host shells on the worker. Pairing plus a
+    // LAUNCH right on this store is the whole gate — a pod cannot reach
+    // anything a task on the same store could not already run. Bodies and
+    // the since= cursor pass through verbatim; the bridge owns validation.
+    if (p[1] === 'terminals' && p.length >= 2) {
+      if (!(d.actions ?? []).includes('LAUNCH')
+          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+        fail('DEVICE_SCOPE_DENIED', 403);
+      }
+      const pod = (method === 'POST' && p.length === 2)
+        || (method === 'GET' && p.length === 2)
+        || (method === 'GET' && p.length === 4 && p[3] === 'events')
+        || (method === 'POST' && p.length === 4 && (p[3] === 'input' || p[3] === 'close'));
+      if (!pod) fail('OPERATION_NOT_ALLOWED', 403);
+      const tail = '/' + p.slice(1).join('/') + (query !== null && query !== '' ? `?${query}` : '');
+      const result = this.ok(await this.source(backend, method as 'GET' | 'POST', tail,
+        method === 'GET' ? undefined : body));
+      return { status: 200, body: result };
     }
 
     // Session history: the backend bridge scans its engine's on-disk vendor

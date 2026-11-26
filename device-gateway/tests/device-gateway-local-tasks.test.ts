@@ -368,6 +368,19 @@ class Fixture {
       }
       return;
     }
+    const termMatch = /^\/local\/v1\/terminals(\/([^/?]+)(\/(events|input|close))?)?(\?.*)?$/.exec(url);
+    if (termMatch) {
+      const sub = termMatch[4] ?? '';
+      const reply = req.method === 'POST' && !termMatch[1]
+        ? { terminalId: 'term-fx1', shell: 'cmd', cwd: '/w', createdAt: 't' }
+        : sub === 'events' ? { items: [{ seq: 1, at: 't', data: 'out' }], alive: true }
+        : sub === 'input' ? { accepted: true }
+        : sub === 'close' ? { closed: true }
+        : { items: [{ terminalId: 'term-fx1', shell: 'cmd', alive: true }] };
+      if (req.method === 'POST') readBody((body) => { record(body); send(200, reply); });
+      else { record(undefined); send(200, reply); }
+      return;
+    }
     send(404, { code: 'NOT_FOUND' });
   }
 }
@@ -850,6 +863,33 @@ describe('LocalTaskAccess launches', () => {
       { ...launchBody, cwd: 'relative/dir' }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
       { ...launchBody, cwd: 42 }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('escape-pod terminals: LAUNCH scope gates, bodies and since pass through', async () => {
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes = [];
+    const denied = await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/terminals`, {}));
+    expect(denied).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'macos' }];
+    const created = await remote(access, 'POST', `${ROOT}/${STORE}/terminals`, {});
+    expect(created.status).toBe(200);
+    expect((created.body as Record<string, unknown>).terminalId).toBe('term-fx1');
+
+    const events = await remote(access, 'GET', `${ROOT}/${STORE}/terminals/term-fx1/events`, null, null, 'since=7');
+    expect(events.status).toBe(200);
+    expect(fx.gets('/local/v1/terminals/term-fx1/events?since=7')).toHaveLength(1);
+
+    const fed = await remote(access, 'POST', `${ROOT}/${STORE}/terminals/term-fx1/input`, { data: 'dir\r\n' });
+    expect(fed.status).toBe(200);
+    expect((fx.posts('/local/v1/terminals/term-fx1/input').at(-1)!.body as Record<string, unknown>).data).toBe('dir\r\n');
+
+    const closed = await remote(access, 'POST', `${ROOT}/${STORE}/terminals/term-fx1/close`, {});
+    expect(closed.status).toBe(200);
+    expect((closed.body as Record<string, unknown>).closed).toBe(true);
+
+    expect(await codeOf(remote(access, 'GET', `${ROOT}/${STORE}/terminals/term-fx1/events`,
+      null, null, 'limit=9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
   it('requires Idempotency-Key == requestKey and a launch scope', async () => {
