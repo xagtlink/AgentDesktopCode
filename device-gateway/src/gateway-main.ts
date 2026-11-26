@@ -62,6 +62,7 @@ import type { Device, Resource } from './protocol.js';
 import { GatewayStore } from './store.js';
 import { Devices } from './devices.js';
 import { GatewayApprovals } from './approvals.js';
+import { GatewayUsage } from './usage.js';
 import { LocalTaskAccess } from './local-tasks.js';
 import { clearCloudOwnerGrant, WindowsCloudLaunch } from './windows-cloud-launch.js';
 import { LocalSchedules } from './local-schedules.js';
@@ -827,6 +828,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     activeDevices: () => devices.activeDevices().filter((device) => device.actions?.includes('APPROVE')),
   } : devices);
   ctx.approvals = approvals;
+  ctx.usage = new GatewayUsage();
   if (opts.localCliOnly) {
     ctx.updatePreparation = new UpdatePreparation(config.bootId, transport, () =>
       approvals.pending().items.length > 0);

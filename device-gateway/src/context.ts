@@ -281,6 +281,17 @@ export interface GatewayApprovals {
 }
 
 // ---------------------------------------------------------------------------
+// Provider-usage seam — src/usage.ts. Vendor login stores on this host are
+// read and their quota APIs called; the phone renders one card per report.
+// ---------------------------------------------------------------------------
+
+export interface GatewayUsage {
+  /** Reports for every discovered account; forceRefresh bypasses the
+   *  five-minute cache (the phone's Refresh button). */
+  list(forceRefresh?: boolean): MaybePromise<JsonObject>;
+}
+
+// ---------------------------------------------------------------------------
 // Transcription seam — PersonalTranscriptionService port (optional).
 // ---------------------------------------------------------------------------
 
@@ -500,6 +511,8 @@ export interface GatewayContext {
   transcription?: GatewayTranscription;
   /** Undefined → /hooks/v1 fails APPROVALS_NOT_CONFIGURED; phone routes 404. */
   approvals?: GatewayApprovals;
+  /** Undefined → GET /personal/v1/usage 404s and capabilities.usageReports is absent. */
+  usage?: GatewayUsage;
   /** Undefined → POST /api/xagt/v1/read and xagt owner routes fail. */
   xagt?: GatewayXagt;
   xagtOfflineOrigin?: OfflineOrigin;

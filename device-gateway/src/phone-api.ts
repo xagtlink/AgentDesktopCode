@@ -585,6 +585,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       && (actions.has('CREATE') || (device.sessions ?? []).length > 0);
     capabilities.inbox = true;
     capabilities.notifications = false;
+    if (ctx.usage !== undefined) capabilities.usageReports = true;
     const acsHandoff = ctx.acsHandoffBridge ? await acsHandoffCapabilities(ctx, device, req.relayIngress === true) : undefined;
     capabilities.handoff = ctx.acsHandoffBridge
       ? acsHandoff != null
@@ -641,6 +642,18 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (ctx.config.localCliOnly && !actions.has('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const approvalId = path.split('/')[4];
     const out = await ctx.approvals.decide(device, approvalId, jsonBody(req));
+    return { status: 200, body: out };
+  }
+
+  // Provider quota readings — one report per vendor login store on this host.
+  // forceRefresh=1 bypasses the five-minute cache (the phone's Refresh button).
+  if (path === '/personal/v1/usage' && method === 'GET') {
+    if (ctx.usage === undefined) fail('NOT_FOUND', 404);
+    const query = boundedQuery(req, ['forceRefresh']);
+    const forceRaw = query.get('forceRefresh');
+    if (forceRaw !== undefined && forceRaw !== '1' && forceRaw !== 'true') fail('INVALID_REQUEST', 400);
+    const out = await ctx.usage.list(forceRaw !== undefined);
+    if ((await ctx.auth.authenticate(token)).revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
     return { status: 200, body: out };
   }
 

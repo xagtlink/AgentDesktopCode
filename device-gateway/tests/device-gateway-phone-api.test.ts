@@ -696,6 +696,42 @@ describe('host + inbox + local-tasks', () => {
     expect(res.status).toBe(200);
     expect(ctx.calls.remote[0].key).toBe('k1');
   });
+
+  it('GET /personal/v1/usage → list passthrough + forceRefresh honored', async () => {
+    const ctx = fakeCtx();
+    let forced: boolean | undefined;
+    ctx.usage = {
+      list: (forceRefresh) => {
+        forced = forceRefresh;
+        return { schemaVersion: 'usage/1', fetchedAt: '2026-01-01T00:00:00Z', reports: [] };
+      },
+    };
+    const res = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed({ rawQuery: 'forceRefresh=1' })));
+    expect(res.status).toBe(200);
+    expect(forced).toBe(true);
+    expect((res.body as JsonObject).schemaVersion).toBe('usage/1');
+    const plain = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed()));
+    expect(plain.status).toBe(200);
+    expect(forced).toBe(false);
+  });
+
+  it('GET /personal/v1/usage → 404 when unconfigured, 400 on bad forceRefresh', async () => {
+    const ctx = fakeCtx();
+    const missing = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed()));
+    expect(missing.status).toBe(404);
+    ctx.usage = { list: () => ({ schemaVersion: 'usage/1', fetchedAt: '', reports: [] }) };
+    const bad = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed({ rawQuery: 'forceRefresh=maybe' })));
+    expect(bad.status).toBe(400);
+  });
+
+  it('GET /personal/v1/host advertises usageReports only when wired', async () => {
+    const ctx = fakeCtx();
+    const without = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+    expect(((without.body as JsonObject).capabilities as JsonObject).usageReports).toBeUndefined();
+    ctx.usage = { list: () => ({ schemaVersion: 'usage/1', fetchedAt: '', reports: [] }) };
+    const withUsage = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+    expect(((withUsage.body as JsonObject).capabilities as JsonObject).usageReports).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
