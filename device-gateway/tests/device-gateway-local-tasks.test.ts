@@ -18,6 +18,7 @@ import {
   hash,
 } from '../src/protocol';
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { LocalTransport, type ConnectionRowLite } from '../src/local-transport';
 import { LocalTaskAccess, type LocalAuthLike, type LocalStoreLike } from '../src/local-tasks';
 
@@ -836,6 +837,19 @@ describe('LocalTaskAccess launches', () => {
     expect(posted.phoneTools).toBe(false);
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
       { ...launchBody, phoneTools: true }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('forwards a launch cwd pick and rejects non-absolute dirs', async () => {
+    const { access } = harness();
+    const dir = resolve('picked-workspace');
+    const out = await remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: dir }, 'key-1');
+    expect(out.status).toBe(200);
+    expect((fx.posts('/local/v1/tasks').at(-1)!.body as Record<string, unknown>).cwd).toBe(dir);
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: 'relative/dir' }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: 42 }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
   it('requires Idempotency-Key == requestKey and a launch scope', async () => {

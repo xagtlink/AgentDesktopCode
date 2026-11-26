@@ -1,5 +1,6 @@
 import type { FileAttachment, TaskFileBinding } from './sage-link-files.js';
 import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 /**
  * LocalTaskAccess — faithful port of Java `PersonalLocalTaskAccess`
  * (agent-code-runtime application/personalaccess/PersonalLocalTaskAccess.java).
@@ -1525,7 +1526,7 @@ export class LocalTaskAccess {
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
-      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, phoneTools: _pt, ...r }) => r)(body) : body;
+      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
       parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction', 'nativeWorkSpec');
@@ -1578,6 +1579,13 @@ export class LocalTaskAccess {
           // which source engines it can actually adopt from.
           if (typeof body.adoptEngine !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$/.test(body.adoptEngine)) fail('INVALID_REQUEST', 400);
           parsed.adoptEngine = body.adoptEngine;
+        }
+        // Workspace pick: the session's cwd on the host. Shape-check only —
+        // the bridge owns whether the dir exists/is usable there.
+        if (body.cwd !== undefined) {
+          if (typeof body.cwd !== 'string' || body.cwd.length < 2
+              || Buffer.byteLength(body.cwd) > 1024 || !isAbsolute(body.cwd)) fail('INVALID_REQUEST', 400);
+          parsed.cwd = body.cwd;
         }
       }
     }
