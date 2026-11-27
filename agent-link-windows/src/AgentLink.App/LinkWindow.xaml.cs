@@ -136,7 +136,7 @@ public partial class LinkWindow : Window
             MemberInfo.Text = memberPhase switch
             {
                 "LINKED" => "会员连接可用",
-                "LINKING" => memberDetail is { Length: > 0 } code ? $"请在浏览器中确认 {code}" : "等待浏览器确认",
+                "LINKING" => memberDetail is { Length: > 0 } code ? $"在 Control 的账号页输入 {code}" : "在 Control 中连接账号",
                 "CONNECTING" => "会员连接中",
                 "ERROR" => memberDetail ?? "会员连接需要处理",
                 _ => memberDetail ?? "未登录",
@@ -1143,10 +1143,13 @@ public partial class LinkWindow : Window
             InviteAcs.IsChecked = false;
             if (!IsVisible) return;
             memberQr = null;
+            var pairingCode = payload["pairingCode"]?.GetValue<string>();
+            payload.Remove("pairingCode");
             Qr.Source = RenderQr(payload.ToJsonString(LinkProtocol.Json));
             QrHelp.Text = memberPhase == "LINKED"
                 ? "在 Android 或 iPhone 的 Control 中扫码。会员连接可用时支持任意网络。"
                 : "在 Android 或 iPhone 的 Control 中扫码。请连接同一个局域网。";
+            if (!string.IsNullOrEmpty(pairingCode)) QrHelp.Text += $"\n配对码 {pairingCode}";
             QrOverlay.Visibility = Visibility.Visible;
         }
         catch (Exception error) when (IsUnavailable(error))
@@ -1221,8 +1224,8 @@ public partial class LinkWindow : Window
         memberQr = uri;
         Qr.Source = RenderQr(uri);
         QrHelp.Text = code is { Length: > 0 }
-            ? $"用 Control 扫码批准，或输入 {code}；也可在已打开的浏览器中完成。"
-            : "用 Control 扫码批准；也可在已打开的浏览器中完成。";
+            ? $"用 Control 扫码，或在账号页输入 {code}。"
+            : "用 Control 扫码。";
         QrOverlay.Visibility = Visibility.Visible;
     }
 

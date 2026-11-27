@@ -338,6 +338,17 @@ export async function handleOwnerRoute(
       }
     }
 
+    if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/access` && method === 'GET') {
+      await ctx.member.refresh();
+      const identity = ctx.member.current();
+      if (identity === undefined) fail('MEMBER_LOGIN_REQUIRED', 401);
+      // Authenticated loopback owner. Only the scoped access half leaves the
+      // gateway, so the GUI cannot rotate or fork the refresh-token family.
+      return { status: 200, body: { origin: identity.origin,
+        memberId: identity.memberId, agentInstanceId: identity.instanceId,
+        accessToken: identity.bearer } };
+    }
+
     if (ctx.member && (path === `${ROOT}/member-session` ||
         path === `${ROOT}/member-session/login` || path === `${ROOT}/member-session/poll`)) {
       const finish = method !== 'GET' ? ctx.updatePreparation?.admit() : undefined;

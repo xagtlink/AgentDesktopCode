@@ -60,7 +60,6 @@ export const IDLE_TTL = 7 * 86_400_000;
 
 const MAX_ACTIVE_DEVICES = 4;
 const MAX_PENDING_INVITES = 4;
-const MAX_PENDING_DISCOVERY = 8;
 const DEVICE_HISTORY_LIMIT = 128;
 const SCOPE_HISTORY_LIMIT = 128;
 const SCOPE_RESOURCE_LIMIT = 100;
@@ -362,6 +361,7 @@ export class Devices {
         storeId: this.storeId,
         inviteId: value.id,
         inviteSecret,
+        pairingCode: hash(`link-pairing-code:${inviteSecret}`).slice(0, 16).toUpperCase().match(/.{4}/g)!.join("-"),
         expiresAt: value.expiresAt,
         certificateSha256: fingerprint,
       };
@@ -480,62 +480,29 @@ export class Devices {
     } catch { return false; }
   }
 
-  /**
-   * LAN discovery pairing — a Bonjour-discovered phone has no sealed invite.
-   * pairingAutoApprove (default on) treats tapping 配对 on the discovered
-   * computer as sufficient owner intent — the product's LAN-pairing flow
-   * carries no approval step — while DEVICE_GATEWAY_PAIRING_AUTO_APPROVE=0
-   * (or the owner pairing-approval toggle) restores the owner decision for
-   * hostile-network installs. Scope is the same local catalog member
-   * pairing grants.
-   */
-  discoveryRequest(body: Json, scope: ScopeRecord): Json {
+  /** Match a certificate-bound proof to an owner-issued invitation. Both
+   * the QR and typed code share the same single-use pairing record. */
+  discoveryRequest(body: Json): Json {
+    const proof = body.pairingCodeProof;
+    if (typeof proof !== 'string' || !/^[a-f0-9]{64}$/.test(proof)) fail('PAIRING_INVITATION_REQUIRED', 403);
+    if (this.pairingApprovalRequired()) fail('PAIRING_INVITATION_REQUIRED', 403);
     const rid = text(body, 'pairingRequestId');
     const installation = text(body, 'installationId');
-    const label = text(body, 'label');
     const poll = text(body, 'pollingSecretHash');
     id(rid);
     id(installation);
-    if (label.length > 80 || !POLL_PATTERN.test(poll)) fail('INVALID_REQUEST', 400);
-    return this.store.transaction(() => {
-      this.cleanup();
-      const fp = hash(JSON.stringify(['discovery', installation, label, poll]));
-      const previous = this.store.get<Pairing>('pairing', rid);
-      if (previous != null) {
-        if (fp !== previous.fingerprint) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
-        return this.pairingView(previous);
+    if (!POLL_PATTERN.test(poll)) fail('INVALID_REQUEST', 400);
+    for (const invite of this.store.list<Invite>('invite')) {
+      if (invite.expiresAt <= this.now() || !invite.envelope) continue;
+      const data = this.unsealJson<Json>(invite.envelope);
+      const secret = text(data, 'inviteSecret');
+      const pin = text(data, 'certificateSha256');
+      const code = hash(`link-pairing-code:${secret}`).slice(0, 16);
+      if (constantEqual(proof, hash([code, pin, rid, installation, poll].join(':')))) {
+        return this.request({ ...body, inviteId: invite.id, inviteSecret: secret });
       }
-      // A retry from the same installation orphans its previous unanswered
-      // ask — expire it so repeated attempts cannot self-lock the owner's
-      // pending list. Cap what remains: a hostile LAN client must not flood.
-      // Member pairings never sit PENDING.
-      for (const p of this.store.list<Pairing>('pairing')) {
-        if (p.state === 'PENDING' && p.inviteId == null && p.installationId === installation && p.id !== rid) {
-          p.expiresAt = this.now();
-          this.putScope('pairing', p.id, p);
-        }
-      }
-      const pending = this.store.list<Pairing>('pairing')
-        .filter((p) => p.state === 'PENDING' && p.inviteId == null && p.expiresAt > this.now()).length;
-      if (pending >= MAX_PENDING_DISCOVERY) fail('PAIRING_LIMIT', 429);
-      if (this.pairingAutoApprove) this.requireDeviceSlot();
-      const p: Pairing = {
-        id: rid,
-        installationId: installation,
-        label,
-        pollHash: poll,
-        fingerprint: fp,
-        expiresAt: this.now() + INVITE_TTL,
-        state: this.pairingAutoApprove ? 'APPROVED' : 'PENDING',
-        checkWords: hash(`discovery:${rid}`).substring(0, 12),
-        recoverUntil: 0,
-        resources: scope.resources ?? [],
-        launchScopes: scope.launchScopes ?? [],
-        actions: sortedActions(scope.actions),
-      };
-      this.store.put('pairing', rid, p);
-      return this.pairingView(p);
-    });
+    }
+    fail('PAIRING_CODE_INVALID', 401);
   }
 
   observePairing(rid: string, poll: string): Json {

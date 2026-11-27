@@ -18,7 +18,6 @@ internal sealed class ConnectorSupervisor : IDisposable
 
     private readonly string memberOrigin;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
-    private readonly Action<Uri> openBrowser;
     private readonly UpdateActivity updateActivity;
     private readonly SemaphoreSlim signal = new(0);
     private readonly object gate = new();
@@ -31,18 +30,16 @@ internal sealed class ConnectorSupervisor : IDisposable
     private string? linkId;
     private bool wantLink;
     private bool wantLogout;
-    private bool browserOpened;
     private bool packagePresent;
     private Task? loop;
     private bool disposed;
 
     internal ConnectorSupervisor(string memberOrigin,
         Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner,
-        Action<Uri> openBrowser, UpdateActivity updateActivity)
+        UpdateActivity updateActivity)
     {
         this.memberOrigin = memberOrigin;
         this.owner = owner;
-        this.openBrowser = openBrowser;
         this.updateActivity = updateActivity;
     }
 
@@ -77,7 +74,6 @@ internal sealed class ConnectorSupervisor : IDisposable
             // poll stops driving it locally.
             wantLink = false;
             linkId = null;
-            browserOpened = false;
             userCode = null;
             qr = null;
             phase = Phase.Off;
@@ -94,7 +90,6 @@ internal sealed class ConnectorSupervisor : IDisposable
             wantLink = false;
             wantLogout = true;
             linkId = null;
-            browserOpened = false;
             phase = Phase.Off;
             route = null;
             userCode = null;
@@ -189,7 +184,6 @@ internal sealed class ConnectorSupervisor : IDisposable
             {
                 wantLink = false;
                 linkId = null;
-                browserOpened = false;
                 userCode = null;
                 qr = null;
                 var relay = body["relay"] as JsonObject;
@@ -243,7 +237,6 @@ internal sealed class ConnectorSupervisor : IDisposable
             string? qrClaim = null;
             if (device["qrToken"]?.GetValue<string>() is { Length: > 0 } qrToken)
                 qrClaim = target.GetLeftPart(UriPartial.Path) + "?qrToken=" + Uri.EscapeDataString(qrToken);
-            var first = false;
             lock (gate)
             {
                 if (!wantLink || linkId is not null || disposed) return;
@@ -252,12 +245,6 @@ internal sealed class ConnectorSupervisor : IDisposable
                 qr = qrClaim;
                 phase = Phase.Linking;
                 detail = null;
-                first = !browserOpened;
-                browserOpened = true;
-            }
-            if (first)
-            {
-                try { openBrowser(target); } catch (Exception) { }
             }
             link = id;
         }
@@ -290,7 +277,6 @@ internal sealed class ConnectorSupervisor : IDisposable
                 case "signed_in":
                     linkId = null;
                     wantLink = false;
-                    browserOpened = false;
                     userCode = null;
                     qr = null;
                     phase = Phase.Starting;
@@ -300,7 +286,6 @@ internal sealed class ConnectorSupervisor : IDisposable
                 case "expired":
                     linkId = null;
                     wantLink = false;
-                    browserOpened = false;
                     userCode = null;
                     qr = null;
                     phase = Phase.Off;

@@ -843,12 +843,15 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   // cluster, the cloud-launch ledger and the relay connector; the
   // PAC_RELAY_* env file stays only as the externally-injected fallback.
   const memberDisabled = env('DEVICE_GATEWAY_MEMBER') === '0' || env('DEVICE_GATEWAY_MEMBER') === 'off';
-  const memberSession = cloudRecoveryOnly || memberDisabled ? undefined
+  // Mac still uses its Swift dispatch loop. Only enrollment and the relay
+  // lane run here; the gateway remains recovery-only for cloud dispatch.
+  const guiMember = cloudRecoveryOnly && env('DEVICE_GATEWAY_GUI_MEMBER_RELAY') === '1';
+  const memberSession = (cloudRecoveryOnly && !guiMember) || memberDisabled ? undefined
     : env('DEVICE_GATEWAY_MEMBER_SESSION') ?? env('DEVICE_GATEWAY_LINUX_MEMBER_SESSION')
       ?? join(opts.dataDir, 'member-session.json');
   // Retired external connector → adopt its PAC_RELAY_* env session into the
   // in-process enrollment before any component reads it (spec §10.1).
-  if (memberSession !== undefined && clusterSession !== undefined) {
+  if (!guiMember && memberSession !== undefined && clusterSession !== undefined) {
     adoptLegacyConnectorSession(clusterSession, memberSession,
       join(opts.dataDir, 'pac-device-key.json'), host.id);
   }
@@ -860,6 +863,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       session => clearCloudOwnerGrant(store, session), fetch,
       deviceKeys !== undefined ? {
         device: () => deviceKeys.identity(),
+        guiAccess: guiMember,
         pacRelay: {
           personalHostId: host.id, storeId: host.storeId,
           certificateSha256: config.certificateSha256!,
@@ -880,6 +884,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     })
     : undefined;
   if (member !== undefined) ctx.member = member;
+  if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
   if (memberRelay !== undefined) ctx.memberRelay = memberRelay;
   const memberCluster = (member !== undefined || (clusterSession && cloudOrigin)) && !cloudRecoveryOnly
     ? new MemberCluster(member !== undefined ? () => member.current() : clusterSession!,
@@ -936,7 +941,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (localTasks && (opts.localCliOnly || ctx.acsHandoffBridge)) {
     ctx.localSchedules = new LocalSchedules(store, host.id, localTasks, ctx.updatePreparation, Date.now, devices);
   }
-  const ownerGrantStorage = member || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
+  const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
     ? 'store' : process.platform === 'win32' && env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION') ? 'file' : undefined;
   const hasCloudSession = member || (cloudOrigin && /^https:\/\/[a-z0-9.:-]+$/i.test(cloudOrigin) && cloudSession);
   const cloudLaunch = hasCloudSession && (localTasks || cloudAcs)

@@ -40,13 +40,13 @@ it.skipIf(process.platform === 'win32')('writes the seed 0600 and refuses a grou
   const { dir, file } = tmp();
   try {
     const keys = new DeviceKeys(new FileDeviceKeyStore(file));
-    keys.identity();
+    const original = keys.identity();
     expect(statSync(file).mode & 0o777).toBe(0o600);
     chmodSync(file, 0o644);
     const reloaded = new DeviceKeys(new FileDeviceKeyStore(file));
     const identity = reloaded.identity(); // refused → fresh key material
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(identity.publicKey).not.toBe(keys.identity().publicKey);
+    expect(identity.publicKey).not.toBe(original.publicKey);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

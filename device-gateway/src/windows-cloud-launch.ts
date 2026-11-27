@@ -175,7 +175,8 @@ export class WindowsCloudLaunch {
   private session(): Session | undefined {
     if (this.member) {
       const identity = this.member.current();
-      return identity && { ...identity, scope: sessionScope(identity) };
+      if (identity) return { ...identity, scope: sessionScope(identity) };
+      if (!this.recoveryOnly) return;
     }
     try {
       if (this.windowsLogoutPending()) return;

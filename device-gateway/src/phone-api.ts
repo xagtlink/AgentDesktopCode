@@ -271,9 +271,10 @@ const ticketPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonOb
  * and rejects it.
  */
 const discoveryPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonObject> => {
-  if (b.discovery !== true) fail('INVALID_REQUEST', 400);
+  if (b.discovery !== true || b.member !== undefined || b.inviteId !== undefined || b.inviteSecret !== undefined) fail('INVALID_REQUEST', 400);
+  if (b.pairingCodeProof === undefined) fail('PAIRING_INVITATION_REQUIRED', 403);
   if (ctx.auth.discoveryRequest === undefined) fail('OPERATION_NOT_ALLOWED', 403);
-  return ctx.auth.discoveryRequest(b, await localCatalogScope(ctx));
+  return ctx.auth.discoveryRequest(b);
 };
 
 // ---------------------------------------------------------------------------
@@ -449,11 +450,12 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     rate(ctx, req);
     const b = exact(jsonBody(req),
       'pairingRequestId', 'inviteId', 'inviteSecret', 'installationId', 'label',
-      'pollingSecretHash', 'member', 'discovery', 'memberPairTicket');
+      'pollingSecretHash', 'member', 'discovery', 'memberPairTicket', 'pairingCodeProof');
     // Member-attested pairing: reaching the relay listener at all means the
     // member service authenticated the caller and routed it to this bound
     // host, so the channel itself is the grant — no sealed invitation. The
     // member marker is meaningless on the public listener and rejected there.
+    if (b.pairingCodeProof !== undefined && b.discovery !== true) fail('INVALID_REQUEST', 400);
     if (b.member !== undefined && req.relayIngress !== true) fail('INVALID_REQUEST', 400);
     // Discovery pairing is the LAN inverse: no attestation, approval mode
     // decided by Devices.pairingApprovalRequired (default auto-approve).

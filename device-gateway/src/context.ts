@@ -97,7 +97,7 @@ export interface GatewayAuth {
    *  consumed pair ticket's retry skip a second introspection. */
   memberRequestExists?(body: JsonObject): MaybePromise<boolean>;
   /** LAN Bonjour-discovered pairing — always PENDING until owner approval. */
-  discoveryRequest?(body: JsonObject, scope: ScopeRecord): MaybePromise<JsonObject>;
+  discoveryRequest?(body: JsonObject): MaybePromise<JsonObject>;
   /** GET /personal/v1/pairing-requests/{id} (bearer = polling secret). */
   observePairing(rid: string, poll: string): MaybePromise<JsonObject>;
   /** POST /pairing-requests/{id}/redemptions → issued credentials object. */
@@ -480,6 +480,7 @@ export interface GatewayContext {
   startupUpdate?: { operationId: string; ready: boolean };
   cloudLaunchGrant?: (request?: JsonObject) => Promise<JsonObject>;
   member?: import('./member-enrollment.js').MemberEnrollment;
+  guiMemberAccess?: boolean;
   /** Built-in PAC relay connector runtime (spec §10.1) — replaces the
    *  external daily_relay connector process. */
   memberRelay?: import('./member-relay.js').MemberRelay;

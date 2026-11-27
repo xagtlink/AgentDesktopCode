@@ -116,6 +116,7 @@ export interface PacRelayDeclaration {
 export interface EnrollmentProof {
   readonly device: () => DeviceIdentity;
   readonly pacRelay: PacRelayDeclaration;
+  readonly guiAccess?: boolean;
 }
 
 function memberOrigin(value: unknown): string {
@@ -184,7 +185,8 @@ export class MemberEnrollment {
 
   status(): Json {
     if (this.saved) return { state: this.current() ? 'signed_in' : 'expired',
-      origin: this.saved.origin, agentInstanceId: this.saved.instanceId };
+      origin: this.saved.origin, agentInstanceId: this.saved.instanceId,
+      memberId: this.saved.memberId, workspaceId: this.saved.workspaceId };
     return { state: this.pending && Date.now() < this.pending.expiresAt ? 'pending' : 'signed_out' };
   }
 
@@ -237,7 +239,8 @@ export class MemberEnrollment {
       binding.pubkeyFingerprint = device.publicKeyFingerprint;
       binding.pacRelay = { ...this.enroll.pacRelay };
     }
-    const { ok, value } = await this.request(origin, '/oauth/device', { clientId, scope: scopes, binding });
+    const scope = this.enroll?.guiAccess ? [...scopes, 'assets:ingest'] : scopes;
+    const { ok, value } = await this.request(origin, '/oauth/device', { clientId, scope, binding });
     if (generation !== this.generation) fail('MEMBER_ENROLLMENT_CHANGED', 409);
     if (!ok || !credential(value.deviceCode) || typeof value.userCode !== 'string' ||
         !/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(value.userCode) || typeof value.verificationUri !== 'string' ||

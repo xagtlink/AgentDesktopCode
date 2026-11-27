@@ -418,28 +418,7 @@ describe('pairing auto-approve', () => {
     expect(store.get('pairing', rid)).toBeUndefined();
   });
 
-  it('auto-approves LAN discovery requests — tapping 配对 is the owner intent', () => {
-    enableAutoApprove();
-    const rid = next('pr');
-    const poll = secret();
-    const view = devices.discoveryRequest!({
-      pairingRequestId: rid,
-      installationId: 'inst-disc-auto',
-      label: 'Phone',
-      pollingSecretHash: hash(poll),
-      discovery: true,
-    }, {
-      resources: [localRes('task-1')],
-      launchScopes: [launch('macos', 'p1')],
-      actions: ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'],
-    });
-    expect(view.state).toBe('APPROVED');
-    const issued = devices.redeem(rid, poll, `red-${rid}`);
-    expect(issued.deviceGrantId).toBeTruthy();
-    const d = deviceRecord(issued.deviceGrantId as string);
-    expect(d.state).toBe('ACTIVE');
-    expect(d.launchScopes).toEqual([launch('macos', 'p1')]);
-  });
+
 });
 
 describe('member-attested pairing (relay ingress)', () => {
@@ -512,90 +491,68 @@ describe('member-attested pairing (relay ingress)', () => {
   });
 });
 
-describe('LAN discovery pairing (Bonjour)', () => {
-  const discoveryPairing = (rid = next('pr'), poll = secret(), label = 'Phone', installation = 'inst-disc-1'): Json =>
-    devices.discoveryRequest!({
-      pairingRequestId: rid,
-      installationId: installation,
-      label,
-      pollingSecretHash: hash(poll),
-      discovery: true,
-    }, {
-      resources: [localRes('task-1')],
-      launchScopes: [launch('macos', 'p1')],
-      actions: ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'],
-    });
+describe('LAN discovery invitations', () => {
+  const discoveryBody = (pin: string, code: string, rid = next('pr'), poll = secret()) => {
+    const installationId = 'inst-disc';
+    const pollingSecretHash = hash(poll);
+    return {
+      pairingRequestId: rid, installationId, label: 'Phone', pollingSecretHash, discovery: true,
+      pairingCodeProof: hash([code.replaceAll('-', '').toLowerCase(), pin, rid, installationId, pollingSecretHash].join(':')),
+    };
+  };
 
-  it('lands PENDING — never auto-approved — then owner approval redeems', () => {
-    const rid = next('pr');
+  it('requires an invitation even with automatic approval enabled', () => {
+    devices.setPairingApprovalRequired(false);
+    const body = discoveryBody('cert-fp-1', 'fake');
+    expectFail(() => devices.discoveryRequest({ ...body, pairingCodeProof: undefined }),
+      'PAIRING_INVITATION_REQUIRED', 403);
+    expect(store.get('pairing', body.pairingRequestId)).toBeUndefined();
+  });
+
+  it('auto-approves the real code and shares one use with the QR', () => {
+    devices.setPairingApprovalRequired(false);
+    const inv = inviteResources([], [launch('macos')], ['OBSERVE', 'LAUNCH']);
     const poll = secret();
-    const view = discoveryPairing(rid, poll);
-    expect(view.state).toBe('PENDING');
-    // Owner approval flips it through the same pairing-requests surface as
-    // an unsealed invite.
-    devices.decide(rid, true);
-    const issued = devices.redeem(rid, poll, `red-${rid}`);
-    expect(issued.deviceGrantId).toBeTruthy();
-    const d = deviceRecord(issued.deviceGrantId as string);
-    expect(d.state).toBe('ACTIVE');
-    expect(d.launchScopes).toEqual([launch('macos', 'p1')]);
+    const body = discoveryBody('cert-fp-1', String(inv.pairingCode), next('pr'), poll);
+    const view = devices.discoveryRequest(body);
+    expect(view.state).toBe('APPROVED');
+    expect(devices.discoveryRequest(body)).toEqual(view);
+    expectFail(() => requestPairing(inv), 'INVITATION_BOUND', 409);
+    expectFail(() => devices.discoveryRequest({ ...body, installationId: 'other' }), 'PAIRING_CODE_INVALID', 401);
+    const issued = devices.redeem(body.pairingRequestId, poll, 'typed-redemption');
+    expect(deviceRecord(issued.deviceGrantId as string).launchScopes).toEqual([launch('macos')]);
   });
 
-  it('rejects unapproved redemption', () => {
-    const rid = next('pr');
-    const poll = secret();
-    discoveryPairing(rid, poll);
-    expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'PAIRING_NOT_APPROVED', 409);
-  });
-
-  it('caps unanswered discovery requests so a hostile LAN cannot flood', () => {
-    for (let i = 0; i < 8; i++) discoveryPairing(next('pr'), secret(), 'Phone', `inst-flood-${i}`);
-    expectFail(() => discoveryPairing(next('pr'), secret(), 'Phone', 'inst-flood-9'), 'PAIRING_LIMIT', 429);
-  });
-
-  it('supersedes a retried discovery request from the same installation', () => {
-    const poll1 = secret();
-    const rid1 = next('pr');
-    discoveryPairing(rid1, poll1);
-    discoveryPairing(next('pr'));
-    expectFail(() => devices.observePairing(rid1, poll1), 'PAIRING_EXPIRED', 410);
-    for (let i = 0; i < 10; i++) discoveryPairing(next('pr'));
-  });
-
-  it('replays idempotently and mismatches on payload drift', () => {
-    const rid = next('pr');
-    const poll = secret();
-    const first = discoveryPairing(rid, poll);
-    expect(discoveryPairing(rid, poll)).toEqual(first);
-    expectFail(() => discoveryPairing(rid, poll, 'Tablet'), 'IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
-  });
-
-  it('hides pairings behind PAIRING_UNAUTHORIZED for wrong polls', () => {
-    const rid = next('pr');
-    discoveryPairing(rid, secret());
-    expectFail(() => devices.observePairing(rid, 'wrong-poll'), 'PAIRING_UNAUTHORIZED', 401);
+  it('rejects a proof made for a different certificate and for a used QR', () => {
+    devices.setPairingApprovalRequired(false);
+    const inv = invite();
+    expectFail(() => devices.discoveryRequest(discoveryBody('wrong-pin', String(inv.pairingCode))),
+      'PAIRING_CODE_INVALID', 401);
+    requestPairing(inv);
+    expectFail(() => devices.discoveryRequest(discoveryBody('cert-fp-1', String(inv.pairingCode))),
+      'INVITATION_BOUND', 409);
   });
 });
 
-describe('decide', () => {
-  const pendingDiscovery = (rid: string, poll: string, label = 'Phone'): Json =>
-    devices.discoveryRequest!({
-      pairingRequestId: rid,
-      installationId: 'inst-decide',
-      label,
-      pollingSecretHash: hash(poll),
-      discovery: true,
-    }, { resources: [], launchScopes: [], actions: ['OBSERVE'] });
+function legacyPending(rid: string, poll: string) {
+  // Pre-upgrade requests can still be rejected, expire or be redeemed by
+  // their existing decision. New discovery never creates pending records.
+  const view = requestPairing(invite(), rid, poll);
+  const record = store.get<Pairing>('pairing', rid)!;
+  store.put('pairing', rid, { ...record, state: 'PENDING' });
+  return view;
+}
 
+describe('decide', () => {
   it('approves and rejects with idempotent same-state replay', () => {
     const rid = next('pr');
-    pendingDiscovery(rid, secret());
+    legacyPending(rid, secret());
     expect(devices.decide(rid, false).state).toBe('REJECTED');
     expect(devices.decide(rid, false).state).toBe('REJECTED'); // idempotent
     expectFail(() => devices.decide(rid, true), 'PAIRING_DECIDED', 409);
 
     const rid2 = next('pr');
-    pendingDiscovery(rid2, secret());
+    legacyPending(rid2, secret());
     expect(devices.decide(rid2, true).state).toBe('APPROVED');
     expect(devices.decide(rid2, true).state).toBe('APPROVED');
     expectFail(() => devices.decide(rid2, false), 'PAIRING_DECIDED', 409);
@@ -606,9 +563,9 @@ describe('decide', () => {
   });
 
   it('enforces DEVICE_LIMIT at approve time', () => {
-    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
     const rid = next('pr');
-    pendingDiscovery(rid, secret());
+    legacyPending(rid, secret());
+    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
     expectFail(() => devices.decide(rid, true), 'DEVICE_LIMIT', 429);
     // rejection is still allowed under the limit
     expect(devices.decide(rid, false).state).toBe('REJECTED');
@@ -619,13 +576,7 @@ describe('redeem', () => {
   it('requires APPROVED state', () => {
     const rid = next('pr');
     const poll = secret();
-    devices.discoveryRequest!({
-      pairingRequestId: rid,
-      installationId: 'inst-redeem',
-      label: 'Phone',
-      pollingSecretHash: hash(poll),
-      discovery: true,
-    }, { resources: [], launchScopes: [], actions: ['OBSERVE'] });
+    legacyPending(rid, poll);
     expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'PAIRING_NOT_APPROVED', 409);
     devices.decide(rid, false);
     expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'PAIRING_NOT_APPROVED', 409);

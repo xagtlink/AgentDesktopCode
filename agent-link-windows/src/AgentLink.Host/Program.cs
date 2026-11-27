@@ -93,7 +93,7 @@ internal sealed class LinkHost : IDisposable
     {
         managed = new ManagedAgents(InstallRoot, OwnerAsync);
         connector = new ConnectorSupervisor(MemberOrigin, OwnerAsync,
-            openBrowser: OpenMemberPage, updateActivity: updateActivity);
+            updateActivity: updateActivity);
         fileService = new WindowsLinkFiles(InstallRoot, MemberOrigin, updateActivity);
         taskFiles = new WindowsTaskFiles(fileService, updateActivity);
         status = NewStatus("正在启动");
@@ -434,12 +434,6 @@ internal sealed class LinkHost : IDisposable
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException(node?["code"]?.GetValue<string>() ?? $"HTTP {(int)response.StatusCode}");
         return node;
-    }
-
-    private static void OpenMemberPage(Uri uri)
-    {
-        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
-        catch (Exception) { }
     }
 
     private async Task RefreshAsync(int gatewayPid, CancellationToken cancellation)
