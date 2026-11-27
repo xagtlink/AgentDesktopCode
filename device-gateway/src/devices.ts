@@ -956,7 +956,10 @@ export class Devices {
 
   devices(): Json[] {
     return this.store.transaction(() =>
-      this.store.list<Device>('device').map((d) => this.deviceView(d)));
+      this.store.list<Device>('device').map((d) => ({
+        ...this.deviceView(d),
+        grantActive: d.state === 'ACTIVE' && !this.grantExpired(d),
+      })));
   }
 
   ownerStatus(): Json {
@@ -1087,7 +1090,12 @@ export class Devices {
   private active(d: Device | null | undefined): asserts d is Device {
     if (d != null) normalizeScope(d, this.storeId);
     if (d == null || d.state !== 'ACTIVE') fail('DEVICE_REVOKED', 401);
-    if (d.absoluteExpiry <= this.now() || d.idleExpiry <= this.now()) fail('DEVICE_EXPIRED', 401);
+    if (this.grantExpired(d)) fail('DEVICE_EXPIRED', 401);
+  }
+
+  private grantExpired(d: Device): boolean {
+    const now = this.now();
+    return d.absoluteExpiry <= now || d.idleExpiry <= now;
   }
 
   /**

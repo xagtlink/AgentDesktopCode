@@ -946,6 +946,28 @@ describe('owner views', () => {
     expect(reqs[0].state).toBe('REDEEMED');
   });
 
+  it('reports an expired owner grant as unwritable without changing the stored pairing state', () => {
+    const { issued } = mintDevice();
+    const id = issued.deviceGrantId as string;
+    const view = () => devices.devices().find((row) => row.deviceGrantId === id);
+    expect(view()?.grantActive).toBe(true);
+
+    patch<Device>('device', id, (d) => { d.accessExpiry = Date.now() - 1; });
+    expect(view()?.grantActive).toBe(true);
+
+    patch<Device>('device', id, (d) => { d.idleExpiry = Date.now() - 1; });
+    expect(view()?.state).toBe('ACTIVE');
+    expect(view()?.grantActive).toBe(false);
+    expectFail(() => devices.activeDevice(id), 'DEVICE_EXPIRED', 401);
+
+    patch<Device>('device', id, (d) => {
+      d.idleExpiry = Date.now() + 60_000;
+      d.absoluteExpiry = Date.now() - 1;
+    });
+    expect(view()?.grantActive).toBe(false);
+    expectFail(() => devices.activeDevice(id), 'DEVICE_EXPIRED', 401);
+  });
+
   it('host() returns the deviceView plus schema/capabilities block', () => {
     const { issued } = mintDevice({ actions: ['OBSERVE', 'CONTROL', 'APPROVE'] });
     const d = devices.authenticate(issued.accessToken as string);
