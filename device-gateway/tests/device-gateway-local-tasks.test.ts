@@ -18,6 +18,7 @@ import {
   hash,
 } from '../src/protocol';
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { LocalTransport, type ConnectionRowLite } from '../src/local-transport';
 import { LocalTaskAccess, type LocalAuthLike, type LocalStoreLike } from '../src/local-tasks';
 
@@ -365,6 +366,19 @@ class Fixture {
       } else {
         record(undefined); const reply = replyFor(undefined); send(reply.status, reply.body);
       }
+      return;
+    }
+    const termMatch = /^\/local\/v1\/terminals(\/([^/?]+)(\/(events|input|close))?)?(\?.*)?$/.exec(url);
+    if (termMatch) {
+      const sub = termMatch[4] ?? '';
+      const reply = req.method === 'POST' && !termMatch[1]
+        ? { terminalId: 'term-fx1', shell: 'cmd', cwd: '/w', createdAt: 't' }
+        : sub === 'events' ? { items: [{ seq: 1, at: 't', data: 'out' }], alive: true }
+        : sub === 'input' ? { accepted: true }
+        : sub === 'close' ? { closed: true }
+        : { items: [{ terminalId: 'term-fx1', shell: 'cmd', alive: true }] };
+      if (req.method === 'POST') readBody((body) => { record(body); send(200, reply); });
+      else { record(undefined); send(200, reply); }
       return;
     }
     send(404, { code: 'NOT_FOUND' });
@@ -726,6 +740,21 @@ describe('LocalTaskAccess session history', () => {
       .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
   });
 
+  it('binds shared history to the exact granted workspace and rejects unscoped Worker receipts', async () => {
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'desk', engineId: 'codex' }];
+    const history = `${ROOT}/${STORE}/history`;
+    const elsewhere = 'engine=codex&projectId=another&limit=20';
+    expect(await codeOf(remote(access, 'GET', history, null, null, elsewhere)))
+      .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+    expect(fx.gets('/local/v1/history?' + elsewhere)).toHaveLength(0);
+    const allowed = 'engine=codex&projectId=desk&limit=20';
+    expect(await codeOf(remote(access, 'GET', history, null, null, allowed)))
+      .toEqual({ code: 'LOCAL_BINDING_MISMATCH', status: 409 });
+    expect(await codeOf(remote(access, 'GET', history + '/sessions/sess-1', null, null, 'engine=codex&after=1')))
+      .toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
   it('POST history/questions forwards the validated body', async () => {
     const { access } = harness();
     const body = { requestKey: 'k-q1', sessionId: 'sess-1', question: 'what did it do', engine: 'pi', model: 'm1' };
@@ -810,6 +839,57 @@ describe('LocalTaskAccess launches', () => {
       .toEqual({ code: 'IDEMPOTENCY_PAYLOAD_MISMATCH', status: 409 });
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
       { ...launchBody, model: 42 }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('forwards phoneTools:false and rejects any other value', async () => {
+    const { access } = harness();
+    const out = await remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, phoneTools: false }, 'key-1');
+    expect(out.status).toBe(200);
+    const posted = fx.posts('/local/v1/tasks').at(-1)!.body as Record<string, unknown>;
+    expect(posted.phoneTools).toBe(false);
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, phoneTools: true }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('forwards a launch cwd pick and rejects non-absolute dirs', async () => {
+    const { access } = harness();
+    const dir = resolve('picked-workspace');
+    const out = await remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: dir }, 'key-1');
+    expect(out.status).toBe(200);
+    expect((fx.posts('/local/v1/tasks').at(-1)!.body as Record<string, unknown>).cwd).toBe(dir);
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: 'relative/dir' }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+    expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { ...launchBody, cwd: 42 }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('escape-pod terminals: LAUNCH scope gates, bodies and since pass through', async () => {
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes = [];
+    const denied = await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/terminals`, {}));
+    expect(denied).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'macos' }];
+    const created = await remote(access, 'POST', `${ROOT}/${STORE}/terminals`, {});
+    expect(created.status).toBe(200);
+    expect((created.body as Record<string, unknown>).terminalId).toBe('term-fx1');
+
+    const events = await remote(access, 'GET', `${ROOT}/${STORE}/terminals/term-fx1/events`, null, null, 'since=7');
+    expect(events.status).toBe(200);
+    expect(fx.gets('/local/v1/terminals/term-fx1/events?since=7')).toHaveLength(1);
+
+    const fed = await remote(access, 'POST', `${ROOT}/${STORE}/terminals/term-fx1/input`, { data: 'dir\r\n' });
+    expect(fed.status).toBe(200);
+    expect((fx.posts('/local/v1/terminals/term-fx1/input').at(-1)!.body as Record<string, unknown>).data).toBe('dir\r\n');
+
+    const closed = await remote(access, 'POST', `${ROOT}/${STORE}/terminals/term-fx1/close`, {});
+    expect(closed.status).toBe(200);
+    expect((closed.body as Record<string, unknown>).closed).toBe(true);
+
+    expect(await codeOf(remote(access, 'GET', `${ROOT}/${STORE}/terminals/term-fx1/events`,
+      null, null, 'limit=9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
   it('requires Idempotency-Key == requestKey and a launch scope', async () => {

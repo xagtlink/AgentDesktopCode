@@ -5,7 +5,7 @@ import { LocalTaskAccess, type LocalAuthLike, type LocalStoreLike, type LocalTra
 import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunch, scopeContains, type Device, type LaunchScope } from './protocol.js';
 import type { TaskFileBinding } from './sage-link-files.js';
 import type { UpdatePreparation } from './update-preparation.js';
-import type { CloudMemberIdentity, LinuxMemberEnrollment } from './linux-member.js';
+import type { CloudMemberIdentity, MemberEnrollment } from './member-enrollment.js';
 import type { LocalSchedules } from './local-schedules.js';
 import type { GatewayStoreView } from './context.js';
 
@@ -134,7 +134,7 @@ export class WindowsCloudLaunch {
     private readonly recoveryOnly = false,
     private readonly updatePreparation?: UpdatePreparation,
     private readonly ownerGrantStorage?: 'store' | 'file',
-    private readonly linuxMember?: LinuxMemberEnrollment,
+    private readonly member?: MemberEnrollment,
     private readonly acs?: CloudAcs,
     private readonly taskFiles?: TaskFileBinding,
   ) {}
@@ -147,7 +147,7 @@ export class WindowsCloudLaunch {
   stop(): void {
     this.stopped = true;
     this.abort.abort();
-    this.linuxMember?.stop();
+    this.member?.stop();
     clearTimeout(this.timer);
   }
 
@@ -173,18 +173,21 @@ export class WindowsCloudLaunch {
   }
 
   private session(): Session | undefined {
-    if (this.linuxMember) {
-      const identity = this.linuxMember.current();
-      return identity && { ...identity, scope: sessionScope(identity) };
+    if (this.member) {
+      const identity = this.member.current();
+      if (identity) return { ...identity, scope: sessionScope(identity) };
+      if (!this.recoveryOnly) return;
     }
     try {
       if (this.windowsLogoutPending()) return;
       if (this.ownerGrantStorage === 'store') {
         const file = lstatSync(this.sessionFile);
-        if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) !== 0 || file.size > 65536) return;
+        if (!file.isFile()
+            || (typeof process.getuid === 'function' && file.uid !== process.getuid())
+            || (process.platform !== 'win32' && (file.mode & 0o077) !== 0) || file.size > 65536) return;
       }
       const values = new Map(readFileSync(this.sessionFile, 'utf8').split(/\r?\n/).flatMap(line => {
-        const match = /^PAC_RELAY_([A-Z_]+)=(.*)$/.exec(line);
+        const match = /^PAC_RELAY_([A-Z0-9_]+)=(.*)$/.exec(line);
         return match ? [[match[1]!, match[2]!.trim()] as const] : [];
       }));
       const bearer = values.get('AGENT_ACCESS_TOKEN');
@@ -469,8 +472,8 @@ export class WindowsCloudLaunch {
   }
 
   private async deliver(): Promise<void> {
-    try { await this.linuxMember?.refresh(); }
-    catch (error) { if (!this.linuxMember?.current()) throw error; }
+    try { await this.member?.refresh(); }
+    catch (error) { if (!this.member?.current()) throw error; }
     const session = this.session();
     if (!session) return;
     const grant = this.grant(session);

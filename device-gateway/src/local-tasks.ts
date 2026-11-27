@@ -1,5 +1,6 @@
 import type { FileAttachment, TaskFileBinding } from './sage-link-files.js';
 import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 /**
  * LocalTaskAccess — faithful port of Java `PersonalLocalTaskAccess`
  * (agent-code-runtime application/personalaccess/PersonalLocalTaskAccess.java).
@@ -582,7 +583,7 @@ export class LocalTaskAccess {
       operation: r.operation,
       state: r.state,
     };
-    if (r.operation?.startsWith('GRAPHICS_') || ['STOP','PAUSE','RESUME','CONTINUE'].includes(r.operation ?? '')) {
+    if (r.operation?.startsWith('GRAPHICS_') || ['STOP','PAUSE','RESUME','CONTINUE','ACCESS_MODE'].includes(r.operation ?? '')) {
       out.sourceRequestKey = r.sourceKey;
     }
     if (r.taskId !== undefined) out.taskId = r.taskId;
@@ -742,6 +743,12 @@ export class LocalTaskAccess {
         LocalTaskAccess.validateMessagesQuery(query);
       }
       else if (messagesPage) LocalTaskAccess.validateMessagesQuery(query);
+      else if (p[1] === 'terminals') {
+        for (const item of query.split('&')) {
+          const [name, value] = item.split('=', 2);
+          if (name !== 'since' || !/^\d{1,18}$/.test(value ?? '')) fail('INVALID_REQUEST', 400);
+        }
+      }
       else LocalTaskAccess.validateQuery(query);
     }
 
@@ -793,6 +800,26 @@ export class LocalTaskAccess {
       return { status: 200, body: catalog };
     }
 
+    // Escape-pod terminals: raw host shells on the worker. Pairing plus a
+    // LAUNCH right on this store is the whole gate — a pod cannot reach
+    // anything a task on the same store could not already run. Bodies and
+    // the since= cursor pass through verbatim; the bridge owns validation.
+    if (p[1] === 'terminals' && p.length >= 2) {
+      if (!(d.actions ?? []).includes('LAUNCH')
+          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+        fail('DEVICE_SCOPE_DENIED', 403);
+      }
+      const pod = (method === 'POST' && p.length === 2)
+        || (method === 'GET' && p.length === 2)
+        || (method === 'GET' && p.length === 4 && p[3] === 'events')
+        || (method === 'POST' && p.length === 4 && (p[3] === 'input' || p[3] === 'close'));
+      if (!pod) fail('OPERATION_NOT_ALLOWED', 403);
+      const tail = '/' + p.slice(1).join('/') + (query !== null && query !== '' ? `?${query}` : '');
+      const result = this.ok(await this.source(backend, method as 'GET' | 'POST', tail,
+        method === 'GET' ? undefined : body));
+      return { status: 200, body: result };
+    }
+
     // Session history: the backend bridge scans its engine's on-disk vendor
     // sessions (plus still-running desktop/terminal CLIs) so the phone can
     // adopt or hand one off. Gated like options — adoption is a launch act.
@@ -801,15 +828,44 @@ export class LocalTaskAccess {
           || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
-      const engine = new URLSearchParams(query ?? '').get('engine');
+      const parameters = new URLSearchParams(query ?? '');
+      const engine = parameters.get('engine');
+      const project = parameters.get('projectId');
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
+      if (project !== null && !(d.launchScopes ?? []).some(scope =>
+        scope.backendStoreId === backend && scope.projectId === project && scope.engineId === engine)) {
+        fail('DEVICE_SCOPE_DENIED', 403);
+      }
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
       const out = this.ok(await this.source(backend, 'GET', route + (query ? '?' + query : '')));
       if (historyTranscript && (out.schemaVersion !== 'worker-vendor-transcript/1'
           || out.sessionId !== p[3] || out.engine !== engine)) {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
+      if (project !== null && (out.projectId !== project || !historyTranscript
+          && (out.schemaVersion !== 'worker-local-history/2' || out.engineId !== engine))) {
+        fail('LOCAL_BINDING_MISMATCH', 409);
+      }
       if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      return { status: 200, body: { ...out, backendStoreId: backend } };
+    }
+
+    // Discovered-session signals: pause/resume/stop the live CLI process
+    // behind a session row. Gated like history — a device that may adopt
+    // this backend's sessions may also signal the ones it sees running.
+    if (method === 'POST' && p.length === 5 && p[1] === 'history'
+        && p[2] === 'sessions' && p[4] === 'commands') {
+      if (!(d.actions ?? []).includes('LAUNCH')
+          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+        fail('DEVICE_SCOPE_DENIED', 403);
+      }
+      const parsed = exact(body, 'requestKey', 'intent', 'engine');
+      if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
+      const intent = text(parsed, 'intent');
+      if (!['PAUSE', 'RESUME', 'STOP'].includes(intent)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
+      if ('engine' in parsed) text(parsed, 'engine');
+      const out = this.ok(await this.source(
+        backend, 'POST', `/history/sessions/${p[3]}/commands`, parsed, key ?? undefined));
       return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
     }
 
@@ -878,11 +934,23 @@ export class LocalTaskAccess {
             || parsed.sizeBytes <= 0 || parsed.sizeBytes > 20 * 1024 * 1024
             || !/^[a-f0-9]{64}$/.test(asText(parsed.sha256))) fail('INVALID_MATERIAL', 400);
         const target = parsed.target;
-        if (!isRecord(target) || Object.keys(target).length !== 1
-            || typeof target.taskId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.taskId)) {
+        if (!isRecord(target)) fail('INVALID_REQUEST', 400);
+        if (typeof target.taskId === 'string' && Object.keys(target).length === 1) {
+          // Message-bound upload: pinned to one existing task, authorized as
+          // an interaction on that conversation.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.taskId)) fail('INVALID_REQUEST', 400);
+          await this.auth.authorizeLocal(token, backend, target.taskId, 'INTERACT');
+        } else if (typeof target.projectId === 'string' && typeof target.engineId === 'string'
+            && Object.keys(target).length === 2) {
+          // Launch-bound upload: the consuming task is spawned later, so the
+          // pin is the project and the authority is launch — same grant a
+          // create call needs.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.projectId)
+              || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.engineId)) fail('INVALID_REQUEST', 400);
+          await this.auth.authorizeLaunch(token, backend, target.projectId, target.engineId);
+        } else {
           fail('INVALID_REQUEST', 400);
         }
-        await this.auth.authorizeLocal(token, backend, target.taskId, 'INTERACT');
         const suffix = '-begin';
         if (key !== clientKey + suffix || parsed.requestKey !== key) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
         wkey = sourceKey + suffix;
@@ -1441,13 +1509,23 @@ export class LocalTaskAccess {
       // Engine ids are backend-declared — only the id shape is checked here;
       // the bridge itself rejects engines it does not serve.
       if (name === 'engine' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
+      if (name === 'projectId' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
       if (name === 'limit' && /^[1-9][0-9]?$/.test(value) && Number(value) <= (transcript ? 20 : 50)) continue;
       if (transcript && name === 'before' && /^[1-9][0-9]{0,14}$/.test(value)) continue;
+      if (transcript && name === 'after' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
+      // Long-poll hold (seconds); the bridge caps it at 8 — under the 12 s
+      // transport read timeout.
+      if (transcript && name === 'wait' && /^[1-8]$/.test(value)) continue;
+      // Echo of the live tail's seq — lets a long-poll return only when the
+      // spawned session's streaming row actually changed.
+      if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       if (!transcript && name === 'cursor' && /^[A-Za-z0-9_-]{1,1024}$/.test(value)) continue;
       if (!transcript && name === 'q' && Buffer.byteLength(value) <= 200) continue;
       fail('INVALID_REQUEST', 400);
     }
-    if (seen.has('cursor') && !seen.has('engine')) fail('INVALID_REQUEST', 400);
+    if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
+    if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
+    if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
   }
 
   private static validateMessagesQuery(query: string): void {
@@ -1473,8 +1551,8 @@ export class LocalTaskAccess {
     // model/effort are optional per-task selections; exact() is strict both
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
-    const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, linkFile: _f,
-      adoptSessionId: _as, adoptEngine: _ae, ...r }) => r)(body) : body;
+    const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
+      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
       parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction', 'nativeWorkSpec');
@@ -1499,6 +1577,20 @@ export class LocalTaskAccess {
         if (typeof body.context !== 'number' || !Number.isInteger(body.context) || body.context <= 0 || body.context > 4000000) fail('INVALID_REQUEST', 400);
         parsed.context = body.context;
       }
+      // Launch-picked 授权模式 — same enum the bridge/hook postures use:
+      // workspace confines, phone asks, open abstains. Forwarded verbatim;
+      // the worker re-validates at spawn.
+      if (body.accessMode !== undefined) {
+        if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open') fail('INVALID_REQUEST', 400);
+        parsed.accessMode = body.accessMode;
+      }
+      // Phone-tools opt-out: false declines the bridge's files-MCP lane
+      // (card + file drop) for this task. Forwarded verbatim; the worker
+      // owns whether the engine can carry the lane.
+      if (body.phoneTools !== undefined) {
+        if (body.phoneTools !== false) fail('INVALID_REQUEST', 400);
+        parsed.phoneTools = false;
+      }
       if (!office) {
         // Session adoption/handoff: adoptSessionId names a vendor session file
         // under the source engine's session root; adoptEngine names that source
@@ -1514,6 +1606,13 @@ export class LocalTaskAccess {
           if (typeof body.adoptEngine !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$/.test(body.adoptEngine)) fail('INVALID_REQUEST', 400);
           parsed.adoptEngine = body.adoptEngine;
         }
+        // Workspace pick: the session's cwd on the host. Shape-check only —
+        // the bridge owns whether the dir exists/is usable there.
+        if (body.cwd !== undefined) {
+          if (typeof body.cwd !== 'string' || body.cwd.length < 2
+              || Buffer.byteLength(body.cwd) > 1024 || !isAbsolute(body.cwd)) fail('INVALID_REQUEST', 400);
+          parsed.cwd = body.cwd;
+        }
       }
     }
     id(key);
@@ -1524,6 +1623,35 @@ export class LocalTaskAccess {
     const project = text(parsed, 'projectId');
     const engine = text(parsed, 'engineId');
     id(project);
+    if (isRecord(body) && body.sharedSession !== undefined) {
+      if (body.sharedSession !== true || office || body.linkFile !== undefined
+          || parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('INVALID_REQUEST', 400);
+      parsed.sharedSession = true;
+    }
+    // Launch-bound materials: same shape contract as message materials, but
+    // pins go to the project — the task being spawned does not exist yet.
+    if (isRecord(body) && body.materials !== undefined) {
+      if (office || !Array.isArray(body.materials)
+          || body.materials.length === 0 || body.materials.length > 8) {
+        fail('INVALID_REQUEST', 400);
+      }
+      const mats: Json[] = [];
+      const seen = new Set<string>();
+      for (const item of body.materials) {
+        if (!isRecord(item)) fail('INVALID_REQUEST', 400);
+        const m = exact(item, 'materialRef', 'sha256', 'role');
+        const ref = asText(m.materialRef);
+        if (!ref.startsWith('material://')
+            || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(ref.substring(11))
+            || !/^[a-f0-9]{64}$/.test(asText(m.sha256))
+            || !/^[A-Z_]{1,40}$/.test(asText(m.role)) || seen.has(ref)) {
+          fail('INVALID_REQUEST', 400);
+        }
+        seen.add(ref);
+        mats.push({ materialRef: ref, sha256: m.sha256, role: m.role });
+      }
+      parsed.materials = mats;
+    }
     if (office && engine !== 'macos') fail('LOCAL_PROFILE_NOT_SUPPORTED', 409);
     let attachment: FileAttachment | undefined;
     if (isRecord(body) && body.linkFile !== undefined) {
@@ -1545,6 +1673,13 @@ export class LocalTaskAccess {
     let device = await this.auth.authorizeLaunch(token, backend, project, engine);
     const fingerprint = LocalTaskAccess.digest(attachment ? { ...parsed, linkFile: attachment } : parsed);
 
+    if (parsed.sharedSession === true && this.find(LAUNCH, device.id, key!) === undefined) {
+      const feed = this.ok(await this.source(backend, 'GET', '/engines'));
+      if (!Array.isArray(feed.items) || !feed.items.some(item => isRecord(item)
+          && item.engineId === engine && isRecord(item.capabilities) && item.capabilities.sharedSessions === true)) {
+        fail('SHARED_SESSION_UNSUPPORTED', 409);
+      }
+    }
     if (engine === 'macos' && this.find(LAUNCH, device.id, key!) === undefined) {
       const preflight = this.ok(await this.source(
         backend, 'POST', '/task-preflights', { projectId: project, engineId: engine }));
@@ -1710,7 +1845,22 @@ export class LocalTaskAccess {
         try {
           const result = await this.source(backend, 'GET', `/task-requests/${r.sourceKey}`);
           if (result.status === 200) {
-            await this.acceptLaunch(r, result);
+            const op = result.data;
+            if (isRecord(op) && 'result' in op) {
+              // worker-local-op/1 envelopes nest the launch reply under
+              // `result` — the direct POST returns it at top level, so the
+              // binding check must run on the unwrapped object or every
+              // replay fails LOCAL_BINDING_MISMATCH. A null result means the
+              // op is still in flight; a terminal REJECTED maps to the record.
+              if (isRecord(op.result)) {
+                await this.acceptLaunch(r, { status: result.status, data: op.result });
+              } else if (op.state === 'REJECTED') {
+                r.code = typeof op.code === 'string' ? op.code : 'LAUNCH_REJECTED';
+                r.state = 'REJECTED';
+              }
+            } else {
+              await this.acceptLaunch(r, result);
+            }
           } else if (result.status !== 404) {
             r.code = isRecord(result.data) && typeof result.data.code === 'string'
               ? result.data.code : 'LOCAL_REPLY_UNCONFIRMED';
@@ -1833,7 +1983,7 @@ export class LocalTaskAccess {
     // worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, linkFile: _f, materials: _ma, ...r }) => r)(body) : body;
     const parsed = exact(rest,
-      ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys']
+      ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys', 'accessMode']
         : response ? ['requestKey', 'response', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']
         : question ? ['requestKey', 'question', 'engine']
         : ['requestKey', 'kind', 'content', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']));
@@ -1860,11 +2010,16 @@ export class LocalTaskAccess {
     if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
     const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : question ? 'QUESTION' : text(parsed, 'kind');
     const action = stop ? 'CONTROL' : response ? 'APPROVE' : 'INTERACT';
-    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE'].includes(operation))
+    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE', 'ACCESS_MODE'].includes(operation))
         || (!stop && !response && !question && !['NATIVE_STEER', 'NATIVE_FOLLOW_UP'].includes(operation))) {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
     if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
+      fail('INVALID_REQUEST', 400);
+    }
+    if ('accessMode' in parsed
+        && (operation !== 'ACCESS_MODE'
+            || !['workspace', 'phone', 'open'].includes(parsed.accessMode as string))) {
       fail('INVALID_REQUEST', 400);
     }
     if ('sealedUploadKeys' in parsed

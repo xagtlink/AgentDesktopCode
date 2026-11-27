@@ -99,9 +99,10 @@ macOS Agent Link app uses:
 
 - **Discovery**: the gateway answers mDNS `_agentlink._tcp` on LAN interfaces;
   Android/iOS Control apps list it as a discovered host.
-- **Pairing**: a discovered phone submits a `discovery` pairing request that
-  stays PENDING until the owner approves it on this machine (owner API, see
-  below). Sealed invite links auto-approve.
+- **Pairing**: run `sh install.sh pair`, select the nearby computer in Control,
+  and enter the displayed one-time pairing code on the phone. Link grants the
+  connection automatically. This invitation grants observation and control,
+  with additional launch scope configured through the existing owner API.
 - **Agents**: `CLI_BRIDGE_HOST`/`CLI_BRIDGE_PROJECT` make the gateway spawn
   one `cli-bridge` worker per detected CLI — `claude`, `codex` or `pi` on
   PATH — inside the project directory (`--project`, default
@@ -115,8 +116,7 @@ macOS Agent Link app uses:
 ## Member cloud task authorization
 
 From an installed package, run `sh install.sh member login`, open the
-printed verification page on a trusted phone or computer and approve the
-device code. The command waits for confirmation and the user service keeps
+account page in Control and enter the printed device code. The command waits for authorization and the user service keeps
 the private session and refreshes its access token. `member status` shows
 the local sign-in state. `member logout` signs out locally and requests
 revocation of this device if the member service is reachable. These commands

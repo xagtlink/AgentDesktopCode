@@ -25,6 +25,8 @@ public partial class LinkWindow : Window
     private long inviteExpires;
     private long dismissedAt = long.MinValue / 2;
     private string memberPhase = "NONE";
+    private string? memberQr;
+    private string? memberQrDismissed;
 
     internal bool JustDismissed => Environment.TickCount64 - dismissedAt < System.Windows.Forms.SystemInformation.DoubleClickTime;
 
@@ -134,7 +136,7 @@ public partial class LinkWindow : Window
             MemberInfo.Text = memberPhase switch
             {
                 "LINKED" => "会员连接可用",
-                "LINKING" => memberDetail is { Length: > 0 } code ? $"请在浏览器中确认 {code}" : "等待浏览器确认",
+                "LINKING" => memberDetail is { Length: > 0 } code ? $"在 Control 的账号页输入 {code}" : "在 Control 中连接账号",
                 "CONNECTING" => "会员连接中",
                 "ERROR" => memberDetail ?? "会员连接需要处理",
                 _ => memberDetail ?? "未登录",
@@ -147,6 +149,13 @@ public partial class LinkWindow : Window
                 _ => "登录会员",
             };
             MemberButton.IsEnabled = state.Ready && memberPhase is not "CONNECTING";
+            if (memberPhase == "LINKING" && state.MemberQr is { Length: > 0 } qr)
+            {
+                // The dismissed signature keeps a manual close sticky for
+                // this request only — a fresh login mints a new qrToken.
+                if (qr != memberQrDismissed) ShowMemberQr(qr, state.MemberInfo);
+            }
+            else if (memberQr is not null) ClearInvite();
             if (state.Ready && !state.Enabled) ClearInvite();
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = state.Ready;
@@ -607,8 +616,16 @@ public partial class LinkWindow : Window
                 Content = "查看…", Padding = new Thickness(10, 2, 10, 2), MinHeight = 26,
                 HorizontalAlignment = HorizontalAlignment.Right,
             };
+            var sessButton = new Button
+            {
+                Content = "会话…", Padding = new Thickness(10, 2, 10, 2), MinHeight = 26,
+                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 6, 0),
+            };
             DockPanel.SetDock(histButton, Dock.Right);
+            DockPanel.SetDock(sessButton, Dock.Right);
             histRow.Children.Add(histButton);
+            histRow.Children.Add(sessButton);
+            sessButton.Click += (_, _) => new SessionsWindow(this, agent).Show();
             histRow.Children.Add(new TextBlock
             {
                 Text = "历史会话  ", FontWeight = FontWeights.SemiBold, FontSize = 11,
@@ -1124,21 +1141,15 @@ public partial class LinkWindow : Window
             }
             inviteExpires = payload["expiresAt"]?.GetValue<long>() ?? 0;
             InviteAcs.IsChecked = false;
-            using var generator = new QRCodeGenerator();
-            using var data = generator.CreateQrCode(payload.ToJsonString(LinkProtocol.Json), QRCodeGenerator.ECCLevel.L);
-            using var renderer = new PngByteQRCode(data);
-            using var png = new MemoryStream(renderer.GetGraphic(6));
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = png;
-            bitmap.EndInit();
-            bitmap.Freeze();
             if (!IsVisible) return;
-            Qr.Source = bitmap;
+            memberQr = null;
+            var pairingCode = payload["pairingCode"]?.GetValue<string>();
+            payload.Remove("pairingCode");
+            Qr.Source = RenderQr(payload.ToJsonString(LinkProtocol.Json));
             QrHelp.Text = memberPhase == "LINKED"
                 ? "在 Android 或 iPhone 的 Control 中扫码。会员连接可用时支持任意网络。"
                 : "在 Android 或 iPhone 的 Control 中扫码。请连接同一个局域网。";
+            if (!string.IsNullOrEmpty(pairingCode)) QrHelp.Text += $"\n配对码 {pairingCode}";
             QrOverlay.Visibility = Visibility.Visible;
         }
         catch (Exception error) when (IsUnavailable(error))
@@ -1201,13 +1212,44 @@ public partial class LinkWindow : Window
         await RefreshAsync();
     }
 
-    private void QrClose_Click(object sender, RoutedEventArgs e) => ClearInvite();
+    private void QrClose_Click(object sender, RoutedEventArgs e)
+    {
+        if (memberQr is not null) memberQrDismissed = memberQr;
+        ClearInvite();
+    }
+
+    private void ShowMemberQr(string uri, string? code)
+    {
+        if (memberQr == uri && QrOverlay.Visibility == Visibility.Visible) return;
+        memberQr = uri;
+        Qr.Source = RenderQr(uri);
+        QrHelp.Text = code is { Length: > 0 }
+            ? $"用 Control 扫码，或在账号页输入 {code}。"
+            : "用 Control 扫码。";
+        QrOverlay.Visibility = Visibility.Visible;
+    }
 
     private void ClearInvite()
     {
+        memberQr = null;
         Qr.Source = null;
         QrOverlay.Visibility = Visibility.Collapsed;
         inviteExpires = 0;
+    }
+
+    private static BitmapImage RenderQr(string payload)
+    {
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(payload, QRCodeGenerator.ECCLevel.L);
+        using var renderer = new PngByteQRCode(data);
+        using var png = new MemoryStream(renderer.GetGraphic(6));
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit();
+        bitmap.CacheOption = BitmapCacheOption.OnLoad;
+        bitmap.StreamSource = png;
+        bitmap.EndInit();
+        bitmap.Freeze();
+        return bitmap;
     }
 
     private static DependencyProperty ShapeFill => System.Windows.Shapes.Shape.FillProperty;

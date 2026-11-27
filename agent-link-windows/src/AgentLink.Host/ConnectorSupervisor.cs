@@ -1,108 +1,55 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AgentLink;
 
-/// Owns the optional PAC relay connector child process (the locked
-/// `daily_relay.pac_launcher` artifact under components/connector). The
-/// supervisor materializes member credentials, writes the public PAC
-/// descriptor, restarts the connector with bounded backoff and surfaces the
-/// connector's `pac-relay/1` route line for invitation injection.
+/// Owns the member relay link state — the in-process connector inside the
+/// device gateway (spec §10.1). The supervisor polls the owner API's
+/// member-session surface: `POST member-session/login` starts the
+/// device-code flow, `POST member-session/poll` drives it, `GET
+/// member-session` reports the relay lane and route for invitation
+/// injection, `DELETE member-session` signs out.
 internal sealed class ConnectorSupervisor : IDisposable
 {
     internal enum Phase { Off, Starting, Linking, Ready, Failed }
 
     internal sealed record Snapshot(Phase Phase, string? Detail, RelayRoute? Route,
-        string? UserCode, bool PackagePresent);
+        string? UserCode, string? Qr, bool PackagePresent);
 
-    private static readonly TimeSpan BackoffBase = TimeSpan.FromSeconds(60);
-    private static readonly string[] ProxyVariables =
-        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
-         "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
-         "CURL_CA_BUNDLE"];
-
-    private readonly string installRoot;
     private readonly string memberOrigin;
-    private readonly Func<bool> enabled;
-    private readonly Func<Ports?> ports;
-    private readonly Func<CancellationToken, Task<bool>> ensureDescriptor;
-    private readonly Action<Uri> openBrowser;
+    private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
     private readonly UpdateActivity updateActivity;
-    private readonly string workDir;
-    private readonly string logDir;
-    private readonly string descriptorFile;
-    private readonly string pythonPath;
-    private readonly bool packagePresent;
     private readonly SemaphoreSlim signal = new(0);
     private readonly object gate = new();
-    private readonly StringBuilder errorTail = new();
-    private readonly List<Task> readers = [];
 
-    private OwnedProcess? owned;
     private Phase phase = Phase.Off;
     private string? detail;
     private RelayRoute? route;
     private string? userCode;
+    private string? qr;
+    private string? linkId;
     private bool wantLink;
-    private bool linkActive;
-    private bool cancelLink;
-    private bool browserOpened;
-    private int failures;
-    private DateTimeOffset nextAttempt = DateTimeOffset.MinValue;
-    private string? activePacOrigin;
-    private DateTimeOffset startedAt;
+    private bool wantLogout;
+    private bool packagePresent;
     private Task? loop;
     private bool disposed;
 
-    internal ConnectorSupervisor(string installRoot, string memberOrigin,
-        Func<bool> enabled, Func<Ports?> ports,
-        Func<CancellationToken, Task<bool>> ensureDescriptor, Action<Uri> openBrowser, UpdateActivity updateActivity)
+    internal ConnectorSupervisor(string memberOrigin,
+        Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner,
+        UpdateActivity updateActivity)
     {
-        this.installRoot = installRoot;
         this.memberOrigin = memberOrigin;
-        this.enabled = enabled;
-        this.ports = ports;
-        this.ensureDescriptor = ensureDescriptor;
-        this.openBrowser = openBrowser;
+        this.owner = owner;
         this.updateActivity = updateActivity;
-        workDir = Path.Combine(LinkProtocol.Root, "connector");
-        logDir = Path.Combine(LinkProtocol.Root, "logs");
-        descriptorFile = Path.Combine(workDir, "public-pac-descriptor.json");
-        pythonPath = Path.Combine(installRoot, "components", "connector", "python", "python.exe");
-        var manifest = Path.Combine(installRoot, "components", "connector", "relay-manifest.json");
-        packagePresent = File.Exists(pythonPath) && File.Exists(manifest)
-            && TryReadManifestSchema(manifest);
     }
 
-    private static bool TryReadManifestSchema(string path)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
-            return doc.RootElement.TryGetProperty("schemaVersion", out var schema)
-                && schema.GetString() == "control-relay-package/1";
-        }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
-
+    /// The built-in connector exists whenever the gateway answers the
+    /// member-session route — absent on older gateway builds.
     internal bool PackagePresent => packagePresent;
 
     internal bool LoginPending
     {
-        get { lock (gate) return wantLink || linkActive || cancelLink || MemberCredentials.LogoutPending; }
-    }
-
-    internal async Task StopForUpdateAsync()
-    {
-        OwnedProcess? process;
-        lock (gate) process = owned;
-        if (process is not null) await StopOwnedAsync(process);
+        get { lock (gate) return wantLink || linkId is not null || wantLogout || MemberCredentials.LogoutPending; }
     }
 
     internal Task RunAsync(CancellationToken cancellation) =>
@@ -110,13 +57,9 @@ internal sealed class ConnectorSupervisor : IDisposable
 
     internal void RequestLogin()
     {
-        // A stored session only needs a plain restart; --link is for the
-        // first approval or an explicit re-link after logout.
         lock (gate)
         {
-            wantLink = !MemberCredentials.HasSession();
-            failures = 0;
-            nextAttempt = DateTimeOffset.MinValue;
+            wantLink = true;
             if (phase == Phase.Failed) phase = Phase.Off;
             detail = null;
         }
@@ -127,14 +70,14 @@ internal sealed class ConnectorSupervisor : IDisposable
     {
         lock (gate)
         {
+            // The outstanding device code simply expires at the center; the
+            // poll stops driving it locally.
             wantLink = false;
-            if (phase == Phase.Linking)
-            {
-                linkActive = false;
-                cancelLink = true;
-                phase = Phase.Off;
-                userCode = null;
-            }
+            linkId = null;
+            userCode = null;
+            qr = null;
+            phase = Phase.Off;
+            detail = null;
         }
         Kick();
     }
@@ -145,14 +88,13 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             MemberCredentials.BeginLogout();
             wantLink = false;
-            linkActive = false;
-            cancelLink = false;
+            wantLogout = true;
+            linkId = null;
             phase = Phase.Off;
             route = null;
             userCode = null;
+            qr = null;
             detail = null;
-            failures = 0;
-            nextAttempt = DateTimeOffset.MinValue;
         }
         Kick();
     }
@@ -161,10 +103,9 @@ internal sealed class ConnectorSupervisor : IDisposable
     {
         lock (gate)
         {
-            if (MemberCredentials.LogoutPending || cancelLink)
-                return new(Phase.Off, null, null, null, packagePresent);
-            var alive = owned is { Process.HasExited: false };
-            return new(phase, detail, alive ? route : null, alive ? userCode : null, packagePresent);
+            if (MemberCredentials.LogoutPending || wantLogout)
+                return new(Phase.Off, null, null, null, null, packagePresent);
+            return new(phase, detail, route, userCode, qr, packagePresent);
         }
     }
 
@@ -191,249 +132,190 @@ internal sealed class ConnectorSupervisor : IDisposable
 
     private async Task EvaluateAsync(CancellationToken cancellation)
     {
-        OwnedProcess? stop = null;
-        Ports? spawnPorts = null;
-        var spawnLink = false;
-        var exited = false;
-        lock (gate)
+        bool logout;
+        lock (gate) logout = wantLogout;
+        if (logout || MemberCredentials.LogoutPending)
         {
-            if (disposed) return;
-            var active = ports();
-            if (MemberCredentials.LogoutPending)
+            // Remote revoke + local session removal live in the gateway;
+            // the env-file fence and grant marker are the legacy half. A
+            // failed DELETE keeps wantLogout so the next tick retries —
+            // dropping it would orphan a still-signed-in member session.
+            try { await owner(HttpMethod.Delete, "member-session", null, cancellation); }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
             {
-                stop = owned;
+                // An old gateway without the member-session route has no
+                // remote session to revoke — complete the local cleanup.
+                if (error is not HttpRequestException http || !Missing(http)) return;
             }
-            else if (cancelLink || !packagePresent || active is null || !enabled()
-                || !(wantLink || MemberCredentials.HasSession()))
-            {
-                if (!cancelLink) wantLink = false;
-                linkActive = false;
-                browserOpened = false;
-                stop = owned;
-                phase = Phase.Off;
-                route = null;
-                userCode = null;
-                detail = null;
-                failures = 0;
-                nextAttempt = DateTimeOffset.MinValue;
-            }
-            else if (owned is { } process)
-            {
-                exited = process.Process.HasExited;
-                // A connector's pinned loopback target can change on gateway restart.
-                if (exited || activePacOrigin != PacOrigin(active)) stop = process;
-            }
-            else if (DateTimeOffset.UtcNow >= nextAttempt)
-            {
-                spawnPorts = active;
-                spawnLink = wantLink;
-            }
-        }
-        if (stop is not null) await StopOwnedAsync(stop);
-        lock (gate)
-        {
-            if (MemberCredentials.LogoutPending)
-            {
-                if (owned is null) MemberCredentials.CompleteLogout();
-                return;
-            }
-            if (cancelLink)
-            {
-                if (owned is null) cancelLink = false;
-                return;
-            }
-            if (exited) HandleExit();
-            // Seal credentials when idle so the next connector restores them.
-            if (owned is null && spawnPorts is null) MemberCredentials.Collect();
-        }
-        if (spawnPorts is not null) await SpawnAsync(spawnPorts, spawnLink, cancellation);
-    }
-
-    private void HandleExit()
-    {
-        var uptime = DateTimeOffset.UtcNow - startedAt;
-        var tail = ErrorTail();
-        if (uptime >= BackoffBase) failures = 0;
-        if (linkActive)
-        {
-            // A --link run that exits before printing its route never produced
-            // a usable session; report the reason and wait for an explicit retry.
-            linkActive = false;
-            wantLink = false;
-            phase = Phase.Off;
-            userCode = null;
-            detail = tail ?? "会员授权未完成或已过期";
+            lock (gate) wantLogout = false;
+            MemberCredentials.CompleteLogout();
             return;
         }
-        failures++;
-        if (failures >= 5)
-        {
-            phase = Phase.Failed;
-            detail = tail ?? "会员连接多次失败";
-            nextAttempt = DateTimeOffset.MaxValue;
-            return;
-        }
-        phase = Phase.Starting;
-        detail = null;
-        var delay = failures switch { 1 => 1, 2 => 2, 3 => 5, 4 => 10, _ => 30 };
-        nextAttempt = DateTimeOffset.UtcNow.AddSeconds(delay);
-    }
 
-    private async Task SpawnAsync(Ports active, bool link, CancellationToken cancellation)
-    {
-        Directory.CreateDirectory(workDir);
-        Directory.CreateDirectory(logDir);
-        if (!await ensureDescriptor(cancellation))
+        JsonNode? status;
+        try { status = await owner(HttpMethod.Get, "member-session", null, cancellation); }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
         {
-            lock (gate) nextAttempt = DateTimeOffset.UtcNow.AddSeconds(5);
-            return;
-        }
-        var info = LinkHost.ProcessInfo(pythonPath, workDir);
-        info.ArgumentList.Add("-I");
-        info.ArgumentList.Add("-B");
-        info.ArgumentList.Add("-m");
-        info.ArgumentList.Add("daily_relay.pac_launcher");
-        info.ArgumentList.Add("--member-origin");
-        info.ArgumentList.Add(memberOrigin);
-        info.ArgumentList.Add("--owner-origin");
-        info.ArgumentList.Add($"http://127.0.0.1:{active.Owner}");
-        info.ArgumentList.Add("--pac-origin");
-        info.ArgumentList.Add($"https://127.0.0.1:{active.Relay}");
-        info.ArgumentList.Add("--pac-descriptor");
-        info.ArgumentList.Add(descriptorFile);
-        if (link)
-        {
-            info.ArgumentList.Add("--link");
-            info.ArgumentList.Add("--client-id");
-            info.ArgumentList.Add("agent-link");
-        }
-        info.Environment["PAC_RELAY_ENV_FILE"] = MemberCredentials.EnvFilePath;
-        foreach (var name in ProxyVariables)
-            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
-
-        OwnedProcess proc;
-        lock (gate)
-        {
-            // A sign-out or cancellation can arrive while the descriptor is fetched.
-            if (disposed || MemberCredentials.LogoutPending || cancelLink || link != wantLink) return;
-            MemberCredentials.EnsureMaterialized();
-            try { proc = new OwnedProcess(info, signalStart: false); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception
-                or InvalidOperationException)
+            lock (gate)
             {
-                failures++;
-                phase = failures >= 5 ? Phase.Failed : Phase.Starting;
-                detail = phase == Phase.Failed ? "会员连接组件无法启动" : null;
-                var delay = failures switch { 1 => 1, 2 => 2, 3 => 5, 4 => 10, _ => 30 };
-                nextAttempt = DateTimeOffset.UtcNow.AddSeconds(delay);
-                return;
-            }
-            owned = proc;
-            activePacOrigin = PacOrigin(active);
-            startedAt = DateTimeOffset.UtcNow;
-            linkActive = link;
-            browserOpened = false;
-            errorTail.Clear();
-            phase = link ? Phase.Linking : Phase.Starting;
-            route = null;
-            detail = null;
-            userCode = null;
-        }
-        readers.Clear();
-        readers.Add(ReadOutputAsync(proc, proc.Process.StandardOutput, Path.Combine(logDir, "connector.out.log"), true));
-        readers.Add(ReadOutputAsync(proc, proc.Process.StandardError, Path.Combine(logDir, "connector.err.log"), false));
-    }
-
-    private async Task ReadOutputAsync(OwnedProcess process, StreamReader reader, string logFile, bool stdout)
-    {
-        try
-        {
-            string? line;
-            while ((line = await reader.ReadLineAsync()) is not null)
-            {
-                try { await File.AppendAllTextAsync(logFile, line + "\n"); } catch (Exception) { }
-                lock (gate)
+                // A gateway without the member-session surface has no
+                // built-in connector; everything else is transient.
+                if (error is HttpRequestException http && Missing(http))
                 {
-                    if (owned != process || cancelLink || MemberCredentials.LogoutPending) continue;
-                    if (stdout) HandleStdoutLine(line.Trim());
-                    else AppendError(line);
+                    packagePresent = false;
+                    phase = Phase.Off;
+                    route = null;
+                    userCode = null;
+                    qr = null;
+                    detail = null;
                 }
             }
-        }
-        catch (Exception) { }
-    }
-
-    private void HandleStdoutLine(string line)
-    {
-        if (RelayContract.TryParseRouteLine(line, out var parsed) && parsed is not null)
-        {
-            route = parsed;
-            phase = Phase.Ready;
-            wantLink = false;
-            linkActive = false;
-            userCode = null;
-            detail = null;
-            failures = 0;
-            nextAttempt = DateTimeOffset.MinValue;
             return;
         }
-        if (RelayContract.TryParseApprovalLine(line, out var uri, out var code)
-            && uri is not null && Uri.TryCreate(uri, UriKind.Absolute, out var target))
+        if (status is not JsonObject body) return;
+
+        string? link = null;
+        var needLogin = false;
+        lock (gate)
         {
-            var first = !browserOpened;
-            browserOpened = true;
-            phase = Phase.Linking;
-            userCode = code;
-            if (first)
+            packagePresent = true;
+            var memberState = body["state"]?.GetValue<string>();
+            if (memberState == "signed_in")
             {
-                try { openBrowser(target); } catch (Exception) { }
+                wantLink = false;
+                linkId = null;
+                userCode = null;
+                qr = null;
+                var relay = body["relay"] as JsonObject;
+                var relayState = relay?["state"]?.GetValue<string>();
+                // A route only exists while the lane reports LINKED — a
+                // stale one must not reach invitation injection on ERROR.
+                route = relayState == "LINKED" && relay?["route"] is JsonObject parsed
+                    ? ParseRoute(parsed) : null;
+                phase = relayState switch
+                {
+                    "LINKED" when route is not null => Phase.Ready,
+                    "ERROR" => Phase.Failed,
+                    _ => Phase.Starting,
+                };
+                detail = phase == Phase.Failed
+                    ? relay?["detail"]?.GetValue<string>() ?? "会员连接失败" : null;
+            }
+            else if (linkId is null)
+            {
+                // signed_out/expired/pending without an in-flight link of
+                // ours — an expired session may still be re-enrolled.
+                route = null;
+                if (wantLink) needLogin = true;
+                else { phase = Phase.Off; userCode = null; qr = null; detail = null; }
+            }
+            link = linkId;
+        }
+
+        if (needLogin)
+        {
+            JsonNode? begin;
+            try
+            {
+                begin = await owner(HttpMethod.Post, "member-session/login",
+                    new { origin = memberOrigin }, cancellation);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            {
+                lock (gate) detail = "会员登录暂不可用";
+                return;
+            }
+            if (begin is not JsonObject device
+                || device["id"]?.GetValue<string>() is not { Length: > 0 } id
+                || device["verificationUrl"]?.GetValue<string>() is not { Length: > 0 } url
+                || device["userCode"]?.GetValue<string>() is not { Length: > 0 } code
+                || !Uri.TryCreate(url, UriKind.Absolute, out var target)
+                || target.Scheme != "https") return;
+            // qrToken is optional (older centers omit it). When present the
+            // desktop renders a Control-scannable claim code bound to the
+            // verified verification origin — never an unvalidated host.
+            string? qrClaim = null;
+            if (device["qrToken"]?.GetValue<string>() is { Length: > 0 } qrToken)
+                qrClaim = target.GetLeftPart(UriPartial.Path) + "?qrToken=" + Uri.EscapeDataString(qrToken);
+            lock (gate)
+            {
+                if (!wantLink || linkId is not null || disposed) return;
+                linkId = id;
+                userCode = code;
+                qr = qrClaim;
+                phase = Phase.Linking;
+                detail = null;
+            }
+            link = id;
+        }
+
+        if (link is null) return;
+        JsonNode? polled;
+        try
+        {
+            polled = await owner(HttpMethod.Post, "member-session/poll", new { id = link }, cancellation);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+        {
+            // A stale poll id (gateway restart mid-link) is dropped so the
+            // next tick can begin a fresh device request.
+            if (error is HttpRequestException http
+                && http.Message.Contains("MEMBER_ENROLLMENT_CHANGED", StringComparison.Ordinal))
+            {
+                lock (gate)
+                {
+                    if (linkId == link) { linkId = null; userCode = null; qr = null; }
+                }
+            }
+            return;
+        }
+        lock (gate)
+        {
+            if (linkId != link) return;
+            switch (polled?["state"]?.GetValue<string>())
+            {
+                case "signed_in":
+                    linkId = null;
+                    wantLink = false;
+                    userCode = null;
+                    qr = null;
+                    phase = Phase.Starting;
+                    detail = null;
+                    break;
+                case "denied":
+                case "expired":
+                    linkId = null;
+                    wantLink = false;
+                    userCode = null;
+                    qr = null;
+                    phase = Phase.Off;
+                    detail = "会员授权未完成或已过期";
+                    break;
+                default:
+                    phase = Phase.Linking;
+                    break;
             }
         }
     }
 
-    private void AppendError(string line)
-    {
-        if (line.Length == 0) return;
-        errorTail.Append(line).Append('\n');
-        if (errorTail.Length > 8000) errorTail.Remove(0, errorTail.Length - 4000);
-    }
+    private static bool Missing(HttpRequestException error) =>
+        error.Message.Contains("404", StringComparison.Ordinal)
+        || error.Message.Contains("NOT_FOUND", StringComparison.Ordinal)
+        || error.Message.Contains("OPERATION_NOT_ALLOWED", StringComparison.Ordinal);
 
-    private string? ErrorTail()
+    private static RelayRoute? ParseRoute(JsonObject relay)
     {
-        lock (gate)
-        {
-            var text = errorTail.ToString().Trim();
-            if (text.Length == 0) return null;
-            var cut = text.LastIndexOf('\n');
-            var last = cut >= 0 ? text[(cut + 1)..] : text;
-            return last.Length > 200 ? last[..200] : last;
-        }
-    }
-
-    private static string PacOrigin(Ports active) => $"https://127.0.0.1:{active.Relay}";
-
-    private async Task StopOwnedAsync(OwnedProcess proc)
-    {
-        // Keep ownership on failure so the next poll can confirm the job has stopped.
-        await proc.StopForUpdateAsync(requireCleanExit: false);
-        lock (gate)
-        {
-            owned = null;
-            proc.Dispose();
-        }
+        string Text(string key) => relay[key]?.GetValue<string>() ?? "";
+        var parsed = new RelayRoute(Text("serviceId"), Text("assignmentId"), Text("memberOrigin"),
+            Text("personalHostId"), Text("storeId"), Text("certificateSha256"));
+        return parsed is { ServiceId.Length: > 0, AssignmentId.Length: > 0,
+            MemberOrigin.Length: > 0, PersonalHostId.Length: > 0,
+            StoreId.Length: > 0, CertificateSha256.Length: 64 } ? parsed : null;
     }
 
     public void Dispose()
     {
         lock (gate) disposed = true;
-        OwnedProcess? stop;
-        lock (gate) { stop = owned; owned = null; }
-        if (stop is not null)
-        {
-            try { stop.StopAsync(TimeSpan.FromSeconds(1)).Wait(TimeSpan.FromSeconds(3)); }
-            catch (Exception) { }
-            stop.Dispose();
-        }
         MemberCredentials.Collect();
         try { loop?.Wait(TimeSpan.FromSeconds(2)); } catch (Exception) { }
     }

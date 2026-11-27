@@ -242,6 +242,26 @@ const memberPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonOb
 };
 
 /**
+ * Member-attested pairing on the direct listener: the phone minted a
+ * one-shot pair ticket at the center (member+instance bound, 120s) and
+ * presents it instead of the relay channel's implicit attestation. The
+ * device redeems it under its own agent session; the approved scope is
+ * the same local catalog. A lost first response means minting a fresh
+ * ticket — the consumed one can never be replayed by design.
+ */
+const ticketPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonObject> => {
+  if (ctx.member === undefined || ctx.auth.memberRequest === undefined) {
+    fail('OPERATION_NOT_ALLOWED', 403);
+  }
+  // Replay tolerance: a consumed ticket already approved this exact
+  // request — only a genuinely new pairing spends an introspection.
+  if (await ctx.auth.memberRequestExists?.(b) !== true) {
+    await ctx.member.introspectPairTicket(text(b, 'memberPairTicket'));
+  }
+  return ctx.auth.memberRequest(b, await localCatalogScope(ctx));
+};
+
+/**
  * LAN discovery pairing — the Bonjour-discovered phone has no sealed invite.
  * Whether the tap on 配对 is itself the owner's intent (auto-approve, the
  * product default) or must wait for an explicit owner decision (PENDING)
@@ -251,9 +271,10 @@ const memberPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonOb
  * and rejects it.
  */
 const discoveryPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonObject> => {
-  if (b.discovery !== true) fail('INVALID_REQUEST', 400);
+  if (b.discovery !== true || b.member !== undefined || b.inviteId !== undefined || b.inviteSecret !== undefined) fail('INVALID_REQUEST', 400);
+  if (b.pairingCodeProof === undefined) fail('PAIRING_INVITATION_REQUIRED', 403);
   if (ctx.auth.discoveryRequest === undefined) fail('OPERATION_NOT_ALLOWED', 403);
-  return ctx.auth.discoveryRequest(b, await localCatalogScope(ctx));
+  return ctx.auth.discoveryRequest(b);
 };
 
 // ---------------------------------------------------------------------------
@@ -428,16 +449,28 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   if (path === '/personal/v1/pairing-requests' && method === 'POST') {
     rate(ctx, req);
     const b = exact(jsonBody(req),
-      'pairingRequestId', 'inviteId', 'inviteSecret', 'installationId', 'label', 'pollingSecretHash', 'member', 'discovery');
+      'pairingRequestId', 'inviteId', 'inviteSecret', 'installationId', 'label',
+      'pollingSecretHash', 'member', 'discovery', 'memberPairTicket', 'pairingCodeProof');
     // Member-attested pairing: reaching the relay listener at all means the
     // member service authenticated the caller and routed it to this bound
     // host, so the channel itself is the grant — no sealed invitation. The
     // member marker is meaningless on the public listener and rejected there.
+    if (b.pairingCodeProof !== undefined && b.discovery !== true) fail('INVALID_REQUEST', 400);
     if (b.member !== undefined && req.relayIngress !== true) fail('INVALID_REQUEST', 400);
     // Discovery pairing is the LAN inverse: no attestation, approval mode
     // decided by Devices.pairingApprovalRequired (default auto-approve).
     // It is meaningless via relay (member attestation already applies).
     if (b.discovery !== undefined && req.relayIngress === true) fail('INVALID_REQUEST', 400);
+    // Direct-listener member attestation: the one-shot center ticket
+    // substitutes for the relay channel. It combines with nothing — no
+    // invite, no member marker, and it is meaningless via relay.
+    if (b.memberPairTicket !== undefined) {
+      if (req.relayIngress === true || b.member === true || b.discovery === true
+          || b.inviteId !== undefined || b.inviteSecret !== undefined) {
+        fail('INVALID_REQUEST', 400);
+      }
+      return { status: 202, body: await ticketPairing(ctx, b) };
+    }
     if (req.relayIngress === true && b.inviteId === undefined) {
       return { status: 202, body: await memberPairing(ctx, b) };
     }
@@ -554,6 +587,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       && (actions.has('CREATE') || (device.sessions ?? []).length > 0);
     capabilities.inbox = true;
     capabilities.notifications = false;
+    if (ctx.usage !== undefined) capabilities.usageReports = true;
     const acsHandoff = ctx.acsHandoffBridge ? await acsHandoffCapabilities(ctx, device, req.relayIngress === true) : undefined;
     capabilities.handoff = ctx.acsHandoffBridge
       ? acsHandoff != null
@@ -610,6 +644,18 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (ctx.config.localCliOnly && !actions.has('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const approvalId = path.split('/')[4];
     const out = await ctx.approvals.decide(device, approvalId, jsonBody(req));
+    return { status: 200, body: out };
+  }
+
+  // Provider quota readings — one report per vendor login store on this host.
+  // forceRefresh=1 bypasses the five-minute cache (the phone's Refresh button).
+  if (path === '/personal/v1/usage' && method === 'GET') {
+    if (ctx.usage === undefined) fail('NOT_FOUND', 404);
+    const query = boundedQuery(req, ['forceRefresh']);
+    const forceRaw = query.get('forceRefresh');
+    if (forceRaw !== undefined && forceRaw !== '1' && forceRaw !== 'true') fail('INVALID_REQUEST', 400);
+    const out = await ctx.usage.list(forceRaw !== undefined);
+    if ((await ctx.auth.authenticate(token)).revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
     return { status: 200, body: out };
   }
 

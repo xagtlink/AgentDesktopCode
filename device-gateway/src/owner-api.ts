@@ -338,19 +338,34 @@ export async function handleOwnerRoute(
       }
     }
 
-    if (ctx.linuxMember && (path === `${ROOT}/member-session` ||
+    if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/access` && method === 'GET') {
+      await ctx.member.refresh();
+      const identity = ctx.member.current();
+      if (identity === undefined) fail('MEMBER_LOGIN_REQUIRED', 401);
+      // Authenticated loopback owner. Only the scoped access half leaves the
+      // gateway, so the GUI cannot rotate or fork the refresh-token family.
+      return { status: 200, body: { origin: identity.origin,
+        memberId: identity.memberId, agentInstanceId: identity.instanceId,
+        accessToken: identity.bearer } };
+    }
+
+    if (ctx.member && (path === `${ROOT}/member-session` ||
         path === `${ROOT}/member-session/login` || path === `${ROOT}/member-session/poll`)) {
       const finish = method !== 'GET' ? ctx.updatePreparation?.admit() : undefined;
       try {
         if (path === `${ROOT}/member-session`) {
-          if (method === 'GET') return { status: 200, body: ctx.linuxMember.status() };
-          if (method === 'DELETE') return { status: 200, body: await ctx.linuxMember.logout() };
+          if (method === 'GET') {
+            const body = ctx.member.status();
+            const relay = ctx.memberRelay?.status();
+            return { status: 200, body: relay === undefined ? body : { ...body, relay } };
+          }
+          if (method === 'DELETE') return { status: 200, body: await ctx.member.logout() };
         }
         if (method === 'POST' && path.endsWith('/login')) {
-          return { status: 200, body: await ctx.linuxMember.begin(jsonBody(req).origin) };
+          return { status: 200, body: await ctx.member.begin(jsonBody(req).origin) };
         }
         if (method === 'POST' && path.endsWith('/poll')) {
-          return { status: 200, body: await ctx.linuxMember.poll(jsonBody(req).id) };
+          return { status: 200, body: await ctx.member.poll(jsonBody(req).id) };
         }
       } finally { finish?.(); }
     }

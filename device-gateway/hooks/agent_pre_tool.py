@@ -16,6 +16,10 @@ Session auto-approve: ~/.agent-gateway/auto-{session_id} marker file.
 Usage: agent_pre_tool.py <agent>     (agent = claude, codex, ...)
 """
 
+# `X | Y` annotations appear in signatures below; keep them lazy so the hook
+# still loads on the 3.8/3.9 system pythons old macOS CLTs ship.
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -45,8 +49,18 @@ HARMLESS = {
 }
 
 
+# Newer claude builds (2.1.x desktop/cowork) emit lowercase tool names —
+# exec/write/edit/read/get_output. A case-sensitive RISKY whitelist misses
+# every one of them, which silently allows writes in phone mode. Match on the
+# lowercased name so both dialects ask.
+RISKY_LOWER = {"write", "edit", "multiedit", "notebookedit", "bash", "exec",
+               "shell", "apply_patch", "patch", "webfetch", "websearch"}
+
+
 def worth_asking(agent: str, tool: str) -> bool:
     if tool.startswith("mcp__") or tool.startswith("MCP:"):
+        return True
+    if tool.lower() in RISKY_LOWER:
         return True
     if agent in RISKY:
         return tool in RISKY[agent]
@@ -213,19 +227,22 @@ def permission_question(payload: dict, tool_input: dict, fallback: str) -> str:
 
 
 def agent_mode(agent: str) -> str:
-    """Owner-picked permission posture from ~/.agent-gateway/agent-modes.json
-    (Agent Link popover). "phone" asks the phone for risky calls. "workspace"
-    is OUR deterministic confinement: this script denies calls that touch
-    user files outside the project (the spawned OS sandbox is only a
-    backstop). "open" abstains — nothing decides."""
+    """Owner-picked CLI-session posture from ~/.agent-gateway/agent-modes.json
+    (Agent Link popover's CLI 会话权限 menu — owner-run sessions only; spawned
+    phone sessions never reach this). "phone" asks the phone for risky calls.
+    "workspace" is OUR deterministic confinement: this script denies calls
+    that touch user files outside the project (the spawned OS sandbox is only
+    a backstop). "open"/"unmanaged" abstain — nothing decides. CLI interception
+    is opt-in: an absent or unreadable modes file defaults to unmanaged so a
+    corrupted state can never hijack a desktop or terminal session."""
     try:
         modes = json.loads((Path.home() / ".agent-gateway" / "agent-modes.json").read_text())
         mode = modes.get(agent)
-        if mode in ("workspace", "open"):
+        if mode in ("workspace", "open", "phone"):
             return mode
     except (OSError, ValueError, AttributeError):
         pass
-    return "phone"
+    return "unmanaged"
 
 
 # Credential dirs stay out of reach even in modes that otherwise ignore
@@ -379,15 +396,36 @@ def main() -> int:
     except (OSError, ValueError):
         pass  # no state file — cooperative mode stays on
 
-    # Per-agent posture — the decision is OURS, never the engine's:
-    #   open      → abstain; the call proceeds (spawned with full access).
+    # Two channels. The bridge marks ITS spawned sessions AGENT_LINK_TASK —
+    # those are the phone channel: the phone is the gate by design and the
+    # CLI modes file is never consulted. Everything without the marker is an
+    # owner-run CLI session (terminal, desktop app) governed by the CLI
+    # 会话权限 modes:
+    #   open      → abstain; the call proceeds.
     #   workspace → deterministic deny when the call reaches user content
     #               outside the project; PermissionRequest escalations deny
     #               too. Otherwise abstain — the OS sandbox argv backstops
     #               writes the heuristic could miss.
     #   phone     → the phone card decides below.
-    mode = agent_mode(agent)
-    if mode == "open":
+    #   unmanaged → same as open but the /bin/sh shim exits before Python
+    #               even starts; reaching here means the mode changed without
+    #               a reshim — treat as open.
+    mode = "phone" if os.environ.get("AGENT_LINK_TASK") else agent_mode(agent)
+    # Launch-picked 授权模式 rides the spawn env and overrides both defaults:
+    # a phone session can pin workspace confinement or open abstention.
+    override = os.environ.get("AGENT_LINK_MODE", "")
+    if override in ("workspace", "phone", "open"):
+        mode = override
+    # Our own bridge MCP tools (files_stage / ask_user / ask_user_check) — the
+    # card or staged file IS the user-facing surface, so the call itself is
+    # always allowed, in every mode including workspace. Headless claude
+    # auto-denies unapproved MCP tools; without this the phone could never be
+    # asked anything. Owner-run sessions never get the files MCP injected, so
+    # this branch is unreachable outside phone-spawned tasks.
+    if tool.startswith(("mcp__files__", "files__", "files.")):
+        print(approve_out(agent, event))
+        return 0
+    if mode in ("open", "unmanaged"):
         return 0
     if mode == "workspace":
         if event == "PermissionRequest" or not workspace_ok(tool_input, cwd):
@@ -395,7 +433,13 @@ def main() -> int:
                             "仅限工作区模式：不碰工作区外的用户文件。"))
         return 0
 
-    asking = event == "PermissionRequest" or worth_asking(agent, tool)
+    # Codex phone posture runs workspace-write + approval_policy=on-request:
+    # in-workspace calls execute under the sandbox unasked, and out-of-work
+    # escalations arrive as PermissionRequest. Asking on PreToolUse too would
+    # double-prompt the same escalation, and with the hook dead the OS
+    # sandbox still confines — fail closed, not open.
+    asking = (event == "PermissionRequest"
+              or (agent != "codex" and worth_asking(agent, tool)))
     # Gemini marks MCP calls by mcp_context presence, not a name prefix.
     if not asking and agent == "gemini" and payload.get("mcp_context"):
         asking = True
@@ -417,8 +461,12 @@ def main() -> int:
         return 0  # no paired phone — desktop dialog handles it
 
     # PermissionRequest payloads carry no tool_use_id — pid keeps concurrent
-    # requests in the same turn from colliding on one approval id.
-    approval_id = f"{agent}-{tool_use_id or str(os.getpid())}-{int(time.time() * 1000)}"[:128]
+    # requests in the same turn from colliding on one approval id. The gateway
+    # validates approvalId as [A-Za-z0-9._-]; claude tool ids carry ':0#' etc,
+    # so anything outside the charset folds to '-'.
+    raw_tid = tool_use_id or str(os.getpid())
+    safe_tid = "".join(c if c.isalnum() or c in "._-" else "-" for c in raw_tid)
+    approval_id = f"{agent}-{safe_tid}-{int(time.time() * 1000)}"[:128]
     question = question_for(tool, tool_input if isinstance(tool_input, dict) else {})
     shown_input = tool_input
     if event == "PermissionRequest":

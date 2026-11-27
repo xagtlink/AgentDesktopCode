@@ -21,7 +21,7 @@ const readIdentity = (file: string): MemberClusterIdentity | undefined => {
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > 16_384 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return;
     const values = new Map(readFileSync(file, 'utf8').split(/\r?\n/).flatMap(line => {
-      const match = /^PAC_RELAY_([A-Z_]+)=(.*)$/.exec(line);
+      const match = /^PAC_RELAY_([A-Z0-9_]+)=(.*)$/.exec(line);
       return match ? [[match[1]!, match[2]!.trim()] as const] : [];
     }));
     const origin = values.get('MEMBER_ORIGIN');
@@ -43,14 +43,19 @@ export class MemberCluster {
   private readonly shutdown = new AbortController();
   private handoffKey?: { hostRef: string; read: () => Json | Promise<Json> };
   private registeredHandoffKey?: string;
+  private readonly sessionFile?: string;
+  private readonly provider?: () => MemberClusterIdentity | undefined;
 
   constructor(
-    private readonly sessionFile: string,
+    session: string | (() => MemberClusterIdentity | undefined),
     private readonly catalog: () => Promise<Json>,
     private readonly displayName: () => string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly expectedOrigin?: string,
-  ) {}
+  ) {
+    if (typeof session === 'string') this.sessionFile = session;
+    else this.provider = session;
+  }
 
   stop(): void {
     this.shutdown.abort();
@@ -72,7 +77,8 @@ export class MemberCluster {
   }
 
   private identity(): MemberClusterIdentity {
-    const value = readIdentity(this.sessionFile);
+    const value = this.provider ? this.provider()
+      : this.sessionFile !== undefined ? readIdentity(this.sessionFile) : undefined;
     if (!value) fail('MEMBER_SESSION_REQUIRED', 409);
     if (this.expectedOrigin !== undefined && value.origin !== this.expectedOrigin) fail('MEMBER_SESSION_ORIGIN_MISMATCH', 409);
     return value;

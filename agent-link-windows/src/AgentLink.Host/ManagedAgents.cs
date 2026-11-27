@@ -49,6 +49,11 @@ internal sealed class ManagedAgents : IDisposable
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
     private readonly HttpClient probe = new(new SocketsHttpHandler { UseProxy = false })
         { Timeout = TimeSpan.FromSeconds(2) };
+    // Session list/transcript/send calls go through the child's authenticated
+    // loopback API — 8s covers the transcript long-poll (wait ≤ 5s) inside the
+    // pipe's 10s deadline.
+    private readonly HttpClient sessionClient = new(new SocketsHttpHandler { UseProxy = false })
+        { Timeout = TimeSpan.FromSeconds(8) };
     private readonly Dictionary<string, Child> children = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (CcSwitch.Route? Route, DateTimeOffset Expires)> routeViews = new();
     private List<Entry> entries = [];
@@ -504,7 +509,7 @@ internal sealed class ManagedAgents : IDisposable
         {
             requestKey = "adopt-" + entry.Key + "-"
                 + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
-            projectId = Path.GetFileName(entry.Project.TrimEnd(Path.DirectorySeparatorChar)) ?? "workspace",
+            projectId = ProjectId(entry.Project),
             engineId = entry.Engine,
             instruction = "接管会话：" + (title is { Length: > 0 } t ? t[..Math.Min(60, t.Length)] : match.Groups[1].Value[..8]),
             adoptSessionId = match.Groups[1].Value,
@@ -519,6 +524,105 @@ internal sealed class ManagedAgents : IDisposable
                 : code ?? $"HTTP {(int)response.StatusCode}");
         }
         return JsonNode.Parse(text);
+    }
+
+    /// <summary>Shared-session surface: the running bridge's project-scoped
+    /// session list (same rows the phone sees — cwd inside the workspace,
+    /// live badges) via GET /local/v1/history?engine&projectId.</summary>
+    internal async Task<JsonNode?> SessionListAsync(string key, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        using var request = BridgeRequest(child, HttpMethod.Get,
+            $"local/v1/history?engine={Uri.EscapeDataString(entry.Engine)}"
+            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=30");
+        using var response = await sessionClient.SendAsync(request, cancellation);
+        return await BridgeJsonAsync(response, cancellation);
+    }
+
+    /// <summary>One page of a session's normalized transcript —
+    /// `worker-vendor-transcript/1`. `after`+`wait`+`liveSeq` turn the call
+    /// into the bridge's long-poll; `wait` is clamped so the whole
+    /// App→Host→bridge hop stays inside the 10s pipe deadline.</summary>
+    internal async Task<JsonNode?> SessionTranscriptAsync(string key, string? sessionId,
+        JsonNode args, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        if (sessionId is not { Length: > 0 and < 129 })
+            throw new IOException("缺少会话 ID");
+        var query = $"engine={Uri.EscapeDataString(entry.Engine)}"
+            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=20";
+        var before = args["before"]?.GetValue<string>();
+        var after = args["after"]?.GetValue<string>();
+        if (before is { Length: > 0 }) query += "&before=" + Uri.EscapeDataString(before);
+        else if (after is { Length: > 0 }) query += "&after=" + Uri.EscapeDataString(after);
+        if (after is { Length: > 0 } && args["wait"]?.GetValue<int>() is { } wait)
+            query += "&wait=" + Math.Clamp(wait, 1, 5);
+        if (args["liveSeq"]?.GetValue<int>() is { } liveSeq)
+            query += "&liveSeq=" + liveSeq;
+        using var request = BridgeRequest(child, HttpMethod.Get,
+            $"local/v1/history/sessions/{Uri.EscapeDataString(sessionId)}?{query}");
+        using var response = await sessionClient.SendAsync(request, cancellation);
+        return await BridgeJsonAsync(response, cancellation);
+    }
+
+    /// <summary>Phone-parity send: the shared-session launch contract —
+    /// POST /local/v1/tasks {sharedSession:true, adoptSessionId}. With a
+    /// sessionId the bridge adopts it (injects into a managed TUI when the
+    /// session's window is open, otherwise spawns the engine's resume);
+    /// without one it launches a fresh session — that's the "new session"
+    /// path. Errors surface as the bridge's {code}.</summary>
+    internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
+        string? instruction, string? requestKey, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        if (sessionId is { Length: >= 129 })
+            throw new IOException("会话 ID 无效");
+        if (instruction is not { Length: > 0 } text || text.Trim().Length == 0)
+            throw new IOException("消息内容为空");
+        if (System.Text.Encoding.UTF8.GetByteCount(text) > 16384)
+            throw new IOException("消息太长");
+        var key0 = requestKey is { Length: > 0 and < 129 } ? requestKey
+            : "link-" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+        var body = new JsonObject
+        {
+            ["requestKey"] = key0,
+            ["projectId"] = ProjectId(entry.Project),
+            ["engineId"] = entry.Engine,
+            ["instruction"] = text,
+            ["sharedSession"] = true,
+        };
+        if (sessionId is { Length: > 0 }) body["adoptSessionId"] = sessionId;
+        using var request = BridgeRequest(child, HttpMethod.Post, "local/v1/tasks");
+        request.Headers.Add("Idempotency-Key", key0);
+        request.Content = System.Net.Http.Json.JsonContent.Create(body);
+        using var response = await sessionClient.SendAsync(request, cancellation);
+        return await BridgeJsonAsync(response, cancellation);
+    }
+
+    private (Entry Entry, Child Child) Running(string key)
+    {
+        var entry = entries.FirstOrDefault(e => e.Key == key) ?? throw new IOException("未找到该 Agent 注册");
+        var child = children.GetValueOrDefault(key);
+        if (!entry.Enabled || child?.Process is not { Process.HasExited: false })
+            throw new IOException("工作区未运行——先启用它再打开会话");
+        return (entry, child);
+    }
+
+    private static HttpRequestMessage BridgeRequest(Child child, HttpMethod method, string path)
+    {
+        var request = new HttpRequestMessage(method, $"http://127.0.0.1:{child.Port}/{path}");
+        request.Headers.Authorization = new("Bearer", child.Token);
+        return request;
+    }
+
+    private static async Task<JsonNode?> BridgeJsonAsync(HttpResponseMessage response,
+        CancellationToken cancellation)
+    {
+        var text = await response.Content.ReadAsStringAsync(cancellation);
+        if (!response.IsSuccessStatusCode)
+            throw new IOException(JsonNode.Parse(text)?["code"]?.GetValue<string>()
+                ?? $"HTTP {(int)response.StatusCode}");
+        return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
     }
 
     /// <summary>Local vendor-CLI session history: the bundled cli-bridge's
@@ -691,5 +795,6 @@ internal sealed class ManagedAgents : IDisposable
             }
         }
         probe.Dispose();
+        sessionClient.Dispose();
     }
 }

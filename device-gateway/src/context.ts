@@ -92,8 +92,12 @@ export interface GatewayAuth {
    * absent implementations fail closed.
    */
   memberRequest?(body: JsonObject, scope: ScopeRecord): MaybePromise<JsonObject>;
+  /** Non-destructive member-pairing replay check — true when a stored
+   *  member pairing already carries this request's fingerprint. Lets a
+   *  consumed pair ticket's retry skip a second introspection. */
+  memberRequestExists?(body: JsonObject): MaybePromise<boolean>;
   /** LAN Bonjour-discovered pairing — always PENDING until owner approval. */
-  discoveryRequest?(body: JsonObject, scope: ScopeRecord): MaybePromise<JsonObject>;
+  discoveryRequest?(body: JsonObject): MaybePromise<JsonObject>;
   /** GET /personal/v1/pairing-requests/{id} (bearer = polling secret). */
   observePairing(rid: string, poll: string): MaybePromise<JsonObject>;
   /** POST /pairing-requests/{id}/redemptions → issued credentials object. */
@@ -274,6 +278,17 @@ export interface GatewayApprovals {
   list(device: Device, waitMillis?: number): MaybePromise<JsonObject>;
   lookup(device: Device, approvalId: string): MaybePromise<JsonObject>;
   decide(device: Device, approvalId: string, body: unknown): MaybePromise<JsonObject>;
+}
+
+// ---------------------------------------------------------------------------
+// Provider-usage seam — src/usage.ts. Vendor login stores on this host are
+// read and their quota APIs called; the phone renders one card per report.
+// ---------------------------------------------------------------------------
+
+export interface GatewayUsage {
+  /** Reports for every discovered account; forceRefresh bypasses the
+   *  five-minute cache (the phone's Refresh button). */
+  list(forceRefresh?: boolean): MaybePromise<JsonObject>;
 }
 
 // ---------------------------------------------------------------------------
@@ -464,7 +479,11 @@ export interface GatewayContext {
   updatePreparation?: import('./update-preparation.js').UpdatePreparation;
   startupUpdate?: { operationId: string; ready: boolean };
   cloudLaunchGrant?: (request?: JsonObject) => Promise<JsonObject>;
-  linuxMember?: import('./linux-member.js').LinuxMemberEnrollment;
+  member?: import('./member-enrollment.js').MemberEnrollment;
+  guiMemberAccess?: boolean;
+  /** Built-in PAC relay connector runtime (spec §10.1) — replaces the
+   *  external daily_relay connector process. */
+  memberRelay?: import('./member-relay.js').MemberRelay;
   localSchedules?: import('./local-schedules.js').LocalSchedules;
   scheduleOwnership?: (ruleId: string, request: JsonObject) => Promise<JsonObject>;
   scheduleOwnershipDirectory?: () => Promise<JsonObject>;
@@ -493,6 +512,8 @@ export interface GatewayContext {
   transcription?: GatewayTranscription;
   /** Undefined → /hooks/v1 fails APPROVALS_NOT_CONFIGURED; phone routes 404. */
   approvals?: GatewayApprovals;
+  /** Undefined → GET /personal/v1/usage 404s and capabilities.usageReports is absent. */
+  usage?: GatewayUsage;
   /** Undefined → POST /api/xagt/v1/read and xagt owner routes fail. */
   xagt?: GatewayXagt;
   xagtOfflineOrigin?: OfflineOrigin;

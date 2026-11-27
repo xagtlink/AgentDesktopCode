@@ -15,3 +15,6 @@ test-results/
 service-config/state/
 service-config/sandbox-state/
 service-config/model-providers.properties
+
+# gateway manual-verification data dirs
+.dg-*/

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +59,7 @@ async function member() {
     return;
   }
   const login = await owner('POST', path + '/login', { origin: values.origin });
-  console.log(`Open ${login.verificationUrl} and approve device code ${login.userCode}.`);
+  console.log(`Enter ${login.userCode} in Control → Account → Connect computer.`);
   let retryAfterMs = login.retryAfterMs;
   while (Date.now() < login.expiresAt) {
     await delay(Math.max(100, retryAfterMs));
@@ -153,6 +154,14 @@ async function scheduleTransfer() {
 
 async function main() {
   if (process.argv[2] === 'member') return member();
+  if (process.argv[2] === 'pair') {
+    if (process.argv.length !== 3) throw new Error('Usage: sh install.sh pair');
+    const invite = await ownerClient('PAIRING_REQUEST_FAILED')('POST', '/pairing-invitations', {
+      requestId: randomUUID(), sessions: [], actions: ['OBSERVE', 'CONTROL'],
+    });
+    console.log(`Pairing code: ${invite.pairingCode}`);
+    return;
+  }
   if (process.argv[2] === 'schedule-grant') return scheduleGrant();
   if (process.argv[2] === 'schedule-transfer') return scheduleTransfer();
   if (process.argv[2] === 'diagnostics') {
@@ -181,7 +190,7 @@ async function main() {
 }
 
 main().catch(error => {
-  const command = ['member', 'schedule-grant', 'schedule-transfer', 'diagnostics'].includes(process.argv[2])
+  const command = ['member', 'pair', 'schedule-grant', 'schedule-transfer', 'diagnostics'].includes(process.argv[2])
     ? process.argv[2] : 'install';
   console.error(`agent-link ${command}: ${error.message}`);
   process.exitCode = 1;

@@ -389,6 +389,93 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth).toEqual([]);
   });
 
+  it('public listener + memberPairTicket → introspect then memberRequest APPROVED', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = () => ({
+      available: true, backendStoreId: 'local-1', projects: [], engines: [],
+    });
+    const tickets: string[] = [];
+    ctx.member = {
+      introspectPairTicket: async (t: string) => { tickets.push(t); return { instanceId: 'i' }; },
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    let seen: unknown;
+    ctx.auth.memberRequest = (body, scope) => { seen = { body, scope }; return { pairingRequestId: 'pr-t', state: 'APPROVED' }; };
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ pairingRequestId: 'pr-t', state: 'APPROVED' });
+    expect(tickets).toEqual(['pair-' + 'a'.repeat(43)]);
+    expect(seen).toBeDefined();
+  });
+
+  it('memberPairTicket combines with nothing — relay/member/discovery/invite all 400', async () => {
+    const base = {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    };
+    for (const [extra, ingress] of [
+      [{}, true],
+      [{ member: true }, undefined],
+      [{ discovery: true }, undefined],
+      [{ inviteId: 'iv-1' }, undefined],
+      [{ inviteSecret: 's' }, undefined],
+    ] as const) {
+      const ctx = fakeCtx({ withLocalTasks: true });
+      const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests',
+        { ...base, ...extra },
+        ingress === true ? { relayIngress: true } : undefined));
+      expect(res.status).toBe(400);
+      expect((res.body as JsonObject).code).toBe('INVALID_REQUEST');
+      expect(ctx.calls.auth).toEqual([]);
+    }
+  });
+
+  it('memberPairTicket without a member session → 403 OPERATION_NOT_ALLOWED', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(403);
+    expect((res.body as JsonObject).code).toBe('OPERATION_NOT_ALLOWED');
+    expect(ctx.calls.auth).toEqual([]);
+  });
+
+  it('memberPairTicket replay: stored pairing skips a second introspection', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = () => ({
+      available: true, backendStoreId: 'local-1', projects: [], engines: [],
+    });
+    let introspects = 0;
+    ctx.member = {
+      introspectPairTicket: async () => { introspects++; return {}; },
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    ctx.auth.memberRequestExists = () => true;   // consumed ticket already approved
+    ctx.auth.memberRequest = () => ({ pairingRequestId: 'pr-t', state: 'APPROVED' });
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(202);
+    expect(introspects).toBe(0);
+  });
+
+  it('memberPairTicket introspect rejection → error propagates, no pairing', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.member = {
+      introspectPairTicket: async () => fail('PAIR_TICKET_INVALID', 403),
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    ctx.auth.memberRequest = () => { throw new Error('must not be reached'); };
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-t', memberPairTicket: 'pair-' + 'a'.repeat(43),
+      installationId: 'inst-1', label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
+    }));
+    expect(res.status).toBe(403);
+    expect((res.body as JsonObject).code).toBe('PAIR_TICKET_INVALID');
+  });
+
   it('relay ingress without the member marker falls back to invite validation', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
@@ -407,27 +494,18 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth[0]).toEqual(['request', PAIR_BODY]);
   });
 
-  it('public listener + discovery body → auth.discoveryRequest with catalog scope', async () => {
-    const ctx = fakeCtx({ withLocalTasks: true });
-    ctx.localTasks!.ownerCatalog = () => ({
-      available: true, backendStoreId: 'local-1',
-      projects: [{ projectId: 'p1' }],
-      engines: [{ engineId: 'macos' }],
-    });
-    let seen: { body: unknown; scope: unknown } | undefined;
-    ctx.auth.discoveryRequest = (body, scope) => {
-      seen = { body, scope };
-      return { pairingRequestId: 'pr-d', state: 'PENDING' };
+  it('passes a code proof to invitation pairing even without a local task catalog', async () => {
+    const ctx = fakeCtx({ withLocalTasks: false });
+    const body = { pairingRequestId: 'pr-d', discovery: true, installationId: 'inst-1',
+      label: 'iPhone', pollingSecretHash: 'a'.repeat(64), pairingCodeProof: 'b'.repeat(64) };
+    let seen: unknown;
+    ctx.auth.discoveryRequest = input => {
+      seen = input;
+      return { pairingRequestId: 'pr-d', state: 'APPROVED' };
     };
-    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
-      pairingRequestId: 'pr-d', discovery: true, installationId: 'inst-1',
-      label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
-    }));
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', body));
     expect(res.status).toBe(202);
-    expect(res.body).toMatchObject({ pairingRequestId: 'pr-d', state: 'PENDING' });
-    const scope = seen?.scope as { launchScopes: unknown[] };
-    expect(scope.launchScopes).toEqual([{ backendStoreId: 'local-1', projectId: 'p1', engineId: 'macos' }]);
-    expect(ctx.calls.auth.filter((c) => c[0] === 'request')).toEqual([]);
+    expect(seen).toEqual(body);
   });
 
   it('discovery marker on relay ingress → 400 INVALID_REQUEST', async () => {
@@ -441,15 +519,15 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth).toEqual([]);
   });
 
-  it('discovery without localTasks → 409 LOCAL_SOURCE_NOT_CONFIGURED', async () => {
+  it('discovery without proof → 403 PAIRING_INVITATION_REQUIRED', async () => {
     const ctx = fakeCtx({ withLocalTasks: false });
     ctx.auth.discoveryRequest = () => ({ pairingRequestId: 'pr-d', state: 'PENDING' });
     const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
       pairingRequestId: 'pr-d', discovery: true, installationId: 'inst-1',
       label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
     }));
-    expect(res.status).toBe(409);
-    expect((res.body as JsonObject).code).toBe('LOCAL_SOURCE_NOT_CONFIGURED');
+    expect(res.status).toBe(403);
+    expect((res.body as JsonObject).code).toBe('PAIRING_INVITATION_REQUIRED');
   });
 
   it('member pairing without local tasks → 409 LOCAL_SOURCE_NOT_CONFIGURED', async () => {
@@ -608,6 +686,42 @@ describe('host + inbox + local-tasks', () => {
       { requestKey: 'k1' }, authed({ idempotencyKey: 'k1', idempotencyKeyCount: 1 })));
     expect(res.status).toBe(200);
     expect(ctx.calls.remote[0].key).toBe('k1');
+  });
+
+  it('GET /personal/v1/usage → list passthrough + forceRefresh honored', async () => {
+    const ctx = fakeCtx();
+    let forced: boolean | undefined;
+    ctx.usage = {
+      list: (forceRefresh) => {
+        forced = forceRefresh;
+        return { schemaVersion: 'usage/1', fetchedAt: '2026-01-01T00:00:00Z', reports: [] };
+      },
+    };
+    const res = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed({ rawQuery: 'forceRefresh=1' })));
+    expect(res.status).toBe(200);
+    expect(forced).toBe(true);
+    expect((res.body as JsonObject).schemaVersion).toBe('usage/1');
+    const plain = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed()));
+    expect(plain.status).toBe(200);
+    expect(forced).toBe(false);
+  });
+
+  it('GET /personal/v1/usage → 404 when unconfigured, 400 on bad forceRefresh', async () => {
+    const ctx = fakeCtx();
+    const missing = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed()));
+    expect(missing.status).toBe(404);
+    ctx.usage = { list: () => ({ schemaVersion: 'usage/1', fetchedAt: '', reports: [] }) };
+    const bad = await handlePhoneRoute(ctx, req('GET', '/personal/v1/usage', authed({ rawQuery: 'forceRefresh=maybe' })));
+    expect(bad.status).toBe(400);
+  });
+
+  it('GET /personal/v1/host advertises usageReports only when wired', async () => {
+    const ctx = fakeCtx();
+    const without = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+    expect(((without.body as JsonObject).capabilities as JsonObject).usageReports).toBeUndefined();
+    ctx.usage = { list: () => ({ schemaVersion: 'usage/1', fetchedAt: '', reports: [] }) };
+    const withUsage = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+    expect(((withUsage.body as JsonObject).capabilities as JsonObject).usageReports).toBe(true);
   });
 });
 

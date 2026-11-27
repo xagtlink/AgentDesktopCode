@@ -62,11 +62,14 @@ import type { Device, Resource } from './protocol.js';
 import { GatewayStore } from './store.js';
 import { Devices } from './devices.js';
 import { GatewayApprovals } from './approvals.js';
+import { GatewayUsage } from './usage.js';
 import { LocalTaskAccess } from './local-tasks.js';
 import { clearCloudOwnerGrant, WindowsCloudLaunch } from './windows-cloud-launch.js';
 import { LocalSchedules } from './local-schedules.js';
 import { CloudAcs } from './cloud-acs.js';
-import { LinuxMemberEnrollment } from './linux-member.js';
+import { MemberEnrollment, adoptLegacyConnectorSession } from './member-enrollment.js';
+import { DeviceKeys, FileDeviceKeyStore } from './device-keys.js';
+import { MemberRelay } from './member-relay.js';
 import { UpdatePreparation } from './update-preparation.js';
 import { PersonalInbox, type InboxSourceReader } from './inbox.js';
 import { LocalTransport, type ConnectionRowLite } from './local-transport.js';
@@ -502,6 +505,7 @@ export interface BuiltGateway {
   cliSupervisor?: CliSupervisor;
   cloudLaunch?: WindowsCloudLaunch;
   memberCluster?: MemberCluster;
+  memberRelay?: MemberRelay;
   xagtOfflineOrigin?: OfflineOrigin;
   xagtOfflineTarget?: OfflineTargetService;
 }
@@ -824,6 +828,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     activeDevices: () => devices.activeDevices().filter((device) => device.actions?.includes('APPROVE')),
   } : devices);
   ctx.approvals = approvals;
+  ctx.usage = new GatewayUsage();
   if (opts.localCliOnly) {
     ctx.updatePreparation = new UpdatePreparation(config.bootId, transport, () =>
       approvals.pending().items.length > 0);
@@ -834,8 +839,55 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const cloudRecoveryOnly = env('DEVICE_GATEWAY_CLOUD_RECOVERY_ONLY') === '1';
   const clusterSession = env('DEVICE_GATEWAY_CLOUD_SESSION')
     ?? env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION');
-  const memberCluster = clusterSession && cloudOrigin && !cloudRecoveryOnly
-    ? new MemberCluster(clusterSession,
+  // In-process member enrollment (spec §10.1) — one identity feeds the
+  // cluster, the cloud-launch ledger and the relay connector; the
+  // PAC_RELAY_* env file stays only as the externally-injected fallback.
+  const memberDisabled = env('DEVICE_GATEWAY_MEMBER') === '0' || env('DEVICE_GATEWAY_MEMBER') === 'off';
+  // Mac still uses its Swift dispatch loop. Only enrollment and the relay
+  // lane run here; the gateway remains recovery-only for cloud dispatch.
+  const guiMember = cloudRecoveryOnly && env('DEVICE_GATEWAY_GUI_MEMBER_RELAY') === '1';
+  const memberSession = (cloudRecoveryOnly && !guiMember) || memberDisabled ? undefined
+    : env('DEVICE_GATEWAY_MEMBER_SESSION') ?? env('DEVICE_GATEWAY_LINUX_MEMBER_SESSION')
+      ?? join(opts.dataDir, 'member-session.json');
+  // Retired external connector → adopt its PAC_RELAY_* env session into the
+  // in-process enrollment before any component reads it (spec §10.1).
+  if (!guiMember && memberSession !== undefined && clusterSession !== undefined) {
+    adoptLegacyConnectorSession(clusterSession, memberSession,
+      join(opts.dataDir, 'pac-device-key.json'), host.id);
+  }
+  const deviceKeys = memberSession !== undefined && opts.relayPort !== undefined
+    && config.certificateSha256 !== undefined && config.certificatePem !== undefined
+    ? new DeviceKeys(new FileDeviceKeyStore(join(opts.dataDir, 'pac-device-key.json'))) : undefined;
+  const member = memberSession !== undefined
+    ? new MemberEnrollment(memberSession, host.id,
+      session => clearCloudOwnerGrant(store, session), fetch,
+      deviceKeys !== undefined ? {
+        device: () => deviceKeys.identity(),
+        guiAccess: guiMember,
+        pacRelay: {
+          personalHostId: host.id, storeId: host.storeId,
+          certificateSha256: config.certificateSha256!,
+        },
+      } : undefined)
+    : undefined;
+  const memberRelay = member !== undefined && deviceKeys !== undefined && opts.relayPort !== undefined
+    ? new MemberRelay({
+      member, deviceKeys, relayOrigin: `https://127.0.0.1:${opts.relayPort}`,
+      // The directory row carries the same dial candidates invites and
+      // mDNS advertise — setAlternateOrigins keeps the getter live.
+      dialOrigins: () => devices.dialOrigins(),
+      trust: {
+        personalHostId: host.id, storeId: host.storeId,
+        certificateSha256: config.certificateSha256!,
+        certificatePem: config.certificatePem!,
+      },
+    })
+    : undefined;
+  if (member !== undefined) ctx.member = member;
+  if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
+  if (memberRelay !== undefined) ctx.memberRelay = memberRelay;
+  const memberCluster = (member !== undefined || (clusterSession && cloudOrigin)) && !cloudRecoveryOnly
+    ? new MemberCluster(member !== undefined ? () => member.current() : clusterSession!,
       async () => localTasks
         ? localTasks.linkTargets(await localTasks.ownerCatalog())
         : { targets: [] },
@@ -889,17 +941,13 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (localTasks && (opts.localCliOnly || ctx.acsHandoffBridge)) {
     ctx.localSchedules = new LocalSchedules(store, host.id, localTasks, ctx.updatePreparation, Date.now, devices);
   }
-  const memberSession = linuxProfile && !cloudSession && !cloudRecoveryOnly
-    ? env('DEVICE_GATEWAY_LINUX_MEMBER_SESSION') : undefined;
-  const linuxMember = memberSession ? new LinuxMemberEnrollment(memberSession, host.id,
-    session => clearCloudOwnerGrant(store, session)) : undefined;
-  const ownerGrantStorage = linuxMember || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
+  const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
     ? 'store' : process.platform === 'win32' && env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION') ? 'file' : undefined;
-  const hasCloudSession = linuxMember || (cloudOrigin && /^https:\/\/[a-z0-9.:-]+$/i.test(cloudOrigin) && cloudSession);
+  const hasCloudSession = member || (cloudOrigin && /^https:\/\/[a-z0-9.:-]+$/i.test(cloudOrigin) && cloudSession);
   const cloudLaunch = hasCloudSession && (localTasks || cloudAcs)
     ? new WindowsCloudLaunch(store, localTasks, transport, host.id, cloudOrigin ?? '', cloudSession ?? '',
       join(opts.dataDir, 'windows-cloud-launch.json'), fetch, cloudRecoveryOnly,
-      ctx.updatePreparation, ownerGrantStorage, linuxMember, cloudAcs, fileBinding) : undefined;
+      ctx.updatePreparation, ownerGrantStorage, member, cloudAcs, fileBinding) : undefined;
   if (ownerGrantStorage && cloudLaunch && !cloudRecoveryOnly) {
     ctx.cloudLaunchGrant = request => cloudLaunch.ownerGrant(request);
   }
@@ -908,7 +956,6 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     ctx.scheduleOwnership = (ruleId, request) => cloudLaunch.transferSchedule(scheduler, ruleId, request);
     ctx.scheduleOwnershipDirectory = () => cloudLaunch.scheduleOwnershipDirectory(scheduler);
   }
-  if (linuxMember && cloudLaunch) ctx.linuxMember = linuxMember;
   if (memberCluster && ctx.xagt) {
     ctx.xagtOfflineOrigin = new OfflineOrigin(store, transport, memberCluster);
     ctx.xagtOfflineTarget = new OfflineTargetService({ store, transport, memberCluster });
@@ -932,6 +979,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     }
   }
   return { ctx, store, devices, localTasks, inbox, config, cliSupervisor, cloudLaunch, memberCluster,
+    memberRelay,
     xagtOfflineOrigin: ctx.xagtOfflineOrigin, xagtOfflineTarget: ctx.xagtOfflineTarget };
 }
 
@@ -1019,6 +1067,7 @@ export async function main(): Promise<void> {
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
+    built.memberRelay?.stop();
     built.store.close();
     throw error;
   }
@@ -1144,6 +1193,7 @@ export async function main(): Promise<void> {
   built.xagtOfflineOrigin?.start();
   built.xagtOfflineTarget?.start();
   built.memberCluster?.start();
+  built.memberRelay?.start();
   const handoffProgress = built.ctx.nativeLocalHandoffs ? setInterval(() => {
     if (built.ctx.updatePreparation?.preparing) return;
     const finish = built.ctx.updatePreparation?.admit();
@@ -1193,6 +1243,7 @@ export async function main(): Promise<void> {
       if (origins.join('|') === currentAlternates.join('|')) return;
       currentAlternates = origins;
       built.devices.setAlternateOrigins(origins);
+      built.memberRelay?.originsChanged();
       mdns.update({
         // Only an explicit pin overrides the per-interface A record —
         // refreshing with lan[0] would re-pin to whatever enumerates first
@@ -1217,6 +1268,7 @@ export async function main(): Promise<void> {
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
+    built.memberRelay?.stop();
     mdns.stop();
     let pending = listeners.length;
     const done = (): void => {

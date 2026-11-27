@@ -89,14 +89,11 @@ internal sealed class LinkHost : IDisposable
     private readonly ConnectorSupervisor connector;
     private readonly WindowsLinkFiles fileService;
     private readonly WindowsTaskFiles taskFiles;
-    private string? descriptorCertificatePem;
-
     internal LinkHost()
     {
         managed = new ManagedAgents(InstallRoot, OwnerAsync);
-        connector = new ConnectorSupervisor(InstallRoot, MemberOrigin,
-            enabled: () => enabled, ports: () => ports,
-            ensureDescriptor: EnsureDescriptorAsync, openBrowser: OpenMemberPage, updateActivity: updateActivity);
+        connector = new ConnectorSupervisor(MemberOrigin, OwnerAsync,
+            updateActivity: updateActivity);
         fileService = new WindowsLinkFiles(InstallRoot, MemberOrigin, updateActivity);
         taskFiles = new WindowsTaskFiles(fileService, updateActivity);
         status = NewStatus("正在启动");
@@ -140,7 +137,7 @@ internal sealed class LinkHost : IDisposable
                 if (preparedUpdate is { } update && gatewayStoppedForUpdate &&
                     LinkUpdateTransition.Matches(update.Receipt.OperationId))
                 {
-                    await Task.WhenAll(managed.StopForUpdateAsync(), connector.StopForUpdateAsync());
+                    await managed.StopForUpdateAsync();
                     if (LinkUpdateTransition.Matches(update.Receipt.OperationId))
                         LinkIdentity.SaveAtomic(LinkUpdateTransition.StoppedReceipt,
                             JsonSerializer.SerializeToUtf8Bytes(update.Receipt, LinkProtocol.Json));
@@ -212,6 +209,9 @@ internal sealed class LinkHost : IDisposable
         using var certificate = identity!.Certificate();
         using var key = certificate.GetRSAPrivateKey() ?? throw new InvalidDataException("Missing TLS private key.");
         var origin = $"https://{computer}.local:{chosen.Phone}";
+        // Materialize the legacy connector env file before the gateway boots:
+        // its in-process connector adopts the session once (spec §10.1).
+        MemberCredentials.EnsureMaterialized();
         var variables = launch.Environment;
         if (fileService.Installed && Environment.ProcessPath is { } hostExecutable)
         {
@@ -436,49 +436,6 @@ internal sealed class LinkHost : IDisposable
         return node;
     }
 
-    private async Task<JsonNode?> FetchCapabilitiesAsync(CancellationToken cancellation)
-    {
-        try { return await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation); }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException
-            && !cancellation.IsCancellationRequested) { return null; }
-    }
-
-    /// Writes the connector's public five-field PAC trust descriptor. Only
-    /// rewritten when the advertised identity actually changes.
-    private async Task<bool> EnsureDescriptorAsync(CancellationToken cancellation)
-    {
-        var cap = await FetchCapabilitiesAsync(cancellation);
-        if (cap is not JsonObject fields) return false;
-        string? Text(string key) => fields[key] is JsonValue value
-            && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
-        var hostId = Text("personalHostId");
-        var storeId = Text("storeId");
-        var certificateSha256 = Text("certificateSha256");
-        var origin = Text("origin");
-        if (hostId is null || storeId is null || certificateSha256 is null || origin is null) return false;
-        var pem = descriptorCertificatePem ??= identity!.Certificate().ExportCertificatePem();
-        var body = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
-        {
-            ["personalHostId"] = hostId,
-            ["storeId"] = storeId,
-            ["certificateSha256"] = certificateSha256,
-            ["certificatePem"] = pem,
-            ["origin"] = origin,
-        }, LinkProtocol.Json);
-        var file = Path.Combine(LinkProtocol.Root, "connector", "public-pac-descriptor.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var current = File.Exists(file) ? await File.ReadAllBytesAsync(file, cancellation) : null;
-        if (current is null || !current.AsSpan().SequenceEqual(body))
-            LinkIdentity.SaveAtomic(file, body);
-        return true;
-    }
-
-    private static void OpenMemberPage(Uri uri)
-    {
-        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
-        catch (Exception) { }
-    }
-
     private async Task RefreshAsync(int gatewayPid, CancellationToken cancellation)
     {
         await RefreshWorkerAsync(cancellation);
@@ -513,7 +470,8 @@ internal sealed class LinkHost : IDisposable
                 ?? (!member.PackagePresent ? "此安装不包含会员连接组件" : null),
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
-            cap?["localSchedules"]?.GetValue<bool>() == true);
+            cap?["localSchedules"]?.GetValue<bool>() == true,
+            member.Qr);
     }
 
     private static string MemberStateName(ConnectorSupervisor.Phase phase) => phase switch
@@ -678,7 +636,8 @@ internal sealed class LinkHost : IDisposable
                     updateAcknowledged = request.Operation == "prepare-update" && reply.Ok;
                     if (reply.Ok && (request.Operation == "exit" || updateAcknowledged)) stop.Cancel();
                 }
-                catch (Exception error) when (error is IOException or OperationCanceledException or JsonException) { }
+                catch (Exception error) when (error is IOException or OperationCanceledException or JsonException
+                    or InvalidDataException) { }
                 finally
                 {
                     if (!updateAcknowledged && preparedUpdate is { } abandoned)
@@ -816,6 +775,16 @@ internal sealed class LinkHost : IDisposable
                     return new(true, Data: await managed.HistoryReadAsync(
                         histArgs["engine"]?.GetValue<string>() ?? "",
                         histArgs["file"]?.GetValue<string>(), cancellation));
+                case "agentSessionList" when request.Id is { } slKey:
+                    return new(true, Data: await managed.SessionListAsync(slKey, cancellation));
+                case "agentSessionTranscript" when request.Id is { } trKey && request.Args is { } trArgs:
+                    return new(true, Data: await managed.SessionTranscriptAsync(trKey,
+                        trArgs["sessionId"]?.GetValue<string>(), trArgs, cancellation));
+                case "agentSessionSend" when request.Id is { } ssKey && request.Args is { } ssArgs:
+                    return new(true, Data: await managed.SessionSendAsync(ssKey,
+                        ssArgs["sessionId"]?.GetValue<string>(),
+                        ssArgs["text"]?.GetValue<string>(),
+                        ssArgs["requestKey"]?.GetValue<string>(), cancellation));
                 case "devices":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
                 case "localScheduleGrant" or "setLocalScheduleGrant":
@@ -891,7 +860,7 @@ internal sealed class LinkHost : IDisposable
                     var login = connector.GetSnapshot();
                     return new(true, Data: JsonSerializer.SerializeToNode(new
                     {
-                        state = MemberStateName(login.Phase), userCode = login.UserCode,
+                        state = MemberStateName(login.Phase), userCode = login.UserCode, qr = login.Qr,
                     }, LinkProtocol.Json));
                 case "memberCancel":
                     connector.RequestCancel();

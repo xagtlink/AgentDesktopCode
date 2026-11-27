@@ -82,8 +82,17 @@ def stage() -> Path:
 
 
 def hook_command(agent: str) -> str:
-    # The interpreter may live inside the signed Agent Link app bundle.
-    return f'{shlex.quote(sys.executable)} -B {shlex.quote(str(STAGED))} {agent}'
+    # /bin/sh shim: a CLI session whose engine sits in the "不接管" mode exits
+    # on one stat (~2ms) — the bundled Python interpreter never starts, so an
+    # unmanaged desktop/terminal call pays nothing. The bridge marks its own
+    # spawned sessions AGENT_LINK_TASK; those always exec the real hook
+    # because the phone channel's gate lives inside it.
+    # The interpreter itself may live inside the signed Agent Link app bundle.
+    inner = f'{shlex.quote(sys.executable)} -B {shlex.quote(str(STAGED))} {agent}'
+    skip = f'$HOME/.agent-gateway/cli-hook-skip-{agent}'
+    shell = (f'[ -z "$AGENT_LINK_TASK" ] && [ -f "{skip}" ] && exit 0; '
+             f'exec {inner}')
+    return f'/bin/sh -c {shlex.quote(shell)}'
 
 
 AGENTS = {
@@ -100,13 +109,16 @@ AGENTS = {
 INTENT = CONFIG_DIR / "agent-hooks.json"
 
 
-def record_intent(agent: str, enabled: bool) -> None:
+def record_intent(agent: str, enabled: bool, channel: str = "hook") -> None:
     try:
         intent = json.loads(INTENT.read_text()) if INTENT.exists() else {}
         if not isinstance(intent, dict):
             intent = {}
         if enabled:
+            # channel: 'protocol' = the bridge's spawn-time permission surface
+            # (no config entry wanted), 'hook' = the config entry we install.
             intent[agent] = {"enabled": True,
+                             "channel": channel,
                              "command": hook_command(agent),
                              "events": EVENTS.get(agent, ["PreToolUse"]),
                              "timeout": TIMEOUTS.get(agent, PRE_TOOL_TIMEOUT)}
@@ -143,8 +155,34 @@ def install(agent: str, settings_path: Path) -> None:
         hooks[name] = event
     settings["hooks"] = hooks
     write_json(settings_path, settings)
-    record_intent(agent, True)
+    record_intent(agent, True, channel="hook")
     print(f"installed: {settings_path} -> {EVENTS.get(agent, ['PreToolUse'])} {hook_command(agent)}")
+
+
+def set_protocol(agent: str, settings_path: Path, channel: str = "protocol") -> None:
+    # Protocol/off channels: no config entry is wanted — strip a stale one.
+    # 'protocol' = approvals ride the spawn-time vendor surface; 'off' = the
+    # owner silenced managed approval entirely.
+    settings = read_json(settings_path)
+    hooks = settings.get("hooks")
+    if isinstance(hooks, dict):
+        changed = False
+        for name in EVENTS.get(agent, ["PreToolUse"]):
+            event = hooks.get(name)
+            if not isinstance(event, list):
+                continue
+            kept = without_our_hooks(event)
+            if kept == event:
+                continue
+            changed = True
+            if kept:
+                hooks[name] = kept
+            else:
+                hooks.pop(name)
+        if changed:
+            write_json(settings_path, settings)
+    record_intent(agent, True, channel=channel)
+    print(f"{channel} channel: {agent} (no config entry)")
 
 
 def without_our_hooks(event: list) -> list:
@@ -194,6 +232,13 @@ def main() -> int:
                                                if AGENTS[k].parent.exists()),
                     help="comma list: claude,codex (default: detected)")
     ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--channel", choices=["hook", "protocol", "off"], default="hook",
+                    help="approval channel: 'hook' installs the config entry "
+                         "(also covers owner-run terminal sessions); "
+                         "'protocol' records intent only — the bridge answers "
+                         "approvals on the spawn-time vendor permission "
+                         "surface and the config stays clean; 'off' records "
+                         "intent but silences managed approval (default: hook)")
     args = ap.parse_args()
 
     agents = [a.strip() for a in args.agents.split(",") if a.strip() in AGENTS]
@@ -201,6 +246,11 @@ def main() -> int:
         for agent in agents:
             uninstall(agent, AGENTS[agent])
         # Keep the shared script/config for other agents and in-flight calls.
+        return 0
+
+    if args.channel in ("protocol", "off"):
+        for agent in agents:
+            set_protocol(agent, AGENTS[agent], args.channel)
         return 0
 
     if not args.port or not args.token_file:
