@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { GatewayStoreView, JsonObject } from '../context.js';
+import type { GatewayStoreView, GatewayUsage, JsonObject } from '../context.js';
 import type { Devices } from '../devices.js';
 import type { LocalSchedules } from '../local-schedules.js';
 import type { UpdatePreparation } from '../update-preparation.js';
@@ -22,7 +22,8 @@ export class Workgroups {
 
   constructor(private readonly store: GatewayStoreView, private readonly port: NativePort,
     private readonly auth: Pick<Devices, 'authorizeLocal' | 'activeDevice' | 'updateScopeResources'>,
-    private readonly schedules: LocalSchedules, private readonly updates?: UpdatePreparation) {
+    private readonly schedules: LocalSchedules, private readonly updates?: UpdatePreparation,
+    private readonly usage?: GatewayUsage) {
     schedules.authorizeContinuation = bindingId => this.store.list<Group>(groups).some(group => group.bindingId === bindingId);
   }
 
@@ -186,6 +187,13 @@ export class Workgroups {
       }
       case 'delegate': return this.delegate(group, args, authorize);
       case 'schedule': return this.schedule(group, args, authorize);
+      case 'usage': {
+        authorize();
+        const force = isRecord(args) && args.forceRefresh === true;
+        return { usage: this.usage === undefined
+          ? { schemaVersion: 'usage/1', fetchedAt: new Date().toISOString(), reports: [] }
+          : await this.usage.list(force) };
+      }
       default: fail('INVALID_REQUEST', 400);
     }
   }

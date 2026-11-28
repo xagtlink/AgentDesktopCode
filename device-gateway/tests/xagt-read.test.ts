@@ -124,7 +124,8 @@ interface World {
   service: XagtReadService;
 }
 
-const world = (routes: RouteFn, cluster?: { directory(): Promise<Record<string, unknown>> }): World => {
+const world = (routes: RouteFn, cluster?: { directory(): Promise<Record<string, unknown>> },
+  usage?: { list(forceRefresh?: boolean): Promise<Record<string, unknown>> }): World => {
   const store = new MemStore();
   const transport = new FakeTransport();
   transport.routes = routes;
@@ -140,6 +141,7 @@ const world = (routes: RouteFn, cluster?: { directory(): Promise<Record<string, 
     cursorSecret: CURSOR_KEY,
     deviceName: 'dev-this',
     ...(cluster === undefined ? {} : { cluster: cluster as import('../src/member-cluster.js').MemberCluster }),
+    ...(usage === undefined ? {} : { usage }),
   });
   return {
     store, transport, readers: new ReaderAccess(store),
@@ -1193,5 +1195,74 @@ describe('audit regressions', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('provider usage', () => {
+  const usageList = {
+    schemaVersion: 'usage/1',
+    fetchedAt: '2026-11-29T00:00:00Z',
+    reports: [
+      { id: 'codex:a', sourceId: 'codex', sourceLabel: 'Codex', account: {}, fetchedAt: 't', report: { status: 'available' } },
+      { id: 'pi:b', sourceId: 'pi', sourceLabel: 'Pi', account: {}, fetchedAt: 't', report: { status: 'available' } },
+    ],
+  };
+
+  it('reports UNSUPPORTED when the host has no usage surface', async () => {
+    const w = world(standardRoutes);
+    const reader = await mkReader(w, fullScope);
+    await expect(w.service.call(reader, 'xagt_list_usage', {})).rejects.toThrowError(/UNSUPPORTED/);
+  });
+
+  it('a backend-wide grant sees every vendor account; forceRefresh passes through', async () => {
+    const list = vi.fn(async (forceRefresh?: boolean) => ({ ...usageList, forced: forceRefresh === true }));
+    const w = world(standardRoutes, undefined, { list });
+    const reader = await mkReader(w, fullScope);
+    const env = await w.service.call(reader, 'xagt_list_usage', { forceRefresh: true });
+    expectEnvelope(env);
+    expect(env.source.adapter).toBe('provider-usage');
+    expect((env.data.reports as unknown[]).length).toBe(2);
+    expect(env.data.forced).toBe(true);
+    expect(list).toHaveBeenCalledWith(true);
+  });
+
+  it('a backend-scoped grant only sees the vendor its engines draw on', async () => {
+    const w = world(standardRoutes, undefined, { list: async () => usageList });
+    const reader = await mkReader(w, { ...fullScope, backends: ['store-1'] });
+    const env = await w.service.call(reader, 'xagt_list_usage', {});
+    const reports = env.data.reports as Record<string, unknown>[];
+    expect(reports.map((r) => r.sourceId)).toEqual(['pi']);
+  });
+
+  it('a local targetRef scopes usage to that backend’s vendors', async () => {
+    const w = world(standardRoutes, undefined, { list: async () => usageList });
+    const reader = await mkReader(w, fullScope);
+    const t = await w.service.call(reader, 'xagt_list_targets', {});
+    const targetRef = (t.data.targets as Record<string, unknown>[])[0]!.targetRef as string;
+    const env = await w.service.call(reader, 'xagt_list_usage', { targetRef });
+    const reports = env.data.reports as Record<string, unknown>[];
+    expect(reports.map((r) => r.sourceId)).toEqual(['pi']);
+    expect(env.source.ref).toBe(targetRef);
+  });
+
+  it('a peer targetRef forwards and re-wraps the remote answer', async () => {
+    const w = world(standardRoutes, undefined, { list: async () => usageList });
+    const reader = await mkReader(w, fullScope);
+    w.peers.upsert({ name: 'peer-b', origin: 'https://127.0.0.1:9443', certSha256: 'a'.repeat(64), token: 'xgrd-peer' });
+    const peer = w.peers.list()[0]!;
+    const targets = await w.service.call(reader, 'xagt_list_targets', {});
+    const peerTarget = (targets.data.targets as Record<string, unknown>[]).find((t) => t.peerId === peer.peerId)!;
+    peerCallMock.mockResolvedValueOnce({ status: 200, json: {
+      ok: true,
+      result: { schemaVersion: 'xagt-read/1', observedAt: 't',
+        source: { deviceName: 'peer-b', agentName: 'xagt-link', adapter: 'provider-usage', access: 'local', ref: '' },
+        coverage: { level: 'FULL', basis: 'SOURCE_FACTS', limitations: [] },
+        data: usageList },
+    } });
+    const env = await w.service.call(reader, 'xagt_list_usage', { targetRef: peerTarget.targetRef, forceRefresh: true });
+    expect(env.source.access).toBe('peer');
+    expect((env.data.reports as unknown[]).length).toBe(2);
+    expect(peerCallMock).toHaveBeenCalledWith(peer, expect.anything(), 'xagt_list_usage',
+      { forceRefresh: true }, expect.anything());
   });
 });
