@@ -24,6 +24,8 @@ internal static class LinkTheme
         SetBrush(resources, "LinkCard", dark ? "#272A30" : "#FFFFFF", SystemColors.WindowColor);
         SetBrush(resources, "LinkHeader", dark ? "#292B34" : "#F9FAFD", SystemColors.ControlColor);
         SetBrush(resources, "LinkSelection", dark ? "#373B63" : "#E9EDFD", SystemColors.HighlightColor);
+        SetBrush(resources, "LinkResumeSurface", dark ? "#30334C" : "#F3F4FD", SystemColors.ControlColor);
+        SetBrush(resources, "LinkResumeStroke", dark ? "#515685" : "#D7DCFC", SystemColors.WindowTextColor);
         SetBrush(resources, "LinkLibraryAccent", dark ? "#BBC6FF" : "#3D4AAB", SystemColors.HotTrackColor);
         SetBrush(resources, "LinkPhoneAccent", dark ? "#BEC7FF" : "#363D76", SystemColors.HighlightColor);
         SetBrush(resources, "LinkOnLibraryAccent", dark ? "#1E2445" : "#FFFFFF", SystemColors.HighlightTextColor);

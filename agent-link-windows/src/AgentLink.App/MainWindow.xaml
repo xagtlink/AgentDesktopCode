@@ -14,6 +14,7 @@
                 <Setter Property="BorderThickness" Value="0"/>
                 <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                 <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
                 <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
                 <Setter Property="HorizontalContentAlignment" Value="Left"/>
                 <Setter Property="Padding" Value="10,7"/>
@@ -22,7 +23,7 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
-                                    BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+                                    BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                                   VerticalAlignment="Center"/>
                             </Border>
@@ -43,14 +44,14 @@
             </Style>
             <Style x:Key="LibraryTab" TargetType="Button" BasedOn="{StaticResource PageButton}">
                 <Setter Property="Margin" Value="0"/>
-                <Setter Property="Padding" Value="0,9"/>
+                <Setter Property="Padding" Value="1,9"/>
                 <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="TabFace" Padding="{TemplateBinding Padding}" Background="Transparent"
                                     BorderThickness="0,0,0,2" BorderBrush="Transparent">
-                                <ContentPresenter/>
+                                <ContentPresenter VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="Tag" Value="selected">
@@ -60,6 +61,92 @@
                                 </Trigger>
                                 <Trigger Property="IsKeyboardFocused" Value="True">
                                     <Setter TargetName="TabFace" Property="Background" Value="{DynamicResource LinkSelection}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="OutlinedLibraryButton" TargetType="Button" BasedOn="{StaticResource PageButton}">
+                <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+                <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+                <Setter Property="MinHeight" Value="35"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+            </Style>
+            <Style x:Key="ResumeCard" TargetType="Button" BasedOn="{StaticResource PageButton}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Margin" Value="0,0,0,15"/>
+                <Setter Property="MinHeight" Value="94"/>
+                <Setter Property="Background" Value="{DynamicResource LinkResumeSurface}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource LinkResumeStroke}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Card" CornerRadius="11" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
+                                    Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Card" Property="Background" Value="{DynamicResource LinkSelection}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource LinkLibraryAccent}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="SessionActionMenu" TargetType="ContextMenu">
+                <Setter Property="MinWidth" Value="252"/>
+                <Setter Property="MaxWidth" Value="305"/>
+                <Setter Property="UseLayoutRounding" Value="True"/>
+                <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ContextMenu">
+                            <Grid>
+                                <Border x:Name="DropShadow" CornerRadius="10" Margin="9,4,9,13" Background="{DynamicResource LinkCard}">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#263043" Direction="270" ShadowDepth="5" BlurRadius="15" Opacity=".22"/>
+                                    </Border.Effect>
+                                </Border>
+                                <Border BorderThickness="1" CornerRadius="10" Padding="5" Margin="9,4,9,13"
+                                        Background="{DynamicResource LinkCard}" BorderBrush="{DynamicResource LinkLine}">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <ControlTemplate x:Key="SessionMenuHeading" TargetType="MenuItem">
+                <ContentPresenter ContentSource="Header"/>
+            </ControlTemplate>
+            <Style x:Key="SessionMenuCommand" TargetType="MenuItem">
+                <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuItem">
+                            <Border x:Name="Command" CornerRadius="5" BorderThickness="1" Background="Transparent" BorderBrush="Transparent"
+                                    Padding="8,7">
+                                <DockPanel>
+                                    <ContentPresenter Width="17" Margin="0,0,9,0" ContentSource="Icon" VerticalAlignment="Center"/>
+                                    <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                                </DockPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsHighlighted" Value="True">
+                                    <Setter TargetName="Command" Property="Background" Value="{DynamicResource LinkHover}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Command" Property="BorderBrush" Value="{DynamicResource LinkLibraryAccent}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Command" Property="Opacity" Value=".52"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -160,12 +247,12 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="207"/>
+            <ColumnDefinition Width="203"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Border Grid.Row="1" Background="{DynamicResource LinkNavigation}" BorderBrush="{DynamicResource LinkLine}" BorderThickness="0,0,1,0">
-            <DockPanel Margin="9,15,9,10">
-                <Button x:Name="SectionButton" DockPanel.Dock="Bottom" Style="{StaticResource PageButton}" Content="配置"/>
+            <DockPanel Margin="9,10,9,10">
+                <Button x:Name="SectionButton" DockPanel.Dock="Bottom" Style="{StaticResource PageButton}" Content="配置与连接"/>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="Navigation"/>
                 </ScrollViewer>
@@ -175,7 +262,7 @@
                 BorderThickness="0,0,0,1">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="207"/>
+                    <ColumnDefinition Width="203"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="19,0,0,0">

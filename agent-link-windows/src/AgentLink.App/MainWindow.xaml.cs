@@ -12,7 +12,7 @@ namespace AgentLink;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] NativeEngines = ["codex-desktop", "codex", "claude-desktop", "claude"];
+    private static readonly string[] NativeEngines = ["codex-desktop", "codex", "claude-desktop", "claude", "opencode", "devin"];
     private static readonly string[] SettingsPages = ["通用设置", "工作区", "手机列表", "设备列表", "会员信息", "用量", "MCP 连接", "高级配置"];
     private readonly NativeSessions catalog;
     private readonly LinkWindow connection = new();
@@ -23,7 +23,6 @@ public partial class MainWindow : Window
     private string current = "";
     private string phoneSection = "pair";
     private string? engine;
-    private bool recent = true;
     private bool scopeBusy;
     private bool initializing = true;
     private int pageVersion;
@@ -38,6 +37,7 @@ public partial class MainWindow : Window
         advanced = new(request => LinkProtocol.CallAsync(request), () => Open("手机列表"));
         InitializeComponent();
         WireLibrarySearch();
+        LoadLibraryPreferences();
         phoneConnection = new(page => Open(page));
         connection.ConnectRequested += () => OpenPhone("pair");
         ConnectPhone.Click += (_, _) => OpenPhone("pair");
@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         LinkTheme.Apply(Resources);
         try { if (File.Exists(PreferencesPath)) closeToTray = JsonSerializer.Deserialize<bool>(File.ReadAllText(PreferencesPath)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "工作区" : "");
+        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "通用设置" : "");
         Closing += (_, e) =>
         {
             e.Cancel = true;
@@ -69,10 +69,10 @@ public partial class MainWindow : Window
         if (page is not null)
         {
             current = page;
-            engine = null;
             if (showRecent)
             {
                 recent = true;
+                engine = workspaceFilter = null;
                 SearchText.Clear();
             }
         }
@@ -100,7 +100,11 @@ public partial class MainWindow : Window
 
     internal void OpenSession(string engineId, NativeSession? session)
     {
-        try { NativeSessions.Open(engineId, session, managed); }
+        try
+        {
+            NativeSessions.Open(engineId, session, managed);
+            if (session is not null) RememberOpened(session);
+        }
         catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException or UnauthorizedAccessException)
         { ShowError(error.Message); }
     }
@@ -113,66 +117,53 @@ public partial class MainWindow : Window
         Navigation.Children.Clear();
         ReturnToSessions.Visibility = current.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SearchBar.Visibility = current.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SectionButton.Content = current.Length == 0 || current == "连接手机" ? "⚙  配置" : "‹  返回会话";
+        var settingsEntry = current.Length == 0 || current == "连接手机";
+        SectionButton.Content = settingsEntry ? "⚙  配置与连接" : "‹  返回会话";
+        AutomationProperties.SetName(SectionButton, settingsEntry ? "配置与连接" : "返回会话");
         if (current.Length != 0 && current != "连接手机")
         {
             AddNavLabel("配置");
             foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(page, null, current == page, () => Open(page)));
             return;
         }
-        Navigation.Children.Add(NavButton("最近会话", null, engine is null, () => SelectEngine(null)));
-        var sources = Engines().Select(entry => (Entry: entry, Running: NativeSessions.IsRunning(entry, managed))).ToArray();
-        AddNavLabel("本机 Agent", $"{sources.Count(source => source.Running)} 个运行中");
-        foreach (var (entry, running) in sources)
-        {
-            var button = NavButton(NativeSessions.Name(entry), entry, engine == entry, () => SelectEngine(entry));
-            AutomationProperties.SetName(button, NativeSessions.Name(entry) + (running ? "，运行中" : "，未运行"));
-            var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
-            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "LinkReady" : "LinkScrollThumb");
-            var content = (DockPanel)button.Content;
-            DockPanel.SetDock(dot, Dock.Right);
-            content.Children.Insert(1, dot);
-            Navigation.Children.Add(button);
-        }
+        if (current.Length == 0) RenderLibrarySidebar();
     }
 
-    private void SelectEngine(string? entry)
-    {
-        current = "";
-        engine = entry;
-        recent = true;
-        _ = RenderAsync();
-    }
-
-    private Button NavButton(string label, string? entry, bool selected, Action click)
+    private Button NavButton(string label, string? entry, bool selected, Action click, bool? running = null)
     {
         var content = new DockPanel();
-        FrameworkElement badge = entry is null ? Text(current.Length == 0 ? "◷" : "›", 16) : Badge(entry, 25);
+        FrameworkElement badge = entry is null
+            ? current.Length == 0 ? LibraryGlyph("M2,7 A6,6 0 1 1 3,12 M2,2 V7 H7 M8,5 V9 L11,10", "LinkSecondary") : Text("›", 16)
+            : Badge(entry, 25);
         badge.Margin = new(0, 0, 8, 0);
         content.Children.Add(badge);
+        if (running is { } active)
+        {
+            var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, Margin = new(7, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "LinkReady" : "LinkScrollThumb");
+            DockPanel.SetDock(dot, Dock.Right);
+            content.Children.Add(dot);
+        }
         var title = Text(label, 13.5, selected ? "LinkLibraryAccent" : "LinkText");
         title.FontWeight = FontWeights.Medium;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         content.Children.Add(title);
         var button = Action(label, click);
         button.Style = (Style)Resources["PageButton"];
+        if (current.Length == 0) button.Padding = new(9, 5, 9, 5);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Content = content;
-        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetName(button, running is null ? label : label + (running.Value ? "，运行中" : "，未运行"));
+        if (current.Length == 0) button.ToolTip = label;
         if (selected) button.SetResourceReference(BackgroundProperty, "LinkSelection");
         return button;
     }
 
-    private void AddNavLabel(string title, string? count = null)
+    private void AddNavLabel(string title)
     {
-        var row = new DockPanel { Margin = new(10, 15, 7, 6) };
-        if (count is not null)
-        {
-            var total = Text(count, 11.5, "LinkSecondary");
-            DockPanel.SetDock(total, Dock.Right);
-            row.Children.Add(total);
-        }
-        row.Children.Add(Text(title, 12, "LinkSecondary"));
+        var row = Text(title, 12, "LinkSecondary");
+        row.Margin = new(10, 15, 7, 6);
         Navigation.Children.Add(row);
     }
 
@@ -209,8 +200,8 @@ public partial class MainWindow : Window
                 case "用量": await RenderUsageAsync(version, "1"); return;
                 case "MCP 连接": Page.Content = new McpPage(managed); return;
             }
-            if (Page.Content is not ScrollViewer || current != "")
-                SetPage(current == "" ? "工作区与会话" : current, "正在读取本机数据…");
+            if (Page.Content is not DockPanel || current != "")
+                SetPage(current == "" ? "最近会话" : current, "正在读取本机数据…");
             var native = catalog.RefreshAsync(force);
             var worker = ReadManagedAsync();
             await native;
@@ -222,7 +213,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error) when (IsUnavailable(error))
         {
-            if (version == pageVersion) SetPage(current.Length > 0 ? current : "工作区与会话", "暂时无法读取，请刷新后重试。");
+            if (version == pageVersion) SetPage(current.Length > 0 ? current : "最近会话", "暂时无法读取，请刷新后重试。");
         }
     }
 

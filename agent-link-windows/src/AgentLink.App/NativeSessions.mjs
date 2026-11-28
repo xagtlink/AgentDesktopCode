@@ -1,14 +1,20 @@
 // Read only vendor indexes. Never open or mutate the source app's configuration.
-import { readdirSync, readFileSync, openSync, closeSync, readSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, openSync, closeSync, readSync, statSync, fstatSync, realpathSync,
+  createReadStream, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, basename, isAbsolute, win32, posix } from 'node:path';
+import { join, basename, isAbsolute, relative, sep, win32, posix } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
 
 const sessions = [];
 const workspaces = new Map();
 const errors = [];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const transcriptLimit = 24 * 1024 * 1024;
+const transcript = process.argv[2] === '--transcript' ? { engine: process.argv[3], id: process.argv[4] } : null;
+let readTranscript;
+const wanted = (engine, id) => transcript?.engine === engine && transcript.id === id;
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 function directory(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
@@ -122,12 +128,28 @@ function codex() {
         ?? (desktop && codexDraftDirectory(row.cwd) ? null : workspace(engine, row.cwd));
       const title = [row.display_name, row.title, row.first_message].map(readableTitle).find(Boolean);
       add(engine, row.id, group, title, row.at, row.cwd);
+      if (wanted(engine, row.id)) {
+        readTranscript = () => {
+          const indexed = directory(row.rollout_path);
+          const rollouts = realpathSync(join(root, 'sessions'));
+          const suffix = row.id.toLowerCase() + '.jsonl';
+          const candidate = indexed && existsSync(indexed) ? indexed :
+            scan(rollouts, 5, name => name.toLowerCase().endsWith(suffix))[0];
+          if (!candidate) return [];
+          const path = realpathSync(candidate);
+          const inside = relative(rollouts, path);
+          if (!inside || inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside) ||
+              !basename(path).toLowerCase().endsWith(suffix)) return [];
+          return jsonlTranscript(path, true);
+        };
+      }
     }
   } finally { db.close(); }
 }
 function claude() {
   const env = process.env;
   const desktopIds = new Set();
+  let desktopTranscriptId;
   for (const base of [env.LOCALAPPDATA, env.APPDATA].filter(Boolean)) {
     for (const app of ['Claude-3p', 'Claude', 'Claude-Data']) {
       for (const file of scan(join(base, app, 'claude-code-sessions'), 4, (s) => /^local_[A-Za-z0-9-]+\.json$/.test(s))) {
@@ -138,12 +160,19 @@ function claude() {
           const folder = meta.originCwd || meta.cwd;
           add('claude-desktop', meta.sessionId, workspace('claude-desktop', folder),
             meta.title, meta.lastActivityAt ?? meta.createdAt, meta.cwd);
+          if (wanted('claude-desktop', meta.sessionId) && uuid.test(meta.cliSessionId))
+            desktopTranscriptId = meta.cliSessionId.toLowerCase();
         } catch { /* A concurrently replaced or malformed metadata file is omitted. */ }
       }
     }
   }
   const root = join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
-  const files = scan(root, 1, (s) => s.endsWith('.jsonl') && uuid.test(basename(s, '.jsonl')))
+  const sources = scan(root, 1, (s) => s.endsWith('.jsonl') && uuid.test(basename(s, '.jsonl')));
+  if (desktopTranscriptId) {
+    const file = sources.find(path => basename(path, '.jsonl').toLowerCase() === desktopTranscriptId);
+    if (file) readTranscript = () => jsonlTranscript(file, false);
+  }
+  const files = sources
     .flatMap((file) => { try { return [{ file, at: statSync(file).mtimeMs }]; } catch { return []; } })
     .sort((a, b) => b.at - a.at).slice(0, 1000);
   for (const { file, at } of files) {
@@ -158,26 +187,81 @@ function claude() {
     const title = typeof user === 'string' ? user : (Array.isArray(user) ? user.find((part) => part?.type === 'text')?.text : null);
     if (!cwd && !title) continue;
     add('claude', id, workspace('claude', cwd), title, at, cwd);
+    if (wanted('claude', id)) readTranscript = () => jsonlTranscript(file, false);
   }
 }
+
+async function jsonlTranscript(path, isCodex) {
+  const fd = openSync(path, 'r');
+  let length;
+  try { length = fstatSync(fd).size; }
+  catch (error) { closeSync(fd); throw error; }
+  if (!length) { closeSync(fd); return []; }
+  // Capture the file boundary so active sessions can't extend the export while it is read.
+  const input = createReadStream(path, { fd, encoding: 'utf8', start: 0, end: length - 1 });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  const messages = [];
+  let bytes = 0;
+  let malformed;
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      if (malformed) throw malformed;
+      let row;
+      try { row = JSON.parse(line.replace(/^\uFEFF/, '')); }
+      catch (error) { malformed = error; continue; } // An active writer may leave one partial final line.
+      const message = isCodex
+        ? row.type === 'response_item' && row.payload?.type === 'message' ? row.payload : null
+        : (row.type === 'user' || row.type === 'assistant') && !row.isSidechain && !row.isMeta ? row.message : null;
+      const role = message?.role ?? (!isCodex && message ? row.type : null);
+      if (role !== 'user' && role !== 'assistant') continue;
+      const text = Array.isArray(message.content) ? message.content
+        .filter(part => ['text', 'input_text', 'output_text'].includes(part?.type) && typeof part.text === 'string')
+        .map(part => part.text).join('\n\n') : message.content;
+      if (typeof text !== 'string' || !text.trim()) continue;
+      bytes += Buffer.byteLength(text);
+      if (bytes > transcriptLimit) throw new Error('TRANSCRIPT_TOO_LARGE');
+      messages.push({ role, text });
+    }
+  } finally { lines.close(); input.destroy(); }
+  return messages;
+}
+
 for (const [name, read] of [['Codex', codex], ['Claude', claude]]) {
+  if (transcript && !transcript.engine?.startsWith(name.toLowerCase())) continue;
   try { read(); } catch { errors.push(name + ' 的本地会话索引暂不可读'); }
 }
 for (const engine of ['opencode', 'devin']) {
+  if (transcript && transcript.engine !== engine) continue;
   // Use the same vendor store reader as the packaged Worker.
   const file = new URL('./components/cli-bridge/adapters/' + engine + '/adapter.mjs', pathToFileURL(process.argv[1]));
   try {
     const adapter = (await import(file.href)).default;
     for (const row of await adapter.store.sessions({ limit: 300 })) {
       add(engine, row.id, workspace(engine, row.cwd), row.title, Date.parse(row.at), row.cwd);
+      if (wanted(engine, row.id)) readTranscript = () => adapter.store.transcript(row.id);
     }
   } catch (error) {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') errors.push(engine + ' 的本地会话索引暂不可读');
   }
 }
-const deduped = new Map();
-for (const row of sessions.sort((a, b) => b.updated - a.updated)) {
-  const identity = row.engine + '|' + row.id;
-  if (!deduped.has(identity)) deduped.set(identity, row);
+if (transcript) {
+  let result;
+  try {
+    const messages = await readTranscript?.();
+    if (!messages?.length) result = { error: 'TRANSCRIPT_UNAVAILABLE' };
+    else if (messages.reduce((total, message) => total + Buffer.byteLength(message.text), 0) > transcriptLimit)
+      result = { error: 'TRANSCRIPT_TOO_LARGE' };
+    else result = { messages };
+  } catch (error) {
+    result = { error: error.message === 'TRANSCRIPT_TOO_LARGE' ? error.message : 'TRANSCRIPT_UNAVAILABLE' };
+  }
+  console.log(JSON.stringify(result));
+} else {
+  const deduped = new Map();
+  for (const row of sessions.sort((a, b) => b.updated - a.updated)) {
+    const identity = row.engine + '|' + row.id;
+    if (!deduped.has(identity)) deduped.set(identity, row);
+  }
+  console.log(JSON.stringify({ workspaces: [...workspaces.values()], sessions: [...deduped.values()], errors }));
 }
-console.log(JSON.stringify({ workspaces: [...workspaces.values()], sessions: [...deduped.values()], errors }));

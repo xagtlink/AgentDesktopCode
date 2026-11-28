@@ -1,13 +1,16 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace AgentLink;
 
 internal sealed record NativeWorkspace(string Key, string Engine, string Directory, string Name);
 internal sealed record NativeSession(string Engine, string Id, string? WorkspaceKey, string Title, long Updated, string? Directory);
+internal sealed record NativeMessage(string Role, string Text);
 internal sealed record NativeCatalog(NativeWorkspace[] Workspaces, NativeSession[] Sessions, string[] Errors)
 {
     internal static readonly NativeCatalog Empty = new([], [], []);
@@ -31,30 +34,9 @@ internal sealed class NativeSessions
     {
         try
         {
-            var node = Path.Combine(AppContext.BaseDirectory, "runtime", "gateway-node.exe");
-            var info = new ProcessStartInfo(File.Exists(node) ? node : "node.exe")
-            {
-                CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
-                RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8,
-            };
-            info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "NativeSessions.mjs"));
-            using var process = Process.Start(info) ?? throw new IOException("找不到本地索引运行时。");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            try
-            {
-                var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-                var errors = process.StandardError.ReadToEndAsync(timeout.Token);
-                await process.WaitForExitAsync(timeout.Token);
-                await errors;
-                if (process.ExitCode != 0) throw new IOException("本地索引读取失败。");
-                Current = JsonSerializer.Deserialize<NativeCatalog>(await output, LinkProtocol.Json)
-                    ?? throw new IOException("本地会话索引为空。");
-            }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited) process.Kill();
-                throw;
-            }
+            var output = await ReadVendorAsync(TimeSpan.FromSeconds(12));
+            Current = JsonSerializer.Deserialize<NativeCatalog>(output, LinkProtocol.Json)
+                ?? throw new IOException("本地会话索引为空。");
         }
         catch (Exception error) when (error is IOException or Win32Exception or JsonException or OperationCanceledException)
         {
@@ -62,6 +44,46 @@ internal sealed class NativeSessions
         }
         refreshedAt = DateTimeOffset.UtcNow;
         return Current;
+    }
+
+    private static async Task<string> ReadVendorAsync(TimeSpan limit, params string[] arguments)
+    {
+        var node = Path.Combine(AppContext.BaseDirectory, "runtime", "gateway-node.exe");
+        var info = new ProcessStartInfo(File.Exists(node) ? node : "node.exe")
+        {
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
+            RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
+        };
+        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "NativeSessions.mjs"));
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        using var process = Process.Start(info) ?? throw new IOException("找不到本地索引运行时。");
+        using var timeout = new CancellationTokenSource(limit);
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            await errors;
+            if (process.ExitCode != 0) throw new IOException("本地会话读取失败。");
+            return await output;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill();
+            throw new IOException("读取本地会话超时，请重试。");
+        }
+    }
+
+    internal static bool CanReadTranscript(NativeSession session) =>
+        session.Engine is "codex-desktop" or "codex" or "claude-desktop" or "claude" or "opencode" or "devin";
+
+    internal static async Task<NativeMessage[]> ReadTranscriptAsync(NativeSession session)
+    {
+        var result = JsonNode.Parse(await ReadVendorAsync(TimeSpan.FromSeconds(25), "--transcript", session.Engine, session.Id));
+        if (result?["messages"]?.Deserialize<NativeMessage[]>(LinkProtocol.Json) is { Length: > 0 } messages)
+            return messages;
+        throw new IOException(result?["error"]?.GetValue<string>() == "TRANSCRIPT_TOO_LARGE"
+            ? "会话超出本地导出的大小上限。" : "找不到可读取的本地会话正文。");
     }
 
     internal static string Name(string engine) => engine switch
@@ -75,6 +97,8 @@ internal sealed class NativeSessions
     {
         "claude-desktop" => HasDesktopWindow("Claude"),
         "codex-desktop" => HasDesktopWindow("ChatGPT") || HasDesktopWindow("Codex"),
+        "devin" => HasDesktopWindow("Devin") || managed.Any(agent => agent.Running && agent.Engine == engine),
+        "opencode" => HasDesktopWindow("OpenCode") || managed.Any(agent => agent.Running && agent.Engine == engine),
         _ => managed.Any(agent => agent.Running && agent.Engine == engine),
     };
 
@@ -123,6 +147,108 @@ internal sealed class NativeSessions
     private static void OpenUri(string uri)
     {
         using var process = Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+    }
+
+    internal static bool CanFork(NativeSession session) => session.Engine is "codex-desktop" or "codex" or "claude";
+
+    internal static async Task<NativeSession?> ForkAsync(NativeSession session, IReadOnlyList<ManagedAgent> managed)
+    {
+        if (!CanFork(session) || !Guid.TryParseExact(session.Id, "D", out _))
+            throw new IOException("这个来源暂无可用的原生分叉方式。");
+        var folder = session.Directory;
+        if (!Path.IsPathFullyQualified(folder ?? "") || !Directory.Exists(folder))
+            throw new IOException("原会话的工作目录不可用。");
+        var engine = session.Engine == "codex-desktop" ? "codex" : session.Engine;
+        var executable = session.Engine == "codex-desktop"
+            ? FindDesktopCodex() ?? FindCli(engine, folder, managed) : FindCli(engine, folder, managed);
+        if (executable is null) throw new IOException("未找到 " + Name(engine) + " 的可执行文件。");
+        if (session.Engine == "codex-desktop")
+        {
+            if (!executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("未找到支持分叉的 Codex 可执行文件。");
+            var forked = await ForkCodexDesktopAsync(executable, session.Id, folder!);
+            Open("codex-desktop", session with { Id = forked }, managed);
+            return session with { Id = forked };
+        }
+        var start = new ProcessStartInfo(executable) { WorkingDirectory = folder!, UseShellExecute = true };
+        start.ArgumentList.Add(engine == "codex" ? "fork" : "--resume");
+        start.ArgumentList.Add(session.Id);
+        if (engine == "claude") start.ArgumentList.Add("--fork-session");
+        using var process = Process.Start(start) ?? throw new IOException("无法启动原生分叉。");
+        return null;
+    }
+
+    private static string? FindDesktopCodex()
+    {
+        var processes = Process.GetProcessesByName("Codex");
+        try
+        {
+            foreach (var process in processes)
+            {
+                try
+                {
+                    if (Path.GetDirectoryName(process.MainModule?.FileName) is not { } folder) continue;
+                    var file = Path.Combine(folder, "resources", "codex.exe");
+                    if (File.Exists(file)) return file;
+                }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException) { }
+            }
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+        return null;
+    }
+
+    private static async Task<string> ForkCodexDesktopAsync(string executable, string id, string folder)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+        };
+        start.ArgumentList.Add("app-server");
+        using var process = Process.Start(start) ?? throw new IOException("无法启动 Codex 的原生会话服务。");
+        var diagnostics = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        try
+        {
+            await SendAsync(new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "codex_desktop", title = "Agent Link", version = "1.0" } } });
+            await ReceiveAsync(1);
+            await SendAsync(new { method = "initialized" });
+            await SendAsync(new { id = 2, method = "thread/fork", @params = new { threadId = id, cwd = folder } });
+            var result = await ReceiveAsync(2);
+            if (result?["thread"]?["id"]?.GetValue<string>() is { } forked && Guid.TryParseExact(forked, "D", out _)
+                && !string.Equals(forked, id, StringComparison.OrdinalIgnoreCase)) return forked;
+            throw new IOException("Codex 未返回有效的分叉会话。");
+        }
+        catch (OperationCanceledException) { throw new IOException("等待 Codex 分叉超时。"); }
+        finally
+        {
+            process.StandardInput.Close();
+            using var exit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await process.WaitForExitAsync(exit.Token); }
+            catch (OperationCanceledException) { if (!process.HasExited) process.Kill(); }
+            await diagnostics;
+        }
+
+        async Task SendAsync<T>(T request)
+        {
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, LinkProtocol.Json).AsMemory(), deadline.Token);
+            await process.StandardInput.FlushAsync(deadline.Token);
+        }
+
+        async Task<JsonNode?> ReceiveAsync(int request)
+        {
+            while (await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
+            {
+                var response = JsonNode.Parse(line);
+                if (response?["id"] is not JsonValue value || !value.TryGetValue<int>(out var responseId) || responseId != request) continue;
+                if (response?["error"] is not null)
+                    throw new IOException("Codex 拒绝了原生分叉请求，请确认原会话仍可打开。");
+                return response?["result"];
+            }
+            throw new IOException("Codex 会话服务已关闭。");
+        }
     }
 
     internal static string? FindCli(string engine, string? folder, IReadOnlyList<ManagedAgent> managed)
