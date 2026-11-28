@@ -485,6 +485,7 @@ export interface GatewayContext {
    *  external daily_relay connector process. */
   memberRelay?: import('./member-relay.js').MemberRelay;
   localSchedules?: import('./local-schedules.js').LocalSchedules;
+  workgroups?: import('./xagt/workgroup.js').Workgroups;
   scheduleOwnership?: (ruleId: string, request: JsonObject) => Promise<JsonObject>;
   scheduleOwnershipDirectory?: () => Promise<JsonObject>;
   auth: GatewayAuth;

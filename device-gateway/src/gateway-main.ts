@@ -90,6 +90,7 @@ import { SourceReader } from './xagt/source-reader.js';
 import { XagtReadService } from './xagt/read-service.js';
 import { XagtInteractService } from './xagt/interact.js';
 import { OfflineOrigin } from './xagt/offline-origin.js';
+import { Workgroups } from './xagt/workgroup.js';
 import { OfflineTargetService } from './xagt/offline-target.js';
 import { OriginGrants } from './xagt/origin-grants.js';
 import { HandoffMcp } from './xagt/handoff-mcp.js';
@@ -940,6 +941,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const linuxProfile = process.platform === 'linux' && opts.localCliOnly;
   if (localTasks && (opts.localCliOnly || ctx.acsHandoffBridge)) {
     ctx.localSchedules = new LocalSchedules(store, host.id, localTasks, ctx.updatePreparation, Date.now, devices);
+    ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation);
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
     ? 'store' : process.platform === 'win32' && env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION') ? 'file' : undefined;
@@ -1064,6 +1066,7 @@ export async function main(): Promise<void> {
     })));
     built.cloudLaunch?.stop();
     built.ctx.localSchedules?.stop();
+    built.ctx.workgroups?.stop();
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
@@ -1190,6 +1193,7 @@ export async function main(): Promise<void> {
   }
   built.cloudLaunch?.start();
   built.ctx.localSchedules?.start();
+  built.ctx.workgroups?.start();
   built.xagtOfflineOrigin?.start();
   built.xagtOfflineTarget?.start();
   built.memberCluster?.start();
@@ -1265,6 +1269,7 @@ export async function main(): Promise<void> {
     if (handoffProgress) clearInterval(handoffProgress);
     built.cloudLaunch?.stop();
     built.ctx.localSchedules?.stop();
+    built.ctx.workgroups?.stop();
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
