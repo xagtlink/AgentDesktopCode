@@ -20,6 +20,14 @@ internal static class LinkTheme
         SetBrush(resources, "LinkSecondary", dark ? "#B4BFCC" : "#536071", SystemColors.WindowTextColor);
         SetBrush(resources, "LinkLine", dark ? "#434951" : "#DFE4EB", SystemColors.WindowTextColor);
         SetBrush(resources, "LinkSubtle", dark ? "#2B3036" : "#EDF1F6", SystemColors.ControlColor);
+        SetBrush(resources, "LinkNavigation", dark ? "#24272D" : "#F2F4F8", SystemColors.ControlColor);
+        SetBrush(resources, "LinkCard", dark ? "#272A30" : "#FFFFFF", SystemColors.WindowColor);
+        SetBrush(resources, "LinkHeader", dark ? "#292B34" : "#F9FAFD", SystemColors.ControlColor);
+        SetBrush(resources, "LinkSelection", dark ? "#373B63" : "#E9EDFD", SystemColors.HighlightColor);
+        SetBrush(resources, "LinkLibraryAccent", dark ? "#BBC6FF" : "#3D4AAB", SystemColors.HotTrackColor);
+        SetBrush(resources, "LinkPhoneAccent", dark ? "#BEC7FF" : "#363D76", SystemColors.HighlightColor);
+        SetBrush(resources, "LinkOnLibraryAccent", dark ? "#1E2445" : "#FFFFFF", SystemColors.HighlightTextColor);
+        SetBrush(resources, "LinkScrollThumb", dark ? "#636D7A" : "#C4CDD9", SystemColors.GrayTextColor);
         SetBrush(resources, "LinkHover", dark ? "#383F47" : "#E4EBF4", SystemColors.ControlColor);
         SetBrush(resources, "LinkAccent", dark ? "#83B8FF" : "#0863CD", SystemColors.HighlightColor);
         SetBrush(resources, "LinkOnAccent", dark ? "#102841" : "#FFFFFF", SystemColors.HighlightTextColor);

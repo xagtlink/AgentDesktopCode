@@ -60,3 +60,61 @@ test('Claude CLI file timestamps serialize as integral milliseconds across a mix
     rmdirSync(root);
   }
 });
+
+test('catalog keeps project paths and Agent sources distinct and hides generated attachment metadata', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-link-library-'));
+  const databasePath = join(root, 'state_5.sqlite');
+  const rootsPath = join(root, '.codex-global-state.json');
+  const project = join(root, 'workspace', 'Product');
+  const worktree = join(root, 'worktrees', 'Product');
+  const draft = join(root, 'Documents', 'Codex', '2026-11-28', 'new-chat');
+  const id = (value) => '12345678-1234-1234-1234-123456789a' + value;
+  const envelope = '# Files mentioned by the user:\n## attachment.png: C:/fixture/private/attachment.png\n' +
+    'Image attachment: true\n## My request:\n修复项目会话列表';
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec(`
+      CREATE TABLE projects (id TEXT, name TEXT);
+      CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+      CREATE TABLE threads (id TEXT, title TEXT, cwd TEXT, source TEXT, rollout_path TEXT, updated_at INTEGER,
+        archived INTEGER, project_id TEXT, originator TEXT, name TEXT, first_user_message TEXT);
+    `);
+    db.prepare('INSERT INTO projects VALUES (?, ?)').run('known', 'Product');
+    db.prepare('INSERT INTO project_roots VALUES (?, ?, ?)').run('known', 0, project);
+    db.prepare('INSERT INTO project_roots VALUES (?, ?, ?)').run('known', 1, worktree);
+    const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    insert.run(id('01'), envelope, project, 'app', '', 150, 0, null, 'codex desktop', '自定义标题', '');
+    insert.run(id('02'), envelope, project + '/', 'app', '', 140, 0, null, 'codex desktop', '', '');
+    insert.run(id('03'), '工作树', worktree, 'app', '', 130, 0, 'known', 'codex desktop', '', '');
+    insert.run(id('04'), 'CLI 会话', project, 'cli', '', 120, 0, null, 'codex_cli_rs', '', '');
+    insert.run(id('05'), '未关联的会话', draft, 'app', '', 110, 0, null, 'codex desktop', '', '');
+    insert.run(id('06'), '# Files mentioned by the user: attachment is incomplete', project, 'app', '', 100, 0, null, 'codex desktop', '', envelope);
+  } finally { db.close(); }
+  try {
+    writeFileSync(rootsPath, JSON.stringify({ 'electron-saved-workspace-roots': [project + '/', project, worktree] }));
+    const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
+    const child = spawnSync(process.execPath, [script], {
+      encoding: 'utf8',
+      env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const catalog = JSON.parse(child.stdout);
+    assert.deepEqual(catalog.errors, []);
+    assert.equal(catalog.workspaces.length, 3);
+    const [renamed, cleaned, branch, cli, unassigned, firstMessage] = catalog.sessions;
+    assert.equal(renamed.title, '自定义标题');
+    assert.equal(cleaned.title, '修复项目会话列表');
+    assert.equal(firstMessage.title, cleaned.title);
+    assert.equal(renamed.workspaceKey, cleaned.workspaceKey);
+    assert.equal(renamed.workspaceKey, firstMessage.workspaceKey);
+    assert.equal(catalog.workspaces.find((row) => row.key === branch.workspaceKey).directory, worktree);
+    assert.notEqual(branch.workspaceKey, renamed.workspaceKey);
+    assert.notEqual(cli.workspaceKey, renamed.workspaceKey);
+    assert.equal(unassigned.workspaceKey, null);
+    assert.equal(unassigned.directory, draft);
+  } finally {
+    unlinkSync(rootsPath);
+    unlinkSync(databasePath);
+    rmdirSync(root);
+  }
+});

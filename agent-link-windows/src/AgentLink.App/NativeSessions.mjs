@@ -1,7 +1,7 @@
 // Read only vendor indexes. Never open or mutate the source app's configuration.
 import { readdirSync, readFileSync, openSync, closeSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, basename, dirname, isAbsolute, win32 } from 'node:path';
+import { join, basename, isAbsolute, win32, posix } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
@@ -10,24 +10,44 @@ const workspaces = new Map();
 const errors = [];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
-const directory = (path) => typeof path === 'string' && win32.isAbsolute(path) && path.startsWith('\\\\?\\')
-  ? path.slice(4) : path;
-const strings = (values) => Array.isArray(values) ? values.filter((v) => typeof v === 'string' && isAbsolute(v)) : [];
-function workspace(engine, path, nativeId, name) {
-  path = directory(path);
+function directory(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  const key = engine + '|' + (nativeId ?? path.toLowerCase());
+  if (path.startsWith('\\\\?\\UNC\\')) path = '\\\\' + path.slice(8);
+  else if (path.startsWith('\\\\?\\')) path = path.slice(4);
+  const resolver = process.platform === 'win32' ? win32 : posix;
+  const normalized = resolver.normalize(path);
+  const root = resolver.parse(normalized).root;
+  return normalized === root ? root : normalized.replace(/[\\/]+$/, '');
+}
+const strings = (values) => Array.isArray(values) ? values.filter((v) => typeof v === 'string' && isAbsolute(v)) : [];
+function workspace(engine, path, name) {
+  path = directory(path);
+  if (path === null) return null;
+  const key = engine + '|' + (process.platform === 'win32' ? path.toLowerCase() : path);
   if (!workspaces.has(key)) workspaces.set(key, { key, engine, directory: path, name: name || basename(path) || path });
   return key;
+}
+function readableTitle(value) {
+  if (typeof value !== 'string') return null;
+  let title = value.trim();
+  if (/^#{1,3}\s+Files mentioned by the user:/i.test(title)) {
+    const request = /(?:^|\s)#{1,4}\s+My request:\s*/i.exec(title);
+    title = request ? title.slice(request.index + request[0].length) : '';
+  }
+  title = title.replace(/^(?:\s*<happy-system>[\s\S]*?<\/happy-system>\s*)+/i, '');
+  if (/^(?:<happy-system>|# AGENTS\.md instructions for\b|(?:#{1,4}\s+)?Files mentioned by the user:)/i.test(title)) return null;
+  return title.replace(/^[\s#]+/, '').replace(/\s+/g, ' ').slice(0, 180).trim() || null;
 }
 function add(engine, id, group, title, at, directoryPath) {
   // Filesystem timestamps can include fractional milliseconds. The catalog
   // contract uses integral Unix milliseconds for every source.
   const milliseconds = Number(at);
-  sessions.push({ engine, id, workspaceKey: group, title: typeof title === 'string' && title.trim()
-    ? title.replace(/\s+/g, ' ').slice(0, 180) : '未命名会话',
+  sessions.push({ engine, id, workspaceKey: group, title: readableTitle(title) ?? '未命名会话',
   updated: Number.isFinite(milliseconds) ? Math.trunc(milliseconds) : 0,
   directory: typeof directoryPath === 'string' ? directory(directoryPath) : null });
+}
+function codexDraftDirectory(path) {
+  return typeof path === 'string' && /[\\/]Documents[\\/]Codex[\\/]\d{4}-\d{2}-\d{2}[\\/]new-chat[\\/]*$/i.test(path);
 }
 function scan(dir, depth, accept, files = []) {
   let entries;
@@ -57,26 +77,27 @@ function codex() {
   const db = new DatabaseSync(dbName, { readOnly: true });
   try {
     const projectIndex = new Map();
-    const hasProjects = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_roots'").get();
+    const hasProjects = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('projects', 'project_roots')").get().count === 2;
     const columns = new Set(db.prepare('PRAGMA table_info(threads)').all().map((row) => row.name));
     if (hasProjects) {
       for (const row of db.prepare('SELECT p.id, p.name, r.path FROM projects p JOIN project_roots r ON p.id = r.project_id ORDER BY r.position').all()) {
-        const id = workspace('codex-desktop', row.path, row.id, row.name);
-        if (id && !projectIndex.has(row.id)) projectIndex.set(row.id, id);
+        const key = workspace('codex-desktop', row.path, row.name);
+        if (!key) continue;
+        const roots = projectIndex.get(row.id) ?? [];
+        roots.push(key);
+        projectIndex.set(row.id, roots);
       }
     }
     try {
       const config = readJson(join(root, '.codex-global-state.json'));
-      const known = [...workspaces.values()].filter((row) => row.engine === 'codex-desktop');
-      for (const path of strings(config['electron-saved-workspace-roots'])) {
-        if (!known.some((row) => row.directory.toLowerCase() === directory(path).toLowerCase())) workspace('codex-desktop', path);
-      }
+      for (const path of strings(config['electron-saved-workspace-roots'])) workspace('codex-desktop', path);
     } catch (error) { if (error.code !== 'ENOENT') errors.push('Codex 项目配置暂不可读'); }
     const expr = (name, fallback) => columns.has(name) ? name : fallback;
     const origin = expr('originator', "''");
     const project = expr('project_id', 'NULL');
     const updated = expr('updated_at_ms', 'NULL');
-    const query = "SELECT id, title, cwd, source, rollout_path, " + origin + " AS origin, " + project +
+    const query = "SELECT id, title, cwd, source, rollout_path, " + expr('name', 'NULL') + " AS display_name, " +
+      expr('first_user_message', 'NULL') + " AS first_message, " + origin + " AS origin, " + project +
       " AS project, COALESCE(" + updated + ", updated_at * 1000) AS at FROM threads " +
       "WHERE archived = 0 AND source NOT LIKE '%\"subagent\"%' ORDER BY at DESC LIMIT 3000";
     for (const row of db.prepare(query).iterate()) {
@@ -92,8 +113,15 @@ function codex() {
       const cli = /^cli$|^exec$/i.test(row.source) || /^codex_cli_rs$|^codex_exec$/i.test(originator ?? '');
       if (!desktop && !cli) continue;
       const engine = desktop ? 'codex-desktop' : 'codex';
-      const group = desktop && projectIndex.has(row.project) ? projectIndex.get(row.project) : workspace(engine, row.cwd);
-      add(engine, row.id, group, row.title, row.at, row.cwd);
+      const roots = desktop ? projectIndex.get(row.project) : null;
+      const cwd = directory(row.cwd)?.toLowerCase();
+      const group = roots?.filter((key) => {
+        const root = workspaces.get(key).directory.toLowerCase();
+        return cwd === root || cwd?.startsWith(root.endsWith(win32.sep) ? root : root + win32.sep);
+      }).sort((a, b) => b.length - a.length)[0] ?? roots?.[0]
+        ?? (desktop && codexDraftDirectory(row.cwd) ? null : workspace(engine, row.cwd));
+      const title = [row.display_name, row.title, row.first_message].map(readableTitle).find(Boolean);
+      add(engine, row.id, group, title, row.at, row.cwd);
     }
   } finally { db.close(); }
 }
@@ -108,8 +136,7 @@ function claude() {
           if (uuid.test(meta.cliSessionId)) desktopIds.add(meta.cliSessionId.toLowerCase());
           if (meta.isArchived || meta.sessionId !== basename(file, '.json')) continue;
           const folder = meta.originCwd || meta.cwd;
-          const key = typeof folder === 'string' && isAbsolute(folder) ? dirname(file) + '|' + folder.toLowerCase() : null;
-          add('claude-desktop', meta.sessionId, workspace('claude-desktop', folder, key),
+          add('claude-desktop', meta.sessionId, workspace('claude-desktop', folder),
             meta.title, meta.lastActivityAt ?? meta.createdAt, meta.cwd);
         } catch { /* A concurrently replaced or malformed metadata file is omitted. */ }
       }

@@ -23,7 +23,7 @@ public partial class MainWindow : Window
     private string current = "";
     private string phoneSection = "pair";
     private string? engine;
-    private bool recent;
+    private bool recent = true;
     private bool scopeBusy;
     private bool initializing = true;
     private int pageVersion;
@@ -37,6 +37,7 @@ public partial class MainWindow : Window
         this.catalog = catalog;
         advanced = new(request => LinkProtocol.CallAsync(request), () => Open("手机列表"));
         InitializeComponent();
+        WireLibrarySearch();
         phoneConnection = new(page => Open(page));
         connection.ConnectRequested += () => OpenPhone("pair");
         ConnectPhone.Click += (_, _) => OpenPhone("pair");
@@ -69,7 +70,11 @@ public partial class MainWindow : Window
         {
             current = page;
             engine = null;
-            recent = showRecent;
+            if (showRecent)
+            {
+                recent = true;
+                SearchText.Clear();
+            }
         }
         _ = RenderAsync();
     }
@@ -82,7 +87,8 @@ public partial class MainWindow : Window
 
     internal void SetPendingPairings(int count)
     {
-        ConnectLabel.Text = count > 0 ? $"连接手机  {count}" : "连接手机";
+        PendingBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PendingLabel.Text = count.ToString();
         AutomationProperties.SetName(ConnectPhone, count > 0 ? $"连接手机，{count} 个待批准请求" : "连接手机");
     }
 
@@ -106,6 +112,7 @@ public partial class MainWindow : Window
     {
         Navigation.Children.Clear();
         ReturnToSessions.Visibility = current.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchBar.Visibility = current.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         SectionButton.Content = current.Length == 0 || current == "连接手机" ? "⚙  配置" : "‹  返回会话";
         if (current.Length != 0 && current != "连接手机")
         {
@@ -113,14 +120,15 @@ public partial class MainWindow : Window
             foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(page, null, current == page, () => Open(page)));
             return;
         }
-        Navigation.Children.Add(NavButton("全部 Agent", null, engine is null, () => SelectEngine(null)));
-        AddNavLabel("运行状态");
-        foreach (var entry in Engines())
+        Navigation.Children.Add(NavButton("最近会话", null, engine is null, () => SelectEngine(null)));
+        var sources = Engines().Select(entry => (Entry: entry, Running: NativeSessions.IsRunning(entry, managed))).ToArray();
+        AddNavLabel("本机 Agent", $"{sources.Count(source => source.Running)} 个运行中");
+        foreach (var (entry, running) in sources)
         {
-            var running = NativeSessions.IsRunning(entry, managed);
             var button = NavButton(NativeSessions.Name(entry), entry, engine == entry, () => SelectEngine(entry));
             AutomationProperties.SetName(button, NativeSessions.Name(entry) + (running ? "，运行中" : "，未运行"));
-            var dot = Text("●", running ? 10 : 8, running ? "LinkReady" : "LinkSecondary");
+            var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "LinkReady" : "LinkScrollThumb");
             var content = (DockPanel)button.Content;
             DockPanel.SetDock(dot, Dock.Right);
             content.Children.Insert(1, dot);
@@ -132,31 +140,40 @@ public partial class MainWindow : Window
     {
         current = "";
         engine = entry;
-        if (entry is not null) expanded.Add("engine:" + entry);
+        recent = true;
         _ = RenderAsync();
     }
 
     private Button NavButton(string label, string? entry, bool selected, Action click)
     {
         var content = new DockPanel();
-        var badge = entry is null ? Text("›") : Badge(entry);
+        FrameworkElement badge = entry is null ? Text(current.Length == 0 ? "◷" : "›", 16) : Badge(entry, 25);
         badge.Margin = new(0, 0, 8, 0);
         content.Children.Add(badge);
-        content.Children.Add(Text(label, 13));
+        var title = Text(label, 13.5, selected ? "LinkLibraryAccent" : "LinkText");
+        title.FontWeight = FontWeights.Medium;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        content.Children.Add(title);
         var button = Action(label, click);
         button.Style = (Style)Resources["PageButton"];
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Content = content;
         AutomationProperties.SetName(button, label);
-        if (selected) button.SetResourceReference(BackgroundProperty, "LinkHover");
+        if (selected) button.SetResourceReference(BackgroundProperty, "LinkSelection");
         return button;
     }
 
-    private void AddNavLabel(string title)
+    private void AddNavLabel(string title, string? count = null)
     {
-        var label = Text(title, 12, "LinkSecondary");
-        label.Margin = new(10, 14, 0, 6);
-        Navigation.Children.Add(label);
+        var row = new DockPanel { Margin = new(10, 15, 7, 6) };
+        if (count is not null)
+        {
+            var total = Text(count, 11.5, "LinkSecondary");
+            DockPanel.SetDock(total, Dock.Right);
+            row.Children.Add(total);
+        }
+        row.Children.Add(Text(title, 12, "LinkSecondary"));
+        Navigation.Children.Add(row);
     }
 
     private async Task RenderAsync(bool force = false)
@@ -257,39 +274,6 @@ public partial class MainWindow : Window
         return body;
     }
 
-    private void RenderSessions()
-    {
-        var body = SetPage(engine is null ? "工作区与会话" : NativeSessions.Name(engine),
-            string.Join(" · ", catalog.Current.Errors),
-            Action(recent ? "按归属浏览" : "最近会话", () => { recent = !recent; RenderSessions(); }),
-            Action("刷新", () => _ = RenderAsync(force: true)));
-        var sessions = catalog.Current.Sessions.Where(row => engine is null || row.Engine == engine).ToArray();
-        if (recent)
-        {
-            foreach (var row in sessions.Take(100)) body.Children.Add(SessionRow(row, showSource: true));
-            if (sessions.Length == 0) body.Children.Add(Text("暂无最近会话", 13, "LinkSecondary"));
-            return;
-        }
-        var rows = Workspaces();
-        foreach (var entry in Engines().Where(value => engine is null || value == engine))
-        {
-            var workspaces = rows.Where(row => row.Engine == entry).ToArray();
-            var contents = new StackPanel { Margin = new(18, 0, 0, 0) };
-            foreach (var workspace in workspaces)
-            {
-                var matching = sessions.Where(s => s.WorkspaceKey == workspace.Key).ToArray();
-                var leaves = SessionLeaves(matching);
-                contents.Children.Add(Folder("session:" + workspace.Key, workspace.Name, workspace.Directory, leaves));
-            }
-            foreach (var session in sessions.Where(row => row.Engine == entry && row.WorkspaceKey is null))
-                contents.Children.Add(SessionRow(session));
-            if (contents.Children.Count == 0) contents.Children.Add(Text("暂无本机项目或会话", 12, "LinkSecondary"));
-            body.Children.Add(Folder("engine:" + entry, NativeSessions.Name(entry),
-                workspaces.Length == 0 ? null : workspaces.Length + (entry == "codex-desktop" ? " 个项目" : " 个工作区"),
-                contents, Badge(entry), initiallyOpen: entry == "codex-desktop" || engine is not null));
-        }
-    }
-
     private NativeWorkspace[] Workspaces()
     {
         var found = catalog.Current.Workspaces.ToList();
@@ -303,31 +287,6 @@ public partial class MainWindow : Window
 
     private static bool PathsEqual(string first, string second) =>
         string.Equals(Path.TrimEndingDirectorySeparator(first), Path.TrimEndingDirectorySeparator(second), StringComparison.OrdinalIgnoreCase);
-
-    private Button SessionRow(NativeSession session, bool showSource = false)
-    {
-        var row = new DockPanel();
-        if (showSource)
-        {
-            var badge = Badge(session.Engine);
-            badge.Margin = new(0, 0, 9, 0);
-            row.Children.Add(badge);
-        }
-        var time = session.Updated > 0 && session.Updated < 253402300800000L
-            ? DateTimeOffset.FromUnixTimeMilliseconds(session.Updated).ToLocalTime().ToString("MM-dd HH:mm") + "  ↗" : "↗";
-        var external = Text(time, 12, "LinkSecondary");
-        DockPanel.SetDock(external, Dock.Right);
-        external.Margin = new(8, 0, 0, 0);
-        row.Children.Add(external);
-        row.Children.Add(Labels(session.Title, showSource ? SessionSource(session) : null));
-        var button = Action(session.Title, () => OpenSession(session.Engine, session));
-        button.Style = (Style)Resources["PageButton"];
-        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Content = row;
-        button.ToolTip = SessionSource(session);
-        AutomationProperties.SetName(button, session.Title + " · " + NativeSessions.Name(session.Engine));
-        return button;
-    }
 
     internal string SessionSource(NativeSession session)
     {
@@ -425,32 +384,6 @@ public partial class MainWindow : Window
         if (workspaces.Length == 0) body.Children.Add(Text("尚未发现工作区", 13, "LinkSecondary"));
     }
 
-    private StackPanel SessionLeaves(NativeSession[] sessions)
-    {
-        var leaf = new StackPanel { Margin = new(18, 0, 0, 4) };
-        if (sessions.Length == 0)
-        {
-            leaf.Children.Add(Text("暂无会话", 12, "LinkSecondary"));
-            return leaf;
-        }
-        var displayed = 0;
-        var more = new Button { Content = "展开更多会话", HorizontalAlignment = HorizontalAlignment.Left, Padding = new(8, 2, 8, 2) };
-        more.Click += (_, _) => Append(20);
-        Append(5);
-        return leaf;
-
-        void Append(int count)
-        {
-            leaf.Children.Remove(more);
-            foreach (var session in sessions.Skip(displayed).Take(count))
-            {
-                leaf.Children.Add(SessionRow(session));
-                displayed++;
-            }
-            if (displayed < sessions.Length) leaf.Children.Add(more);
-        }
-    }
-
     private async Task SetScopeAsync(LinkRequest request)
     {
         if (scopeBusy) return;
@@ -510,8 +443,8 @@ public partial class MainWindow : Window
         error is IOException or TimeoutException or OperationCanceledException or JsonException;
     internal static string? ToText(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
-    private FrameworkElement Badge(string engine) => EngineBadge.Tile(engine,
-        (Brush)Resources[engine is "claude" ? "LinkWarn" : engine is "codex" ? "LinkReady" : "LinkAccent"], 23);
+    private FrameworkElement Badge(string engine, double size = 23) => EngineBadge.Tile(engine,
+        (Brush)Resources[engine is "claude" ? "LinkWarn" : engine is "codex" ? "LinkReady" : "LinkAccent"], size);
     internal static TextBlock Text(string content, double size = 14, string brush = "LinkText")
     {
         var text = new TextBlock { Text = content, FontSize = size, VerticalAlignment = VerticalAlignment.Center };
