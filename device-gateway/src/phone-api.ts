@@ -660,6 +660,13 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   }
 
   const scheduleRoot = '/personal/v1/local-schedules';
+  if (path === '/personal/v1/workgroups' && method === 'GET' && ctx.workgroups) {
+    return { status: 200, body: await ctx.workgroups.list(token) };
+  }
+  const workgroup = /^\/personal\/v1\/workgroups\/([a-f0-9]{64})\/messages$/.exec(path);
+  if (workgroup && method === 'POST' && ctx.workgroups) {
+    return { status: 202, body: await ctx.workgroups.phoneSend(token, workgroup[1]!, jsonBody(req)) };
+  }
   if (path === scheduleRoot || path.startsWith(scheduleRoot + '/')) {
     const scheduler = ctx.localSchedules;
     if (!scheduler) fail('NOT_FOUND', 404);

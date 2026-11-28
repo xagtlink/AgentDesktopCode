@@ -238,6 +238,11 @@ export async function handleOwnerRoute(
       if (!ctx.xagtControl) fail('OPERATION_NOT_ALLOWED', 403);
       return { status: 200, body: await ctx.xagtControl.rpc(req.accessToken, jsonBody(req)) };
     }
+    if (req.path === '/api/xagt/v1/workgroup' && req.method === 'POST') {
+      if (!ctx.workgroups) fail('OPERATION_NOT_ALLOWED', 403);
+      finish = ctx.updatePreparation?.admit();
+      return { status: 200, body: { ok: true, result: await ctx.workgroups.rpc(req.accessToken, jsonBody(req)) } };
+    }
     if (!secureEquals(`Bearer ${creds.ownerToken}`, req.authorization)) fail('UNAUTHORIZED', 401);
     // Java registry.validateTokenWithRemainingTtl(LOCAL_OWNER_PRINCIPAL, ...)
     if (!secureEquals(creds.ownerClientToken, req.clientSessionHeader)) fail('UNAUTHORIZED', 401);
@@ -262,6 +267,17 @@ export async function handleOwnerRoute(
       return { status: 200, body };
     }
     if (method !== 'GET') finish = ctx.updatePreparation?.admit();
+    if (ctx.workgroups && path === `${ROOT}/workgroups`) {
+      if (method === 'GET') return { status: 200, body: await ctx.workgroups.list() };
+      if (method === 'POST') return { status: 201, body: await ctx.workgroups.bind(jsonBody(req)) };
+    }
+    if (ctx.workgroups && path === `${ROOT}/workgroup-installation` && method === 'POST') {
+      return { status: 201, body: ctx.workgroups.issue() };
+    }
+    if (ctx.workgroups && method === 'DELETE' && parts.length === 6 && parts[4] === 'workgroups') {
+      ctx.workgroups.remove(parts[5]!);
+      return { status: 204, body: undefined };
+    }
     if (method === 'POST' && path === `${ROOT}/xagt-delegation-sources`) {
       if (!ctx.xagtOfflineOrigin) fail('OPERATION_NOT_ALLOWED', 403);
       return { status: 201, body: await ctx.xagtOfflineOrigin.create(jsonBody(req)) };
