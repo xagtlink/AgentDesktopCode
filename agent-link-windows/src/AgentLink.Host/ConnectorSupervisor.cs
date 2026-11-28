@@ -14,7 +14,7 @@ internal sealed class ConnectorSupervisor : IDisposable
     internal enum Phase { Off, Starting, Linking, Ready, Failed }
 
     internal sealed record Snapshot(Phase Phase, string? Detail, RelayRoute? Route,
-        string? UserCode, string? Qr, bool PackagePresent);
+        string? UserCode, string? Qr, bool PackagePresent, bool SignedIn = false);
 
     private readonly string memberOrigin;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
@@ -31,6 +31,7 @@ internal sealed class ConnectorSupervisor : IDisposable
     private bool wantLink;
     private bool wantLogout;
     private bool packagePresent;
+    private bool signedIn;
     private Task? loop;
     private bool disposed;
 
@@ -105,7 +106,7 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             if (MemberCredentials.LogoutPending || wantLogout)
                 return new(Phase.Off, null, null, null, null, packagePresent);
-            return new(phase, detail, route, userCode, qr, packagePresent);
+            return new(phase, detail, route, userCode, qr, packagePresent, signedIn);
         }
     }
 
@@ -180,6 +181,7 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             packagePresent = true;
             var memberState = body["state"]?.GetValue<string>();
+            signedIn = memberState == "signed_in";
             if (memberState == "signed_in")
             {
                 wantLink = false;
@@ -275,6 +277,7 @@ internal sealed class ConnectorSupervisor : IDisposable
             switch (polled?["state"]?.GetValue<string>())
             {
                 case "signed_in":
+                    signedIn = true;
                     linkId = null;
                     wantLink = false;
                     userCode = null;

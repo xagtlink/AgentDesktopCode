@@ -12,46 +12,29 @@ using QRCoder;
 
 namespace AgentLink;
 
-public partial class LinkWindow : Window
+public partial class LinkWindow : UserControl
 {
     private readonly DispatcherTimer refresh = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromMilliseconds(160) };
     private readonly Dictionary<string, (bool? Ok, DateTime At)> probeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> expanded = new(StringComparer.OrdinalIgnoreCase);
     private bool working;
-    private bool choosingWorker;
     private bool agentProbing;
     private int statusMisses;
-    private long inviteExpires;
-    private long dismissedAt = long.MinValue / 2;
     private string memberPhase = "NONE";
     private string? memberQr;
     private string? memberQrDismissed;
+    private Action<bool>? closePreference;
 
-    internal bool JustDismissed => Environment.TickCount64 - dismissedAt < System.Windows.Forms.SystemInformation.DoubleClickTime;
 
     public LinkWindow()
     {
         InitializeComponent();
         ApplyTheme();
-        Closing += (_, e) => { e.Cancel = true; Hide(); };
-        Activated += (_, _) => { CancelDismissal(); ApplyTheme(); };
-        Deactivated += (_, _) => { if (!choosingWorker) dismiss.Start(); };
-        dismiss.Tick += (_, _) =>
-        {
-            CancelDismissal();
-            if (!IsActive && !choosingWorker)
-            {
-                dismissedAt = Environment.TickCount64;
-                Hide();
-            }
-        };
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) refresh.Start();
-            else { refresh.Stop(); CancelDismissal(); ClearInvite(); }
+            else { refresh.Stop(); ClearInvite(); }
         };
-        PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) Hide(); };
         refresh.Tick += async (_, _) => await RefreshAsync();
         UpdateAutostart();
     }
@@ -75,12 +58,16 @@ public partial class LinkWindow : Window
 
     internal void OpenAgentTab() => Tabs.SelectedIndex = 1;
     internal void OpenConnectionTab() => Tabs.SelectedIndex = 0;
-
-    internal void BeginInvite()
+    internal void OpenMemberTab() => Tabs.SelectedItem = Member;
+    internal void SetCloseToTray(bool enabled, Action<bool> setter)
     {
-        Tabs.SelectedIndex = 0;
-        Invite_Click(Invite, new RoutedEventArgs());
+        CloseToTray.IsChecked = enabled;
+        closePreference = setter;
     }
+
+    private void CloseToTray_Click(object sender, RoutedEventArgs e) => closePreference?.Invoke(CloseToTray.IsChecked == true);
+
+    internal event Action? ConnectRequested;
 
     internal void BeginWorkerPick()
     {
@@ -95,9 +82,8 @@ public partial class LinkWindow : Window
         WorkerNotice.Text = text;
     }
 
-    internal void CancelDismissal() => dismiss.Stop();
 
-    private void ApplyTheme() => LinkTheme.Apply(Resources);
+    internal void ApplyTheme() => LinkTheme.Apply(Resources);
 
     internal async Task RefreshAsync()
     {
@@ -106,8 +92,6 @@ public partial class LinkWindow : Window
         working = true;
         try
         {
-            if (inviteExpires <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() && Qr.Source is not null)
-                ClearInvite();
             var reply = await LinkProtocol.CallAsync(new("status"));
             var state = reply.Ok ? reply.Data?.Deserialize<LinkStatus>(LinkProtocol.Json) : null;
             if (state is null)
@@ -125,11 +109,8 @@ public partial class LinkWindow : Window
             PhoneEnabled.IsEnabled = state.Ready;
             PhoneEnabled.IsChecked = state.Enabled;
             PairingApproval.IsEnabled = state.Ready;
-            PairingApproval.IsChecked = state.PairingApprovalRequired;
+            PairingApproval.IsChecked = !state.PairingApprovalRequired;
             Invite.IsEnabled = state.Ready && state.Enabled;
-            InviteAcs.Visibility = state.AcsSessionCreate ? Visibility.Visible : Visibility.Collapsed;
-            InviteAcs.IsEnabled = state.Ready && state.Enabled;
-            if (!state.AcsSessionCreate) InviteAcs.IsChecked = false;
             memberPhase = state.MemberState ?? "NONE";
             MemberFiles.IsEnabled = memberPhase == "LINKED";
             var memberDetail = state.MemberInfo;
@@ -159,15 +140,12 @@ public partial class LinkWindow : Window
             if (state.Ready && !state.Enabled) ClearInvite();
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = state.Ready;
-            PairingRequests.IsEnabled = state.Ready;
             if (!state.Ready) return;
 
             if (Tabs.SelectedIndex == 1) await BuildAgentListAsync();
             else if (Tabs.SelectedIndex == 0)
             {
                 if (await ReadListAsync("devices") is { } devices) ShowDevices(devices, state.LocalSchedules);
-                if (state.PendingCount == 0) ShowRequests(new JsonArray());
-                else if (await ReadListAsync("requests") is { } requests) ShowRequests(requests);
             }
         }
         catch (Exception error) when (IsUnavailable(error))
@@ -187,12 +165,10 @@ public partial class LinkWindow : Window
         PhoneEnabled.IsEnabled = false;
         PairingApproval.IsEnabled = false;
         Invite.IsEnabled = false;
-        InviteAcs.IsEnabled = false;
         MemberButton.IsEnabled = false;
         MemberFiles.IsEnabled = false;
         AgentList.IsEnabled = false;
         DeviceList.IsEnabled = false;
-        PairingRequests.IsEnabled = false;
     }
 
     private static async Task<JsonArray?> ReadListAsync(string operation)
@@ -219,7 +195,8 @@ public partial class LinkWindow : Window
         {
             localSchedules,
             devices = list.Select(d =>
-                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state") }),
+                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state"),
+                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"] }),
         }, LinkProtocol.Json);
         if (sig == deviceListSig) return;
         deviceListSig = sig;
@@ -247,7 +224,8 @@ public partial class LinkWindow : Window
         {
             var active = Text(device, "state") == "ACTIVE";
             var grant = Text(device, "deviceGrantId");
-            var label = Text(device, "label") ?? grant?[..8] ?? "手机";
+            var label = Text(device, "label") ?? grant?[..Math.Min(8, grant.Length)] ?? "手机";
+            var scopes = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -274,7 +252,7 @@ public partial class LinkWindow : Window
             };
             var state = new TextBlock
             {
-                Text = active ? "在线" : "不可用", FontSize = 11,
+                Text = active ? "已配对" : "不可用", FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = (Brush)Resources[active ? "LinkAccent" : "LinkSecondary"],
             };
@@ -331,21 +309,38 @@ public partial class LinkWindow : Window
                 Grid.SetColumn(unpair, 4);
                 grid.Children.Add(unpair);
             }
+            var details = new StackPanel { Margin = new Thickness(21, 4, 0, 0) };
+            if (device["lastSeenAt"] is JsonValue seen && seen.TryGetValue<long>(out var milliseconds) &&
+                milliseconds is > 0 and < 253402300800000L)
+            {
+                details.Children.Add(new TextBlock
+                {
+                    Text = "最近连接 " + DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).ToLocalTime().ToString("MM-dd HH:mm"),
+                    Style = (Style)Resources["SecondaryText"],
+                });
+            }
+            details.Children.Add(new TextBlock
+            {
+                Text = scopes.Length == 0 ? "没有可控工作区" : string.Join(Environment.NewLine,
+                    scopes.Select(scope => $"{NativeSessions.Name(scope.EngineId)} · {scope.ProjectId}")),
+                Style = (Style)Resources["SecondaryText"],
+            });
+            var row = new StackPanel();
+            row.Children.Add(grid);
+            row.Children.Add(new Expander { Header = $"手机控制 · {scopes.Length} 个工作区", Content = details,
+                Foreground = (Brush)Resources["LinkText"], Margin = new Thickness(0, 4, 0, 0) });
             DeviceList.Children.Add(new Border
             {
                 Padding = new Thickness(11, 8, 11, 8), Margin = new Thickness(0, 6, 0, 0),
                 Background = (Brush)Resources["LinkSubtle"], CornerRadius = new CornerRadius(8),
-                Child = grid,
+                Child = row,
             });
         }
     }
 
     private void OpenScheduleGrant(string deviceId, string label)
     {
-        choosingWorker = true;
-        CancelDismissal();
-        try { new LocalScheduleGrantWindow(deviceId, label) { Owner = this }.ShowDialog(); }
-        finally { choosingWorker = false; }
+        new LocalScheduleGrantWindow(deviceId, label) { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private async Task BuildAgentListAsync()
@@ -579,7 +574,7 @@ public partial class LinkWindow : Window
         pick.Click += async (_, _) =>
         {
             var chooser = new Microsoft.Win32.OpenFolderDialog { Title = "选择工作区目录" };
-            if (chooser.ShowDialog(this) != true) return;
+            if (chooser.ShowDialog(Window.GetWindow(this)) != true) return;
             await ActAsync(new("agentSet", agent.Key,
                 new JsonObject { ["project"] = chooser.FolderName }));
         };
@@ -625,7 +620,7 @@ public partial class LinkWindow : Window
             DockPanel.SetDock(sessButton, Dock.Right);
             histRow.Children.Add(histButton);
             histRow.Children.Add(sessButton);
-            sessButton.Click += (_, _) => new SessionsWindow(this, agent).Show();
+            sessButton.Click += (_, _) => new SessionsWindow(Window.GetWindow(this), agent).Show();
             histRow.Children.Add(new TextBlock
             {
                 Text = "历史会话  ", FontWeight = FontWeights.SemiBold, FontSize = 11,
@@ -795,7 +790,7 @@ public partial class LinkWindow : Window
             var messages = (reply.Data?["messages"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
             var view = new Window
             {
-                Owner = this, Title = title, Width = 560, Height = 640,
+                Owner = Window.GetWindow(this), Title = title, Width = 560, Height = 640,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
             LinkTheme.Apply(view.Resources);
@@ -849,7 +844,7 @@ public partial class LinkWindow : Window
     private void RegisterProjectPick_Click(object sender, RoutedEventArgs e)
     {
         var chooser = new Microsoft.Win32.OpenFolderDialog { Title = "选择工作区目录" };
-        if (chooser.ShowDialog(this) == true) RegisterProject.Text = chooser.FolderName;
+        if (chooser.ShowDialog(Window.GetWindow(this)) == true) RegisterProject.Text = chooser.FolderName;
     }
 
     private void RegisterExePick_Click(object sender, RoutedEventArgs e)
@@ -859,7 +854,7 @@ public partial class LinkWindow : Window
             Title = "选择引擎可执行文件", Filter = "可执行文件 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|全部 (*.*)|*.*",
             CheckFileExists = true,
         };
-        if (chooser.ShowDialog(this) == true) RegisterExe.Text = chooser.FileName;
+        if (chooser.ShowDialog(Window.GetWindow(this)) == true) RegisterExe.Text = chooser.FileName;
     }
 
     private async void RegisterSubmit_Click(object sender, RoutedEventArgs e)
@@ -1099,65 +1094,8 @@ public partial class LinkWindow : Window
             or System.ComponentModel.Win32Exception) { }
     }
 
-    private string? requestsSig;
 
-    private void ShowRequests(JsonArray requests)
-    {
-        var sig = requests.ToJsonString();
-        if (sig == requestsSig) return;
-        requestsSig = sig;
-        PairingRequests.Children.Clear();
-        foreach (var request in requests.OfType<JsonObject>())
-        {
-            var id = Text(request, "pairingRequestId");
-            if (id is null || Text(request, "state") != "PENDING") continue;
-            PairingRequests.Children.Add(new TextBlock
-            {
-                Text = (Text(request, "label") ?? "手机") + "  ·  " + Text(request, "checkWords"),
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
-            });
-            var approve = new Button { Content = "批准配对" };
-            approve.Click += async (_, _) => await ActAsync(new("approve", id));
-            var reject = new Button { Content = "拒绝" };
-            reject.Click += async (_, _) => await ActAsync(new("reject", id));
-            PairingRequests.Children.Add(approve);
-            PairingRequests.Children.Add(reject);
-        }
-    }
-
-    private async void Invite_Click(object sender, RoutedEventArgs e)
-    {
-        if (working) return;
-        working = true;
-        Invite.IsEnabled = false;
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new("invite",
-                Args: new JsonObject { ["createAcs"] = InviteAcs.IsChecked == true }));
-            if (!reply.Ok || reply.Data is not JsonObject payload)
-            {
-                InviteHelp.Text = reply.Error ?? "邀请创建失败";
-                return;
-            }
-            inviteExpires = payload["expiresAt"]?.GetValue<long>() ?? 0;
-            InviteAcs.IsChecked = false;
-            if (!IsVisible) return;
-            memberQr = null;
-            var pairingCode = payload["pairingCode"]?.GetValue<string>();
-            payload.Remove("pairingCode");
-            Qr.Source = RenderQr(payload.ToJsonString(LinkProtocol.Json));
-            QrHelp.Text = memberPhase == "LINKED"
-                ? "在 Android 或 iPhone 的 Control 中扫码。会员连接可用时支持任意网络。"
-                : "在 Android 或 iPhone 的 Control 中扫码。请连接同一个局域网。";
-            if (!string.IsNullOrEmpty(pairingCode)) QrHelp.Text += $"\n配对码 {pairingCode}";
-            QrOverlay.Visibility = Visibility.Visible;
-        }
-        catch (Exception error) when (IsUnavailable(error))
-        {
-            InviteHelp.Text = "后台暂不可用，请稍后重试。";
-        }
-        finally { working = false; Invite.IsEnabled = true; }
-    }
+    private void Invite_Click(object sender, RoutedEventArgs e) => ConnectRequested?.Invoke();
 
     private async void MemberButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1179,10 +1117,7 @@ public partial class LinkWindow : Window
 
     private void MemberFiles_Click(object sender, RoutedEventArgs e)
     {
-        choosingWorker = true;
-        CancelDismissal();
-        try { new LinkFilesWindow { Owner = this }.ShowDialog(); }
-        finally { choosingWorker = false; }
+        new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private async void ConnectionSwitch_Click(object sender, RoutedEventArgs e)
@@ -1195,7 +1130,7 @@ public partial class LinkWindow : Window
     {
         if (working) return;
         await ActAsync(new("pairingApproval",
-            Args: new JsonObject { ["required"] = PairingApproval.IsChecked == true }));
+            Args: new JsonObject { ["required"] = PairingApproval.IsChecked != true }));
     }
 
     private async Task ActAsync(LinkRequest request)
@@ -1234,7 +1169,6 @@ public partial class LinkWindow : Window
         memberQr = null;
         Qr.Source = null;
         QrOverlay.Visibility = Visibility.Collapsed;
-        inviteExpires = 0;
     }
 
     private static BitmapImage RenderQr(string payload)
@@ -1270,11 +1204,8 @@ public partial class LinkWindow : Window
         };
         var cards = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agent-gateway", "workers.d");
         if (Directory.Exists(cards)) chooser.InitialDirectory = cards;
-        choosingWorker = true;
-        CancelDismissal();
         bool selected;
-        try { selected = chooser.ShowDialog(this) == true; }
-        finally { choosingWorker = false; }
+        selected = chooser.ShowDialog(Window.GetWindow(this)) == true;
         if (!selected) return;
         try
         {

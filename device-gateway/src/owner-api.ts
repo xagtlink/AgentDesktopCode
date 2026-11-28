@@ -600,7 +600,11 @@ export async function handleOwnerRoute(
           action === 'LAUNCH' || (Array.isArray(current?.actions) && current.actions.includes(action)));
         const retained = new Set((keepsResourceActions && Array.isArray(current?.resources)
           ? current.resources as Resource[] : []).filter(resource => resource.kind === 'WORKER_LOCAL').map(resourceKey));
-        await verifyOwnerScopes(ctx, resources.filter(resource => !retained.has(resourceKey(resource))), launches);
+        const existingLaunches = keepsResourceActions && Array.isArray(current?.launchScopes)
+          && Array.isArray(current.actions) && current.actions.includes('LAUNCH') ? current.launchScopes as LaunchScope[] : [];
+        await verifyOwnerScopes(ctx, resources.filter(resource => !retained.has(resourceKey(resource))),
+          launches.filter(scope => !existingLaunches.some(old =>
+            old.backendStoreId === scope.backendStoreId && old.projectId === scope.projectId && old.engineId === scope.engineId)));
         return {
           status: 200,
           body: await ctx.auth.updateScopeResources(parts[5], text(b, 'requestId'),

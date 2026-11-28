@@ -86,6 +86,7 @@ internal sealed class LinkHost : IDisposable
     private string AttachedFile => Path.Combine(LinkProtocol.Root, "worker-cards.json");
     private readonly Dictionary<string, WorkerCard> registered = new(StringComparer.Ordinal);
     private readonly ManagedAgents managed;
+    private readonly WorkspaceAccess workspaceAccess = new();
     private readonly ConnectorSupervisor connector;
     private readonly WindowsLinkFiles fileService;
     private readonly WindowsTaskFiles taskFiles;
@@ -442,22 +443,17 @@ internal sealed class LinkHost : IDisposable
         await managed.ReconcileAsync(cancellation);
         var cap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
         var devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
-        var scopesSynced = true;
-        if (enabled)
+        var workspaceCatalog = cap?["localSource"];
+        var available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
+        foreach (var key in workspaceAccess.Pending.ToArray())
         {
-            foreach (var (deviceId, body) in DeviceScopeSync.Changes(cap?["localSource"], devices))
-            {
-                try
-                {
-                    await OwnerAsync(HttpMethod.Put, $"devices/{Uri.EscapeDataString(deviceId)}/scope", body, cancellation);
-                }
-                catch (HttpRequestException)
-                {
-                    // Re-read the catalog and grant revision on the next refresh.
-                    scopesSynced = false;
-                }
-            }
+            var agent = managed.List().FirstOrDefault(row => row.Key == key);
+            if (agent is null || !agent.Enabled) { workspaceAccess.SetPending(key, false); continue; }
+            if (ScopeFor(agent, workspaceCatalog, available) is not { } scope) continue;
+            workspaceAccess.Set(scope, true, devices);
+            workspaceAccess.SetPending(key, false);
         }
+        var scopesSynced = await SyncWorkspaceAccessAsync(available, devices, cancellation);
         var requests = await OwnerAsync(HttpMethod.Get, "pairing-requests", null, cancellation) as JsonArray;
         var member = connector.GetSnapshot();
         var message = !enabled ? "手机连接已关闭" : scopesSynced ? "后台已就绪" : "手机授权同步暂未完成";
@@ -471,7 +467,41 @@ internal sealed class LinkHost : IDisposable
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
             cap?["localSchedules"]?.GetValue<bool>() == true,
-            member.Qr);
+            member.Qr, member.SignedIn);
+    }
+
+    private async Task<bool> SyncWorkspaceAccessAsync(IReadOnlySet<LaunchScope> available, JsonArray? devices, CancellationToken cancellation)
+    {
+        var selected = workspaceAccess.Read(devices);
+        var synced = true;
+        foreach (var (deviceId, body) in DeviceScopeSync.Changes(selected, available, devices))
+        {
+            try
+            {
+                await OwnerAsync(HttpMethod.Put, $"devices/{Uri.EscapeDataString(deviceId)}/scope", body, cancellation);
+            }
+            catch (HttpRequestException)
+            {
+                // Refresh retries against the newest grant revision.
+                synced = false;
+            }
+        }
+        return synced;
+    }
+
+    private static LaunchScope? ScopeFor(ManagedAgent agent, JsonNode? source, IReadOnlySet<LaunchScope> available)
+    {
+        var store = agent.BackendStoreId;
+        if (store is null)
+        {
+            if (agent.ConnectionId is null || source is not JsonObject catalog) return null;
+            var backends = catalog["backends"] is JsonArray list ? list.OfType<JsonObject>() : [catalog];
+            store = backends.FirstOrDefault(row => row["connectionId"]?.GetValue<string>() == agent.ConnectionId)
+                ?["backendStoreId"]?.GetValue<string>();
+        }
+        var project = ManagedAgents.ProjectId(agent.Project);
+        return available.FirstOrDefault(scope => scope.BackendStoreId == store &&
+            scope.EngineId == agent.Engine && scope.ProjectId == project);
     }
 
     private static string MemberStateName(ConnectorSupervisor.Phase phase) => phase switch
@@ -657,7 +687,17 @@ internal sealed class LinkHost : IDisposable
 
     private async Task<LinkReply> HandleAsync(LinkRequest request, CancellationToken cancellation)
     {
-        if (request.Operation == "status") return new(true, Data: JsonSerializer.SerializeToNode(status, LinkProtocol.Json));
+        if (request.Operation == "status")
+        {
+            var account = connector.GetSnapshot();
+            return new(true, Data: JsonSerializer.SerializeToNode(status with
+            {
+                MemberState = MemberStateName(account.Phase),
+                MemberSignedIn = account.SignedIn,
+                MemberInfo = account.UserCode ?? account.Detail ?? status.MemberInfo,
+                MemberQr = account.Qr,
+            }, LinkProtocol.Json));
+        }
         if (request.Operation == "localUsage")
         {
             var days = request.Id == "7" ? 7 : 1;
@@ -787,6 +827,44 @@ internal sealed class LinkHost : IDisposable
                         ssArgs["requestKey"]?.GetValue<string>(), cancellation));
                 case "devices":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
+                case "workspaceAccess" or "setWorkspaceAccess" or "cancelDiscoveredWorkspace":
+                {
+                    var capability = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
+                    var source = capability?["localSource"];
+                    var deviceRows = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
+                    var available = LaunchScopes.FromCatalog(source).ToHashSet();
+                    var synced = true;
+                    if (request.Operation == "cancelDiscoveredWorkspace" && request.Id is { } pendingKey)
+                    {
+                        workspaceAccess.SetPending(pendingKey, false);
+                        var target = managed.List().FirstOrDefault(row => row.Key == pendingKey);
+                        if (target is not null && ScopeFor(target, source, workspaceAccess.Read(deviceRows)) is { } committed)
+                            workspaceAccess.Set(committed, false, deviceRows);
+                        synced = await SyncWorkspaceAccessAsync(available, deviceRows, cancellation);
+                    }
+                    if (request.Operation == "setWorkspaceAccess")
+                    {
+                        var scope = request.Args?["scope"]?.Deserialize<LaunchScope>(LinkProtocol.Json);
+                        var permitted = request.Args?["enabled"]?.GetValue<bool>();
+                        if (scope is null || permitted is null || (permitted.Value && !available.Contains(scope)))
+                            return new(false, "此工作区的 Worker 已离线，请刷新后重试。");
+                        workspaceAccess.Set(scope, permitted.Value, deviceRows);
+                        synced = await SyncWorkspaceAccessAsync(available, deviceRows, cancellation);
+                    }
+                    return new(true, Data: JsonSerializer.SerializeToNode(new
+                    {
+                        source, available, selected = workspaceAccess.Read(deviceRows), pending = workspaceAccess.Pending, synced,
+                    }, LinkProtocol.Json));
+                }
+                case "enableDiscoveredWorkspace":
+                {
+                    if (workspaceAccess.Pending.Count >= 100) return new(false, "等待启动的工作区已达到上限。");
+                    var workspaceDirectory = request.Args?["directory"]?.GetValue<string>() ?? "";
+                    var discoveredEngine = request.Args?["engine"]?.GetValue<string>() ?? "";
+                    var key = managed.IncludeWorkspace(discoveredEngine, workspaceDirectory);
+                    workspaceAccess.SetPending(key, true);
+                    return new(true);
+                }
                 case "localScheduleGrant" or "setLocalScheduleGrant":
                     return await LocalScheduleGrantRequests.HandleAsync(request, OwnerAsync, cancellation);
                 case "requests":
@@ -797,6 +875,7 @@ internal sealed class LinkHost : IDisposable
                         return new(false, "配对请求无效");
                     await OwnerAsync(HttpMethod.Post, $"pairing-requests/{id}/decisions",
                         new { approve = request.Operation == "approve" }, cancellation);
+                    status = status with { PendingCount = Math.Max(0, status.PendingCount - 1) };
                     return new(true);
                 case "revokeDevice" when request.Id is { Length: > 0 and < 129 } deviceId &&
                     deviceId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'):
@@ -824,12 +903,19 @@ internal sealed class LinkHost : IDisposable
                     status = status with { Enabled = enabled, Message = enabled ? "后台已就绪" : "手机连接已关闭" };
                     return new(true);
                 case "invite" when enabled:
+                    if (connector.GetSnapshot().SignedIn)
+                        return new(false, "已登录会员，请在手机上登录同一账号。");
                     // Same contract as Agent Link Mac: explicit availability-
                     // filtered launch scopes, LAUNCH iff the set is non-empty.
-                    var inviteCap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
-                    var scopes = LaunchScopes.FromCatalog(inviteCap?["localSource"]);
+                    var readCapabilities = OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
+                    var readDevices = OwnerAsync(HttpMethod.Get, "devices", null, cancellation);
+                    await Task.WhenAll(readCapabilities, readDevices);
+                    var inviteCap = await readCapabilities;
+                    var paired = await readDevices as JsonArray;
+                    var selected = workspaceAccess.Read(paired);
+                    var scopes = LaunchScopes.FromCatalog(inviteCap?["localSource"]).Where(selected.Contains).ToArray();
                     var actions = new List<string> { "OBSERVE", "CONTROL", "INTERACT", "APPROVE" };
-                    if (scopes.Count > 0)
+                    if (scopes.Length > 0)
                     {
                         actions.AddRange(["LAUNCH", "COLLABORATE", "ADOPT"]);
                         if (inviteCap?["nativeLocalHandoffs"]?.GetValue<bool>() == true &&
@@ -844,14 +930,11 @@ internal sealed class LinkHost : IDisposable
                             if (!actions.Contains(action)) actions.Add(action);
                     }
                     var invitation = await OwnerAsync(HttpMethod.Post, "pairing-invitations",
-                        new { requestId = "win-link-" + Guid.NewGuid().ToString("N"),
+                        new { requestId = Guid.NewGuid().ToString("N"),
                             resources = Array.Empty<string>(), launchScopes = scopes, actions }, cancellation);
                     if (invitation is JsonObject payload)
                     {
                         payload.Remove("certificatePem");
-                        var member = connector.GetSnapshot();
-                        if (member.Route is { } route)
-                            RelayContract.TryInjectRelay(payload, route, inviteCap);
                     }
                     return new(true, Data: invitation);
                 case "memberLogin":

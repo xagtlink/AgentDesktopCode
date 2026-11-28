@@ -28,7 +28,7 @@ internal sealed class ManagedAgents : IDisposable
         string? Executable, string? Model, bool SkipPermissions, bool Enabled,
         // "cc" forces the cc-switch proxy route, "official" forces the
         // engine's own login/config; null = auto (cc when attached).
-        string? Provider = null);
+        string? Provider = null, bool WorkspaceOnly = false);
     private sealed record Registry(List<Entry> Agents, List<string>? DisabledStores = null);
 
     private sealed class Child
@@ -36,6 +36,7 @@ internal sealed class ManagedAgents : IDisposable
         internal OwnedProcess? Process;
         internal int Port;
         internal string Token = "";
+        internal string? StoreId;
         internal bool Registered;
         internal DateTimeOffset NextSpawn;
         internal string? Detail;
@@ -55,6 +56,7 @@ internal sealed class ManagedAgents : IDisposable
     private readonly HttpClient sessionClient = new(new SocketsHttpHandler { UseProxy = false })
         { Timeout = TimeSpan.FromSeconds(8) };
     private readonly Dictionary<string, Child> children = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> savedStoreIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (CcSwitch.Route? Route, DateTimeOffset Expires)> routeViews = new();
     private List<Entry> entries = [];
     private bool gatewayUp;
@@ -102,7 +104,24 @@ internal sealed class ManagedAgents : IDisposable
         return new(e.Key, e.Engine, e.Project, e.Executable, e.Model, e.SkipPermissions, e.Enabled,
             running, running ? "managed-" + e.Key : null, detail,
             c?.CcRoute?.RouteName,
-            available?.Models ?? c?.CcRoute?.Models, e.Provider, RouteAvailable(available));
+            available?.Models ?? c?.CcRoute?.Models, e.Provider, RouteAvailable(available), c?.StoreId ?? ReadStoreId(e.Key));
+    }
+
+    private string? ReadStoreId(string key)
+    {
+        if (savedStoreIds.TryGetValue(key, out var cached)) return cached;
+        try
+        {
+            using var ledger = File.OpenRead(Path.Combine(stateRoot, key, "ledger.json"));
+            using var reader = new StreamReader(ledger);
+            var head = new char[512];
+            var count = reader.ReadBlock(head);
+            // Worker ledger headers put the stable store ID before task data.
+            var match = System.Text.RegularExpressions.Regex.Match(new string(head, 0, count),
+                @"""storeId""\s*:\s*""([A-Za-z0-9._-]{1,128})""");
+            return savedStoreIds[key] = match.Success ? match.Groups[1].Value : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private CcSwitch.Route? RouteView(string engine)
@@ -118,7 +137,7 @@ internal sealed class ManagedAgents : IDisposable
     private static bool RouteAvailable(CcSwitch.Route? route) => route is { BaseUrl: not null, Token: not null };
 
     internal Entry Add(string engine, string? executable, string project,
-        string? model, bool skipPermissions, bool enabled = true)
+        string? model, bool skipPermissions, bool enabled = true, bool workspaceOnly = false)
     {
         if (!EngineShape.IsMatch(engine)) throw new IOException("引擎名无效：" + engine);
         project = Path.GetFullPath(project);
@@ -138,7 +157,7 @@ internal sealed class ManagedAgents : IDisposable
         var entry = new Entry(engine + "-" + Convert.ToHexStringLower(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
             engine, project, executable, string.IsNullOrWhiteSpace(model) ? null : model.Trim(),
-            skipPermissions, enabled);
+            skipPermissions, enabled, WorkspaceOnly: workspaceOnly);
         var next = entries.Select(e => enabled && e.Enabled && SameEngine(e, entry)
             ? e with { Enabled = false } : e).Append(entry).ToList();
         foreach (var displaced in entries.Where(e => enabled && e.Enabled && SameEngine(e, entry)))
@@ -232,7 +251,19 @@ internal sealed class ManagedAgents : IDisposable
     }
 
     private static bool SameEngine(Entry one, Entry other) =>
+        !one.WorkspaceOnly && !other.WorkspaceOnly &&
         string.Equals(one.Engine, other.Engine, StringComparison.OrdinalIgnoreCase);
+
+    internal string IncludeWorkspace(string engine, string project)
+    {
+        if (engine is not ("claude" or "codex")) throw new IOException("此 Agent 暂无可自动配置的 Windows Worker。");
+        if (!Path.IsPathFullyQualified(project)) throw new IOException("工作区目录无效。");
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project));
+        var matching = entries.FirstOrDefault(row => row.Enabled && row.Engine == engine &&
+            string.Equals(Path.TrimEndingDirectorySeparator(row.Project), full, StringComparison.OrdinalIgnoreCase));
+        if (matching is not null) return matching.Key;
+        return Add(engine, null, full, null, skipPermissions: false, workspaceOnly: true).Key;
+    }
 
     private void EnsureIdle(Entry entry)
     {
@@ -441,7 +472,13 @@ internal sealed class ManagedAgents : IDisposable
                     $"http://127.0.0.1:{port}/local/v1/identity");
                 request.Headers.Authorization = new("Bearer", child.Token);
                 using var response = await probe.SendAsync(request, timeout.Token);
-                if (response.IsSuccessStatusCode) break;
+                if (response.IsSuccessStatusCode)
+                {
+                    var view = JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+                    child.StoreId = view?["storeId"]?.GetValue<string>();
+                    savedStoreIds[entry.Key] = child.StoreId;
+                    break;
+                }
             }
             catch (HttpRequestException) { }
             await Task.Delay(300, timeout.Token);

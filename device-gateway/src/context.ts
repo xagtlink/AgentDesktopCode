@@ -96,7 +96,7 @@ export interface GatewayAuth {
    *  member pairing already carries this request's fingerprint. Lets a
    *  consumed pair ticket's retry skip a second introspection. */
   memberRequestExists?(body: JsonObject): MaybePromise<boolean>;
-  /** LAN Bonjour-discovered pairing — always PENDING until owner approval. */
+  /** LAN pairing by invitation proof or explicit owner approval. */
   discoveryRequest?(body: JsonObject): MaybePromise<JsonObject>;
   /** GET /personal/v1/pairing-requests/{id} (bearer = polling secret). */
   observePairing(rid: string, poll: string): MaybePromise<JsonObject>;

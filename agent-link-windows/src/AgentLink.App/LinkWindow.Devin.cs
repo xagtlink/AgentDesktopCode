@@ -13,7 +13,7 @@ public partial class LinkWindow
     {
         var dialog = new Window
         {
-            Owner = this, Title = "Devin Local", Width = 540, MinWidth = 410,
+            Owner = Window.GetWindow(this), Title = "Devin Local", Width = 540, MinWidth = 410,
             SizeToContent = SizeToContent.Height, MaxHeight = 680,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
@@ -47,8 +47,8 @@ public partial class LinkWindow
         var status = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
-            Style = (Style)dialog.Resources["SecondaryText"],
         };
+        status.SetResourceReference(ForegroundProperty, "LinkSecondary");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         panel.Children.Add(status);
         var response = new TextBox
@@ -136,9 +136,7 @@ public partial class LinkWindow
             if (!active) await RunAsync(new("devinStatus"), status.Text);
         };
         dialog.Closed += (_, _) => closed.Cancel();
-        choosingWorker = true;
-        try { dialog.ShowDialog(); }
-        finally { choosingWorker = false; }
+        dialog.ShowDialog();
     }
 
     private static string Label(JsonObject row)

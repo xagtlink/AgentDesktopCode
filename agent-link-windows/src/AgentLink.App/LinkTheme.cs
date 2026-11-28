@@ -25,6 +25,9 @@ internal static class LinkTheme
         SetBrush(resources, "LinkOnAccent", dark ? "#102841" : "#FFFFFF", SystemColors.HighlightTextColor);
         SetBrush(resources, "LinkReady", dark ? "#75D7AA" : "#13764E", SystemColors.WindowTextColor);
         SetBrush(resources, "LinkWarn", dark ? "#FF9E8A" : "#B3261E", SystemColors.WindowTextColor);
+        SetBrush(resources, "LinkSwitchOff", "#82858D", SystemColors.GrayTextColor);
+        SetBrush(resources, "LinkSwitchOn", dark ? "#F88638" : "#DF5D05", SystemColors.HighlightColor);
+        SetBrush(resources, "LinkSwitchThumb", "#FFFFFF", SystemColors.HighlightTextColor);
     }
 
     private static void SetBrush(ResourceDictionary resources, string key, string color, Color contrastColor)

@@ -7,7 +7,7 @@ using System.Windows.Threading;
 
 namespace AgentLink;
 
-public partial class ConfigurationWindow : Window
+public partial class ConfigurationWindow : UserControl
 {
     private sealed record ProviderChoice(string Label, string? Value);
     private sealed record WorkspaceRow(ManagedAgent Agent, string Heading, string Description);
@@ -27,8 +27,6 @@ public partial class ConfigurationWindow : Window
         this.call = call;
         this.openPhone = openPhone;
         LinkTheme.Apply(Resources);
-        Activated += (_, _) => LinkTheme.Apply(Resources);
-        Closing += (_, e) => { e.Cancel = true; Hide(); };
         IsVisibleChanged += (_, _) => { if (IsVisible) refresh.Start(); else refresh.Stop(); };
         refresh.Tick += async (_, _) =>
         {
@@ -44,9 +42,6 @@ public partial class ConfigurationWindow : Window
 
     internal async Task OpenAsync(string? key = null, bool register = false)
     {
-        if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
         var change = register || key is not null && key != editing?.Key;
         if (busy || change && !MayDiscard()) return;
         await RunAsync(async () =>
@@ -160,7 +155,7 @@ public partial class ConfigurationWindow : Window
         || EnabledWorkspace.IsChecked == true || Engine.Text != "claude"
         : editing is { } agent && Changes(agent).Count > 0;
 
-    private bool MayDiscard() => !HasEdits() || MessageBox.Show(this, "放弃当前表单中尚未应用的修改？",
+    private bool MayDiscard() => !HasEdits() || MessageBox.Show(Window.GetWindow(this), "放弃当前表单中尚未应用的修改？",
         "Agent Link", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
 
     private void Selection_Changed(object sender, SelectionChangedEventArgs e)
@@ -191,7 +186,7 @@ public partial class ConfigurationWindow : Window
     {
         var chooser = new Microsoft.Win32.OpenFolderDialog { Title = "选择工作区目录" };
         if (Directory.Exists(Project.Text)) chooser.InitialDirectory = Project.Text;
-        if (chooser.ShowDialog(this) == true) Project.Text = chooser.FolderName;
+        if (chooser.ShowDialog(Window.GetWindow(this)) == true) Project.Text = chooser.FolderName;
     }
 
     private void Executable_Click(object sender, RoutedEventArgs e)
@@ -201,7 +196,7 @@ public partial class ConfigurationWindow : Window
             Title = "选择引擎可执行文件", Filter = "Windows 命令 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat",
             CheckFileExists = true,
         };
-        if (chooser.ShowDialog(this) == true) Executable.Text = chooser.FileName;
+        if (chooser.ShowDialog(Window.GetWindow(this)) == true) Executable.Text = chooser.FileName;
     }
 
     private async void Apply_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
@@ -255,7 +250,7 @@ public partial class ConfigurationWindow : Window
 
     private async void Remove_Click(object sender, RoutedEventArgs e)
     {
-        if (busy || editing is not { } agent || MessageBox.Show(this, "移除此工作区的注册？目录中的文件会保留。",
+        if (busy || editing is not { } agent || MessageBox.Show(Window.GetWindow(this), "移除此工作区的注册？目录中的文件会保留。",
             "Agent Link", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         await RunAsync(async () =>
         {
@@ -272,7 +267,7 @@ public partial class ConfigurationWindow : Window
         {
             Title = "接入 Worker 注册卡", Filter = "Worker 注册卡 (*.json)|*.json", CheckFileExists = true,
         };
-        if (chooser.ShowDialog(this) != true) return;
+        if (chooser.ShowDialog(Window.GetWindow(this)) != true) return;
         await RunAsync(async () =>
         {
             var reply = await call(new("worker", chooser.FileName));
@@ -294,7 +289,7 @@ public partial class ConfigurationWindow : Window
                 SetNotice(key.Error ?? peers.Error ?? "此电脑的交接密钥暂不可用。", error: true);
                 return;
             }
-            new HandoffPeersWindow(call, publicKey, directory) { Owner = this }.ShowDialog();
+            new HandoffPeersWindow(call, publicKey, directory) { Owner = Window.GetWindow(this) }.ShowDialog();
         });
     }
 
@@ -308,7 +303,7 @@ public partial class ConfigurationWindow : Window
                 SetNotice(reply.Error ?? "暂时无法查看交接恢复。", error: true);
                 return;
             }
-            new HandoffRecoveryWindow(call, view) { Owner = this }.ShowDialog();
+            new HandoffRecoveryWindow(call, view) { Owner = Window.GetWindow(this) }.ShowDialog();
         });
     }
 
@@ -322,7 +317,7 @@ public partial class ConfigurationWindow : Window
                 SetNotice(reply.Error ?? "暂时读不到云任务授权。", error: true);
                 return;
             }
-            new CloudLaunchWindow(call, directory) { Owner = this }.ShowDialog();
+            new CloudLaunchWindow(call, directory) { Owner = Window.GetWindow(this) }.ShowDialog();
             SetNotice(null);
         });
     }
@@ -330,7 +325,7 @@ public partial class ConfigurationWindow : Window
     private void ScheduleTransfer_Click(object sender, RoutedEventArgs e)
     {
         if (busy) return;
-        new ScheduleTransferWindow(call) { Owner = this }.ShowDialog();
+        new ScheduleTransferWindow(call) { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private async Task RunAsync(Func<Task> action)

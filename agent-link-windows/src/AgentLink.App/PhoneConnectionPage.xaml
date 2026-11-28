@@ -1,0 +1,88 @@
+<UserControl x:Class="AgentLink.PhoneConnectionPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:AgentLink">
+    <UserControl.Resources>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="15"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="CardHeading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="PageAction" TargetType="Button">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="MinHeight" Value="30"/>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="25,21,25,24">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="已配对手机" Style="{StaticResource PageAction}" Click="Phones_Click"/>
+                <TextBlock Text="连接手机" FontSize="24" FontWeight="SemiBold"/>
+            </DockPanel>
+            <TextBlock x:Name="Computer" Margin="0,5,0,0" Style="{StaticResource Hint}" Text="正在连接本机后台…"/>
+            <Grid Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="DownloadCard" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="下载 Control App" Style="{StaticResource CardHeading}" TextAlignment="Center"/>
+                        <TextBlock Text="Android · 用手机系统相机扫码" Style="{StaticResource Hint}" TextAlignment="Center" Margin="0,4,0,0"/>
+                        <local:PairingQr x:Name="DownloadQr" Margin="0,8" Width="246" Height="246"
+                                         AutomationProperties.Name="Control App 下载二维码"/>
+                        <Button Content="下载 Android 安装包 ↗" Style="{StaticResource PageAction}" HorizontalAlignment="Center" Click="Download_Click"/>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="PairCard" Grid.Column="2" Style="{StaticResource Card}" Background="{DynamicResource LinkSubtle}">
+                    <StackPanel>
+                        <TextBlock Text="配对这台电脑" Style="{StaticResource CardHeading}" TextAlignment="Center"/>
+                        <TextBlock x:Name="PairHint" Style="{StaticResource Hint}" TextAlignment="Center" Margin="0,4,0,0"/>
+                        <Grid x:Name="CodeFrame" Width="246" Height="246" Margin="0,8" HorizontalAlignment="Center">
+                            <local:PairingQr x:Name="InviteQr" AutomationProperties.Name="本机配对二维码"/>
+                            <TextBlock x:Name="CodeStatus" Style="{StaticResource Hint}" TextAlignment="Center"
+                                       VerticalAlignment="Center" Margin="8" AutomationProperties.LiveSetting="Polite"/>
+                        </Grid>
+                        <TextBlock x:Name="MemberHint" Text="在手机的 Control 登录同一账号，这台电脑会自动出现在设备列表。"
+                                   Style="{StaticResource Hint}" TextAlignment="Center" Margin="6,16" Visibility="Collapsed"/>
+                        <TextBlock x:Name="Expiry" Style="{StaticResource Hint}" TextAlignment="Center"/>
+                        <WrapPanel HorizontalAlignment="Center" Margin="0,6,0,0">
+                            <Button x:Name="Renew" Content="刷新配对码" Style="{StaticResource PageAction}" Click="Renew_Click"/>
+                            <Button x:Name="Copy" Content="复制邀请" Style="{StaticResource PageAction}" Click="Copy_Click" Margin="6,0,0,0" IsEnabled="False"/>
+                            <Button x:Name="Member" Content="会员信息" Style="{StaticResource PageAction}" Click="Member_Click" Visibility="Collapsed"/>
+                        </WrapPanel>
+                        <TextBlock x:Name="TypedCode" Style="{StaticResource Hint}" FontFamily="Consolas" TextAlignment="Center" Margin="0,5,0,0"/>
+                        <CheckBox x:Name="Acs" Content="允许这部手机创建和交接 ACS 会话" Margin="0,8,0,0"
+                                  HorizontalAlignment="Center" Visibility="Collapsed" Click="Renew_Click"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <Border x:Name="ApprovalPreference" Style="{StaticResource Card}" Margin="0,14,0,0">
+                <DockPanel>
+                    <CheckBox x:Name="AutoApprove" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"
+                              AutomationProperties.Name="自动批准配对" Click="Approval_Click"/>
+                    <StackPanel>
+                        <TextBlock Text="自动批准配对" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="ApprovalHint" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <StackPanel x:Name="RequestsSection" Margin="0,16,0,0">
+                <TextBlock Text="待批准的请求" Style="{StaticResource CardHeading}"/>
+                <StackPanel x:Name="Requests" Margin="0,4,0,0"/>
+            </StackPanel>
+            <TextBlock x:Name="Notice" Style="{StaticResource Hint}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace AgentLink;
 
@@ -38,6 +39,15 @@ internal static class EngineBadge
 
     internal static FrameworkElement Tile(string? engine, Brush stroke, double size = 26)
     {
+        if (engine is "claude-desktop" or "codex-desktop")
+        {
+            var asset = engine == "claude-desktop" ? "ClaudeDesktop.png" : "CodexDesktop.png";
+            return new Image
+            {
+                Width = size, Height = size,
+                Source = new BitmapImage(new Uri("pack://application:,,,/Assets/" + asset)),
+            };
+        }
         var color = stroke is SolidColorBrush b ? b.Color : Colors.Gray;
         return new Border
         {

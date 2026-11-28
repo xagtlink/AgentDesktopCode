@@ -519,15 +519,15 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth).toEqual([]);
   });
 
-  it('discovery without proof → 403 PAIRING_INVITATION_REQUIRED', async () => {
+  it('passes a nearby discovery request through to the gateway approval policy', async () => {
     const ctx = fakeCtx({ withLocalTasks: false });
     ctx.auth.discoveryRequest = () => ({ pairingRequestId: 'pr-d', state: 'PENDING' });
     const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
       pairingRequestId: 'pr-d', discovery: true, installationId: 'inst-1',
       label: 'iPhone', pollingSecretHash: 'h'.repeat(64),
     }));
-    expect(res.status).toBe(403);
-    expect((res.body as JsonObject).code).toBe('PAIRING_INVITATION_REQUIRED');
+    expect(res.status).toBe(202);
+    expect((res.body as JsonObject).state).toBe('PENDING');
   });
 
   it('member pairing without local tasks → 409 LOCAL_SOURCE_NOT_CONFIGURED', async () => {

@@ -263,16 +263,13 @@ const ticketPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonOb
 
 /**
  * LAN discovery pairing — the Bonjour-discovered phone has no sealed invite.
- * Whether the tap on 配对 is itself the owner's intent (auto-approve, the
- * product default) or must wait for an explicit owner decision (PENDING)
- * is governed by the pairing-approval setting, not this route; the approved
- * scope is the same local catalog either way. Only the public listener
+ * A request without an invitation proof can only wait for an owner decision
+ * when manual approval is enabled. Only the public listener
  * honors `discovery` — the relay ingress always carries member attestation
  * and rejects it.
  */
 const discoveryPairing = async (ctx: GatewayContext, b: JsonObject): Promise<JsonObject> => {
   if (b.discovery !== true || b.member !== undefined || b.inviteId !== undefined || b.inviteSecret !== undefined) fail('INVALID_REQUEST', 400);
-  if (b.pairingCodeProof === undefined) fail('PAIRING_INVITATION_REQUIRED', 403);
   if (ctx.auth.discoveryRequest === undefined) fail('OPERATION_NOT_ALLOWED', 403);
   return ctx.auth.discoveryRequest(b);
 };

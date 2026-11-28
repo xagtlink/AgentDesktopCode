@@ -523,6 +523,31 @@ describe('LAN discovery invitations', () => {
     expect(deviceRecord(issued.deviceGrantId as string).launchScopes).toEqual([launch('macos')]);
   });
 
+  it('requires the desktop decision for unproven discovery when auto-approval is off', () => {
+    devices.setPairingApprovalRequired(true);
+    const poll = secret();
+    const body = { ...discoveryBody('cert-fp-1', '', next('pr'), poll), pairingCodeProof: undefined };
+    const { pairingRequestId } = body;
+    expect(devices.discoveryRequest(body)).toMatchObject({ state: 'PENDING' });
+    expect(devices.discoveryRequest(body)).toMatchObject({ state: 'PENDING' });
+    expectFail(() => devices.redeem(pairingRequestId, poll, 'manual-redemption'), 'PAIRING_NOT_APPROVED', 409);
+    expect(devices.decide(pairingRequestId, true)).toMatchObject({ state: 'APPROVED' });
+    expect(devices.redeem(pairingRequestId, poll, 'manual-redemption').deviceGrantId).toEqual(expect.any(String));
+    const rejected = { ...body, pairingRequestId: next('pr') };
+    devices.discoveryRequest(rejected);
+    expect(devices.decide(rejected.pairingRequestId, false)).toMatchObject({ state: 'REJECTED' });
+  });
+
+  it('applies the manual setting to typed discovery and leaves QR scanning automatic', () => {
+    devices.setPairingApprovalRequired(true);
+    const typed = invite();
+    const body = discoveryBody('cert-fp-1', String(typed.pairingCode));
+    expect(devices.discoveryRequest(body)).toMatchObject({ state: 'PENDING' });
+    const scanned = invite();
+    expect(requestPairing(scanned)).toMatchObject({ state: 'APPROVED' });
+    expect(devices.decide(body.pairingRequestId, true)).toMatchObject({ state: 'APPROVED' });
+  });
+
   it('rejects a proof made for a different certificate and for a used QR', () => {
     devices.setPairingApprovalRequired(false);
     const inv = invite();
@@ -536,7 +561,7 @@ describe('LAN discovery invitations', () => {
 
 function legacyPending(rid: string, poll: string) {
   // Pre-upgrade requests can still be rejected, expire or be redeemed by
-  // their existing decision. New discovery never creates pending records.
+  // their existing decision.
   const view = requestPairing(invite(), rid, poll);
   const record = store.get<Pairing>('pairing', rid)!;
   store.put('pairing', rid, { ...record, state: 'PENDING' });

@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/AgentLink.ico" />
+    <Resource Include="Assets/ClaudeDesktop.png;Assets/CodexDesktop.png" />
+    <None Update="NativeSessions.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <ProjectReference Include="../AgentLink.Contracts/AgentLink.Contracts.csproj" />
     <PackageReference Include="QRCoder" Version="1.7.0" />

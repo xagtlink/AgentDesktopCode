@@ -37,14 +37,10 @@ public partial class TrayMenuWindow : Window
         ["next"] = Parse("M9,5 L16,12 L9,19"),
     };
 
-    private static readonly HashSet<string?> ClosesBefore =
-        ["open", "openMain", "openAgents", "openSettings", "inviteQr", "inviteCopy", "workerPick", "exit"];
-
     private readonly Func<TrayMenuEntry, Task> dispatch;
     private readonly DispatcherTimer dismiss = new() { Interval = TimeSpan.FromMilliseconds(160) };
     private readonly List<(string Title, IReadOnlyList<TrayMenuEntry> Items)> navigation = [];
     private IReadOnlyList<TrayMenuEntry> configuration = [];
-    private IReadOnlyList<TrayMenuEntry> usage = TrayMenuModel.BuildUsage(null);
     private bool dispatching;
 
     internal TrayMenuWindow(IReadOnlyList<TrayMenuEntry> entries, Func<TrayMenuEntry, Task> dispatch)
@@ -52,16 +48,6 @@ public partial class TrayMenuWindow : Window
         InitializeComponent();
         this.dispatch = dispatch;
         LinkTheme.Apply(Resources);
-        ConfigTab.Checked += (_, _) => SelectPage();
-        UsageTab.Checked += async (_, _) =>
-        {
-            SelectPage();
-            await ReadUsageAsync();
-        };
-        UsageRange.SelectionChanged += async (_, _) =>
-        {
-            if (UsageTab.IsChecked == true) await ReadUsageAsync();
-        };
         Closing += (_, e) => { e.Cancel = true; Hide(); };
         Deactivated += (_, _) => dismiss.Start();
         Activated += (_, _) => { dismiss.Stop(); LinkTheme.Apply(Resources); };
@@ -75,68 +61,20 @@ public partial class TrayMenuWindow : Window
             if (e.Key == Key.Escape) { e.Handled = true; GoBack(); }
         };
         configuration = entries;
-        ConfigTab.IsChecked = true;
     }
 
-    internal void OpenRoot()
-    {
-        ConfigTab.IsChecked = true;
-        SelectPage();
-    }
-
-    internal void ShowConfiguration(IReadOnlyList<TrayMenuEntry> entries, bool resetNavigation = false)
+    internal void ShowEntries(IReadOnlyList<TrayMenuEntry> entries, bool resetNavigation = true)
     {
         configuration = entries;
         if (resetNavigation) navigation.Clear();
-        if (ConfigTab.IsChecked == true && navigation.Count == 0) RenderActive();
-    }
-
-    internal void ShowUsage(UsageSnapshot? snapshot, string? range)
-    {
-        if (range != SelectedUsageRange) return;
-        usage = TrayMenuModel.BuildUsage(snapshot);
-        if (UsageTab.IsChecked == true) RenderActive();
-    }
-
-    private string SelectedUsageRange => UsageRange.SelectedIndex == 1 ? "7" : "1";
-
-    private async Task ReadUsageAsync()
-    {
-        ShowUsage(null, SelectedUsageRange);
-        await dispatch(new(TrayMenuEntryKind.Item, "", Action: "usage", Id: SelectedUsageRange));
-    }
-
-    internal void SetFeedback(string? message)
-    {
-        Feedback.Text = message;
-        Feedback.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void SelectPage()
-    {
-        navigation.Clear();
-        SetFeedback(null);
-        UsageCaption.Visibility = UsageTab.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        RenderActive();
+        if (navigation.Count == 0) RenderActive();
     }
 
     private void RenderActive()
     {
         if (navigation.Count > 0) Render(navigation[^1].Items, navigation[^1].Title);
-        else Render(UsageTab.IsChecked == true ? usage : configuration, null);
+        else Render(configuration, null);
     }
-
-    private async void Main_Click(object sender, RoutedEventArgs e) =>
-        await DispatchAsync(new(TrayMenuEntryKind.Item, "", Action: "openMain"));
-
-    private async void Refresh_Click(object sender, RoutedEventArgs e)
-    {
-        if (UsageTab.IsChecked == true) await ReadUsageAsync();
-        else await DispatchAsync(new(TrayMenuEntryKind.Item, "", Action: "refresh"));
-    }
-
-    private async void Exit_Click(object sender, RoutedEventArgs e) =>
-        await DispatchAsync(new(TrayMenuEntryKind.Item, "", Action: "exit"));
 
     private void GoBack()
     {
@@ -274,10 +212,9 @@ public partial class TrayMenuWindow : Window
 
     private async Task DispatchAsync(TrayMenuEntry entry)
     {
-        if (dispatching && entry.Action != "openMain") return;
-        if (ClosesBefore.Contains(entry.Action)) Hide();
+        if (dispatching) return;
+        Hide();
         dispatching = true;
-        SetFeedback(null);
         try { await dispatch(entry); }
         finally { dispatching = false; }
     }

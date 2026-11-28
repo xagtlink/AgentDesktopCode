@@ -60,6 +60,7 @@ export const IDLE_TTL = 7 * 86_400_000;
 
 const MAX_ACTIVE_DEVICES = 4;
 const MAX_PENDING_INVITES = 4;
+const MAX_PENDING_DISCOVERY = 8;
 const DEVICE_HISTORY_LIMIT = 128;
 const SCOPE_HISTORY_LIMIT = 128;
 const SCOPE_RESOURCE_LIMIT = 100;
@@ -376,6 +377,10 @@ export class Devices {
   // -------------------------------------------------------------------------
 
   request(body: Json): Json {
+    return this.requestInvitation(body, false);
+  }
+
+  private requestInvitation(body: Json, needsApproval: boolean): Json {
     const rid = text(body, 'pairingRequestId');
     const inviteId = text(body, 'inviteId');
     const poll = text(body, 'pollingSecretHash');
@@ -399,11 +404,9 @@ export class Devices {
         return this.pairingView(previous);
       }
       if (i.requestId != null) fail('INVITATION_BOUND', 409);
-      // Possession of the invite secret IS the owner's approval — the QR the
-      // owner just generated is the consent surface, so invite pairing always
-      // skips PENDING regardless of the discovery-approval toggle. The
-      // active-device cap still applies.
-      this.requireDeviceSlot();
+      // App scans always approve. A code presented by the nearby-device flow
+      // can also require an explicit decision, depending on the owner setting.
+      if (!needsApproval) this.requireDeviceSlot();
       i.requestId = rid;
       this.putScope('invite', i.id, i);
       const p: Pairing = {
@@ -414,7 +417,7 @@ export class Devices {
         pollHash: poll,
         fingerprint: fp,
         expiresAt: i.expiresAt,
-        state: 'APPROVED',
+        state: needsApproval ? 'PENDING' : 'APPROVED',
         checkWords: hash(`${rid}:${inviteId}`).substring(0, 12),
         recoverUntil: 0,
         resources: i.resources,
@@ -484,8 +487,8 @@ export class Devices {
    * the QR and typed code share the same single-use pairing record. */
   discoveryRequest(body: Json): Json {
     const proof = body.pairingCodeProof;
+    if (proof === undefined && this.pairingApprovalRequired()) return this.requestDiscoveryApproval(body);
     if (typeof proof !== 'string' || !/^[a-f0-9]{64}$/.test(proof)) fail('PAIRING_INVITATION_REQUIRED', 403);
-    if (this.pairingApprovalRequired()) fail('PAIRING_INVITATION_REQUIRED', 403);
     const rid = text(body, 'pairingRequestId');
     const installation = text(body, 'installationId');
     const poll = text(body, 'pollingSecretHash');
@@ -499,10 +502,40 @@ export class Devices {
       const pin = text(data, 'certificateSha256');
       const code = hash(`link-pairing-code:${secret}`).slice(0, 16);
       if (constantEqual(proof, hash([code, pin, rid, installation, poll].join(':')))) {
-        return this.request({ ...body, inviteId: invite.id, inviteSecret: secret });
+        return this.requestInvitation({ ...body, inviteId: invite.id, inviteSecret: secret },
+          this.pairingApprovalRequired());
       }
     }
     fail('PAIRING_CODE_INVALID', 401);
+  }
+
+  private requestDiscoveryApproval(body: Json): Json {
+    const rid = text(body, 'pairingRequestId');
+    const installation = text(body, 'installationId');
+    const poll = text(body, 'pollingSecretHash');
+    const label = text(body, 'label');
+    id(rid);
+    id(installation);
+    if (label.length > 80 || !POLL_PATTERN.test(poll)) fail('INVALID_REQUEST', 400);
+    return this.store.transaction(() => {
+      const fingerprint = hash(JSON.stringify(['discovery', installation, label, poll]));
+      const previous = this.store.get<Pairing>('pairing', rid);
+      if (previous != null) {
+        if (previous.fingerprint !== fingerprint) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
+        return this.pairingView(previous);
+      }
+      const pending = this.store.list<Pairing>('pairing').filter(p =>
+        p.state === 'PENDING' && p.inviteId == null && p.expiresAt > this.now());
+      if (pending.length >= MAX_PENDING_DISCOVERY) fail('PAIRING_LIMIT', 429);
+      const pairing: Pairing = {
+        id: rid, installationId: installation, label, pollHash: poll, fingerprint,
+        expiresAt: this.now() + INVITE_TTL, state: 'PENDING',
+        checkWords: hash(`discovery:${rid}`).substring(0, 12), recoverUntil: 0,
+        resources: [], launchScopes: [], actions: ['OBSERVE', 'CONTROL', 'INTERACT', 'APPROVE'],
+      };
+      this.store.put('pairing', rid, pairing);
+      return this.pairingView(pairing);
+    });
   }
 
   observePairing(rid: string, poll: string): Json {
@@ -523,7 +556,9 @@ export class Devices {
   requests(): Json[] {
     return this.store.transaction(() => {
       this.cleanup();
-      return this.store.list<Pairing>('pairing').map((p) => this.pairingView(p));
+      return this.store.list<Pairing>('pairing').map((p) => ({
+        ...this.pairingView(p), ...(p.inviteId == null ? {} : { inviteId: p.inviteId }),
+      }));
     });
   }
 

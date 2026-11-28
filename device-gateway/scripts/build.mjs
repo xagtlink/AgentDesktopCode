@@ -28,3 +28,9 @@ await build({
   entryPoints: [resolve(root, 'src/xagt-mcp-main.ts')],
   outfile: resolve(root, 'dist/xagt-mcp.mjs'),
 });
+await build({
+  ...shared,
+  banner: { js: shared.banner.js + '\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  entryPoints: [resolve(root, 'src/mcp-probe.ts')],
+  outfile: resolve(root, 'dist/mcp-probe.mjs'),
+});

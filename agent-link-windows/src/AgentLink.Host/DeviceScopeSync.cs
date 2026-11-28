@@ -5,11 +5,10 @@ namespace AgentLink;
 
 internal static class DeviceScopeSync
 {
-    internal static IEnumerable<(string DeviceId, object Body)> Changes(JsonNode? catalog, JsonArray? devices)
+    internal static IEnumerable<(string DeviceId, object Body)> Changes(IReadOnlySet<LaunchScope> selected,
+        IReadOnlySet<LaunchScope> available, JsonArray? devices)
     {
         if (devices is null) yield break;
-        var wanted = LaunchScopes.FromCatalog(catalog).ToHashSet();
-        if (wanted.Count == 0) yield break;
 
         foreach (var device in devices.OfType<JsonObject>())
         {
@@ -17,8 +16,11 @@ internal static class DeviceScopeSync
                 Text(device, "grantRevision") is not { } revision || device["resources"] is not JsonArray resources ||
                 device["actions"] is not JsonArray currentActions) continue;
             var existing = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
+            var wanted = selected.Where(available.Contains).ToHashSet();
+            wanted.UnionWith(existing.Where(selected.Contains));
             var actions = currentActions.Select(value => value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            if (!actions.Add("LAUNCH") && wanted.SetEquals(existing)) continue;
+            var changed = wanted.Count > 0 ? actions.Add("LAUNCH") : actions.Remove("LAUNCH");
+            if (!changed && wanted.SetEquals(existing)) continue;
             yield return (id, new
             {
                 requestId = "scope-sync-" + Guid.NewGuid().ToString("N"),

@@ -159,7 +159,11 @@ class Fixture {
     }
     if (req.method === 'GET' && url.startsWith('/local/v1/history?')) {
       record(undefined);
-      send(200, { schemaVersion: 'worker-local-history/2', items: [], pages: [{ engine: 'devin', cursor: 'next-page' }] });
+      const params = new URL(url, 'http://127.0.0.1').searchParams;
+      const project = params.get('projectId');
+      send(200, { schemaVersion: 'worker-local-history/2', items: [], pages: [{ engine: 'devin', cursor: 'next-page' }],
+        ...(project ? { projectId: project } : {}),
+        ...(project === 'p1' && params.get('limit') === '100' ? { engineId: 'claude' } : {}) });
       return;
     }
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
@@ -521,19 +525,19 @@ function makeDevice(): Device {
   };
 }
 
-function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3]) {
+function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3], connectionId = STORE) {
   fx.reset();
   const devices = new Map<string, Device>([['dev1', makeDevice()]]);
   const auth = new Auth(devices);
   const store = new Store();
   const registry = {
     getConnection(id: string): ConnectionRowLite | undefined {
-      return id === STORE
-        ? { connectionId: STORE, kind: 'worker-local', baseUrl, tokenRef: 'tok1' }
+      return id === connectionId
+        ? { connectionId, kind: 'worker-local', baseUrl, tokenRef: 'tok1' }
         : undefined;
     },
     listConnections(): ConnectionRowLite[] {
-      return [{ connectionId: STORE, kind: 'worker-local', baseUrl, tokenRef: 'tok1' }];
+      return [{ connectionId, kind: 'worker-local', baseUrl, tokenRef: 'tok1' }];
     },
   };
   const transport = new LocalTransport(registry, (ref) => (ref === 'tok1' ? TOKEN : undefined));
@@ -706,6 +710,22 @@ describe('LocalTaskAccess catalog', () => {
 // ---- session history + session questions -------------------------------------
 
 describe('LocalTaskAccess session history', () => {
+  it('binds a Windows managed CLI history read to the selected workspace and denies after removal', async () => {
+    const { access, devices } = harness(undefined, 'managed-claude-test');
+    const device = devices.get('dev1')!;
+    device.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'claude' }];
+    const history = `${ROOT}/${STORE}/history`;
+    const result = await remote(access, 'GET', history);
+    expect(result.body).toMatchObject({ projectId: 'p1' });
+    expect(fx.gets('/local/v1/history?engine=claude&projectId=p1&limit=100')).toHaveLength(1);
+    expect(await codeOf(remote(access, 'GET', history, null, null, 'engine=codex')))
+      .toMatchObject({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+    expect(await codeOf(remote(access, 'GET', history + '/sessions/sess-1', null, null, 'engine=claude')))
+      .toMatchObject({ code: 'LOCAL_BINDING_MISMATCH', status: 409 });
+    device.launchScopes = [];
+    expect(await codeOf(remote(access, 'GET', history))).toMatchObject({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  });
+
   it('GET history forwards the bridge session list', async () => {
     const { access } = harness();
     const out = await remote(access, 'GET', `${ROOT}/${STORE}/history`);

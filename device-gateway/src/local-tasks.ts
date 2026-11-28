@@ -666,7 +666,9 @@ export class LocalTaskAccess {
     const backends = await this.identities();
     const catalogs: Json[] = [];
     for (const b of backends) {
-      try { catalogs.push(await this.backendCatalog(b.storeId)); } catch { /* offline backend stays out */ }
+      try {
+        catalogs.push({ ...(await this.backendCatalog(b.storeId)), connectionId: b.connectionId });
+      } catch { /* offline backend stays out */ }
     }
     if (catalogs.length === 0) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
     // Keep the primary fields at the top level without mutating that same
@@ -824,20 +826,32 @@ export class LocalTaskAccess {
     // sessions (plus still-running desktop/terminal CLIs) so the phone can
     // adopt or hand one off. Gated like options — adoption is a launch act.
     if (historyPage || historyTranscript) {
-      if (!(d.actions ?? []).includes('LAUNCH')
-          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+      const grants = (d.launchScopes ?? []).filter((scope) => scope.backendStoreId === backend);
+      if (!(d.actions ?? []).includes('LAUNCH') || grants.length === 0) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
-      const parameters = new URLSearchParams(query ?? '');
-      const engine = parameters.get('engine');
-      const project = parameters.get('projectId');
+      const params = new URLSearchParams(query ?? '');
+      let engine = params.get('engine');
+      const binding = await this.connectionForStore(backend);
+      if (binding.connectionId.startsWith('managed-') &&
+          grants.some(scope => scope.engineId === 'codex' || scope.engineId === 'claude')) {
+        const matches = grants.filter(scope => (engine === null || scope.engineId === engine) &&
+          (scope.engineId === 'codex' || scope.engineId === 'claude'));
+        if (matches.length !== 1) fail('DEVICE_SCOPE_DENIED', 403);
+        engine = matches[0]!.engineId;
+        params.set('engine', engine);
+        params.set('projectId', matches[0]!.projectId);
+        if (historyPage && !params.has('limit')) params.set('limit', '100');
+      }
+      const project = params.get('projectId');
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
       if (project !== null && !(d.launchScopes ?? []).some(scope =>
         scope.backendStoreId === backend && scope.projectId === project && scope.engineId === engine)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
-      const out = this.ok(await this.source(backend, 'GET', route + (query ? '?' + query : '')));
+      const suffix = params.toString();
+      const out = this.ok(await this.source(backend, 'GET', route + (suffix ? '?' + suffix : '')));
       if (historyTranscript && (out.schemaVersion !== 'worker-vendor-transcript/1'
           || out.sessionId !== p[3] || out.engine !== engine)) {
         fail('LOCAL_BINDING_MISMATCH', 409);
@@ -880,7 +894,17 @@ export class LocalTaskAccess {
       if (method === 'POST' && p.length === 3) {
         const parsed = exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort');
         if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
-        text(parsed, 'sessionId');
+        const sessionId = text(parsed, 'sessionId');
+        id(sessionId);
+        const binding = await this.connectionForStore(backend);
+        const scopes = (d.launchScopes ?? []).filter(scope => scope.backendStoreId === backend &&
+          (scope.engineId === 'codex' || scope.engineId === 'claude'));
+        if (binding.connectionId.startsWith('managed-') && scopes.length) {
+          if (scopes.length !== 1) fail('DEVICE_SCOPE_DENIED', 403);
+          const scope = scopes[0]!;
+          await this.requireManagedSession(backend, scope.projectId, scope.engineId, sessionId);
+          if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+        }
         const q = text(parsed, 'question');
         if (!q.trim() || Buffer.byteLength(q, 'utf8') > 4096) fail('INVALID_REQUEST', 400);
         if ('engine' in parsed) text(parsed, 'engine');
@@ -1546,6 +1570,14 @@ export class LocalTaskAccess {
 
   // ---- launch() / acceptLaunch() / recoverLaunch() ----------------------------------------
 
+  private async requireManagedSession(backend: string, project: string, engine: string, sessionId: string): Promise<void> {
+    const query = new URLSearchParams({ engine, projectId: project, limit: '1' });
+    const session = this.ok(await this.source(backend, 'GET', '/history/sessions/' + sessionId + '?' + query.toString()));
+    if (session.sessionId !== sessionId || session.engine !== engine || session.projectId !== project) {
+      fail('LOCAL_BINDING_MISMATCH', 409);
+    }
+  }
+
   private async launch(token: string, backend: string, body: unknown, key: string | null): Promise<LocalResult> {
     const office = isRecord(body) && 'nativeWorkSpec' in body;
     // model/effort are optional per-task selections; exact() is strict both
@@ -1680,6 +1712,13 @@ export class LocalTaskAccess {
         fail('SHARED_SESSION_UNSUPPORTED', 409);
       }
     }
+    if (typeof parsed.adoptSessionId === 'string' && (engine === 'claude' || engine === 'codex') &&
+        this.find(LAUNCH, device.id, key!) === undefined &&
+        (await this.connectionForStore(backend)).connectionId.startsWith('managed-')) {
+      if (parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('DEVICE_SCOPE_DENIED', 403);
+      await this.requireManagedSession(backend, project, engine, parsed.adoptSessionId);
+    }
+
     if (engine === 'macos' && this.find(LAUNCH, device.id, key!) === undefined) {
       const preflight = this.ok(await this.source(
         backend, 'POST', '/task-preflights', { projectId: project, engineId: engine }));

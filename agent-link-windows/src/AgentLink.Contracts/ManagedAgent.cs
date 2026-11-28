@@ -25,4 +25,5 @@ public sealed record ManagedAgent(
     /// <summary>"cc" forces the cc-switch route, "official" forces the engine's
     /// own login/config; null = auto (cc when attached).</summary>
     string? Provider,
-    bool CcAvailable = false);
+    bool CcAvailable = false,
+    string? BackendStoreId = null);
