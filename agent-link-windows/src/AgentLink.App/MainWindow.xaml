@@ -42,28 +42,63 @@
                     </Setter.Value>
                 </Setter>
             </Style>
-            <Style x:Key="LibraryTab" TargetType="Button" BasedOn="{StaticResource PageButton}">
-                <Setter Property="Margin" Value="0"/>
-                <Setter Property="Padding" Value="1,9"/>
-                <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
+            <Style x:Key="LibraryPicker" TargetType="ComboBox">
+                <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                <Setter Property="MaxDropDownHeight" Value="310"/>
                 <Setter Property="Template">
                     <Setter.Value>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="TabFace" Padding="{TemplateBinding Padding}" Background="Transparent"
-                                    BorderThickness="0,0,0,2" BorderBrush="Transparent">
-                                <ContentPresenter VerticalAlignment="Center"/>
-                            </Border>
+                        <ControlTemplate TargetType="ComboBox">
+                            <Grid>
+                                <ToggleButton Focusable="False" ClickMode="Press"
+                                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="Face" CornerRadius="7" BorderThickness="1" Padding="9,5"
+                                                    Background="{DynamicResource LinkCard}" BorderBrush="{DynamicResource LinkLine}">
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Face" Property="Background" Value="{DynamicResource LinkHover}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                    <DockPanel>
+                                        <Path DockPanel.Dock="Right" Data="M1,2 L5,6 L9,2" Margin="8,0,0,0"
+                                              StrokeThickness="1.4" Stroke="{DynamicResource LinkSecondary}" VerticalAlignment="Center"/>
+                                        <ContentPresenter Content="{TemplateBinding Tag}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" VerticalAlignment="Center"
+                                                          ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                                    </DockPanel>
+                                </ToggleButton>
+                                <Border x:Name="PickerFocus" IsHitTestVisible="False" CornerRadius="7" BorderThickness="1"
+                                        BorderBrush="Transparent"/>
+                                <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
+                                       StaysOpen="False" AllowsTransparency="True" VerticalOffset="3">
+                                    <Border MinWidth="{TemplateBinding ActualWidth}" MaxWidth="420" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                            CornerRadius="7" BorderThickness="1" Padding="4"
+                                            Background="{DynamicResource LinkCard}" BorderBrush="{DynamicResource LinkLine}">
+                                        <ScrollViewer x:Name="PickerScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Popup>
+                            </Grid>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="Tag" Value="selected">
-                                    <Setter TargetName="TabFace" Property="BorderBrush" Value="{DynamicResource LinkLibraryAccent}"/>
-                                    <Setter Property="Foreground" Value="{DynamicResource LinkLibraryAccent}"/>
-                                    <Setter Property="FontWeight" Value="SemiBold"/>
-                                </Trigger>
-                                <Trigger Property="IsKeyboardFocused" Value="True">
-                                    <Setter TargetName="TabFace" Property="Background" Value="{DynamicResource LinkSelection}"/>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter TargetName="PickerFocus" Property="BorderBrush" Value="{DynamicResource LinkAccent}"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="ItemContainerStyle">
+                    <Setter.Value>
+                        <Style TargetType="ComboBoxItem">
+                            <Setter Property="Padding" Value="8,6"/>
+                            <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                        </Style>
                     </Setter.Value>
                 </Setter>
             </Style>

@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using ShapePath = System.Windows.Shapes.Path;
 
 namespace AgentLink;
@@ -48,21 +49,37 @@ public partial class MainWindow
         };
     }
 
-    private void RenderSessions(string? focusTab = null)
+    private const string IndependentWorkspace = "@independent";
+    private const string PinnedWorkspace = "@pinned";
+    private const string IndependentWorkspaceName = "独立会话";
+    private const string PinnedWorkspaceName = "置顶会话";
+
+    private sealed record LibraryChoice(string? Key, string Label, string? Detail = null);
+
+    private void RenderSessions(string? focusFilter = null)
     {
         var workspaces = catalog.Current.Workspaces.ToDictionary(workspace => workspace.Key, StringComparer.Ordinal);
+        NativeWorkspace? Workspace(NativeSession session) => workspaces.GetValueOrDefault(session.WorkspaceKey ?? "");
         var terms = SearchText.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var searching = terms.Length > 0;
-        var source = searching ? null : engine;
-        var selectedWorkspace = workspaceFilter is null || searching ? null
+        var selectedWorkspace = workspaceFilter is null ? null
             : workspaces.Values.FirstOrDefault(space => SameWorkspace(space.Directory, workspaceFilter));
-        NativeWorkspace? Workspace(NativeSession session) => workspaces.GetValueOrDefault(session.WorkspaceKey ?? "");
-        var sessions = catalog.Current.Sessions.Where(row => searching ? Matches(row, Workspace(row), terms) :
-            (source is null || row.Engine == source) &&
-            (workspaceFilter is null || SameWorkspace(workspaceFilter, Workspace(row)?.Directory))).ToArray();
+        var pins = workspaceFilter == PinnedWorkspace ? library.Pins.ToHashSet(StringComparer.Ordinal) : null;
+        var sessions = catalog.Current.Sessions.Where(row =>
+        {
+            if (engine is not null && row.Engine != engine) return false;
+            var workspace = Workspace(row);
+            var inScope = workspaceFilter switch
+            {
+                null => true,
+                IndependentWorkspace => workspace is null,
+                PinnedWorkspace => pins!.Contains(Identity(row)),
+                _ => SameWorkspace(workspaceFilter, workspace?.Directory),
+            };
+            return inScope && (!searching || Matches(row, workspace, terms));
+        }).ToArray();
         firstSearchResult = searching ? sessions.FirstOrDefault(CanOpen) : null;
-        var showHome = !searching && source is null && workspaceFilter is null;
-        var chronological = recent || searching || selectedWorkspace is not null;
+        var showHome = !searching && engine is null && workspaceFilter is null;
 
         var surface = new DockPanel { Margin = new(22, 17, 21, 10), MaxWidth = 1040 };
         var heading = new DockPanel { Margin = new(0, 0, 0, 15) };
@@ -70,14 +87,19 @@ public partial class MainWindow
         create.Click += (_, _) => NewLibrarySession(create);
         DockPanel.SetDock(create, Dock.Right);
         heading.Children.Add(create);
-        if (source is not null && selectedWorkspace is null)
+        if (!searching && engine is not null && workspaceFilter is null)
         {
-            var badge = Badge(source, 28);
+            var badge = Badge(engine, 28);
             badge.Margin = new(0, 0, 9, 0);
             heading.Children.Add(badge);
         }
-        var caption = Text(searching ? "搜索结果" :
-            selectedWorkspace?.Name ?? (source is null ? "最近会话" : NativeSessions.Name(source)), 27);
+        var headingText = workspaceFilter switch
+        {
+            IndependentWorkspace => IndependentWorkspaceName,
+            PinnedWorkspace => PinnedWorkspaceName,
+            _ => selectedWorkspace?.Name ?? (engine is null ? "最近会话" : NativeSessions.Name(engine)),
+        };
+        var caption = Text(searching ? "搜索结果" : headingText, 27);
         caption.FontWeight = FontWeights.SemiBold;
         caption.TextTrimming = TextTrimming.CharacterEllipsis;
         caption.ToolTip = selectedWorkspace?.Directory;
@@ -95,56 +117,87 @@ public partial class MainWindow
                 var card = ResumeCard(featured, Workspace(featured), lastOpened is not null);
                 DockPanel.SetDock(card, Dock.Top);
                 surface.Children.Add(card);
-                sessions = sessions.Where(row => Identity(row) != Identity(featured)).ToArray();
             }
         }
 
-        var toolbar = new DockPanel();
-        var refresh = LibraryButton("刷新", () => _ = RenderAsync(force: true));
-        refresh.Content = IconLabel("刷新", LibraryGlyph("M14,7 A6,6 0 1 0 14,11 M14,3 V7 H10", "LinkSecondary"), "LinkSecondary");
+        var visibleWorkspaces = workspaces.Values.DistinctBy(space => space.Directory, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(space => space.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(space => space.Directory);
+        var agentPicker = LibraryPicker("选择 Agent", [new(null, "全部 Agent"), .. Engines().Select(source =>
+            new LibraryChoice(source, NativeSessions.Name(source)))], engine, 146,
+            LibraryGlyph("M3,6 H13 V13 H3 Z M8,2 V6 M5.5,9 H6 M10,9 H10.5 M1,8 V11 M15,8 V11", "LinkSecondary"),
+            (value, focus) => ApplyLibraryFilter(value, workspaceFilter, focus));
+        var workspacePicker = LibraryPicker("选择工作区",
+            [new(null, "所有工作区"), new(IndependentWorkspace, IndependentWorkspaceName), new(PinnedWorkspace, PinnedWorkspaceName),
+                .. visibleWorkspaces.Select(space => new LibraryChoice(space.Directory, space.Name, space.Directory))],
+            workspaceFilter, 252, FolderIcon(), (value, focus) => ApplyLibraryFilter(engine, value, focus));
+        var sortPicker = LibraryPicker("列表分组", [new("recent", "最近优先"), new("workspace", "按工作区分组")],
+            recent ? "recent" : "workspace", 136, LibraryGlyph("M2,4 H14 M4,8 H12 M6,12 H10", "LinkSecondary"),
+            (value, focus) => { recent = value == "recent"; RenderSessions(focus); });
+
+        var toolbar = new DockPanel { Margin = new(0, 0, 0, 4) };
+        var refresh = LibraryButton("刷新", () => _ = RenderAsync(force: true), padding: new(6, 5, 6, 5));
+        refresh.Content = LibraryGlyph("M14,7 A6,6 0 1 0 14,11 M14,3 V7 H10", "LinkSecondary");
+        refresh.ToolTip = "刷新";
         AutomationProperties.SetName(refresh, "刷新");
         DockPanel.SetDock(refresh, Dock.Right);
         toolbar.Children.Add(refresh);
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        Button? nextFocus = null;
-        if (searching || selectedWorkspace is not null)
+        DockPanel.SetDock(sortPicker, Dock.Right);
+        toolbar.Children.Add(sortPicker);
+        foreach (var picker in new[] { agentPicker, workspacePicker })
         {
-            var summary = Text((searching ? "匹配的会话" : "会话") + $" · {sessions.Length}", 13, "LinkSecondary");
-            tabs.Children.Add(summary);
+            picker.Margin = new(0, 0, 8, 0);
+            DockPanel.SetDock(picker, Dock.Left);
+            toolbar.Children.Add(picker);
         }
-        else
-        {
-            foreach (var (label, useRecent) in new[] { ("时间顺序", true), ("工作区", false) })
-            {
-                var tab = new Button
-                {
-                    Content = label, Style = (Style)Resources["LibraryTab"], Tag = recent == useRecent ? "selected" : "",
-                    Margin = new(0, 0, 24, 0),
-                };
-                AutomationProperties.SetItemStatus(tab, recent == useRecent ? "已选中" : "");
-                tab.Click += (_, _) => { recent = useRecent; RenderSessions(tab.IsKeyboardFocused ? label : null); };
-                if (label == focusTab) nextFocus = tab;
-                tabs.Children.Add(tab);
-            }
-        }
-        toolbar.Children.Add(tabs);
-        var line = new Border { BorderThickness = new(0, 0, 0, 1), Child = toolbar, Margin = new(0, 0, 0, 4) };
-        line.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
-        DockPanel.SetDock(line, Dock.Top);
-        surface.Children.Add(line);
+        toolbar.Children.Add(new Border());
+        DockPanel.SetDock(toolbar, Dock.Top);
+        surface.Children.Add(toolbar);
 
         if (catalog.Current.Errors is { Length: > 0 } errors)
         {
             var summary = Text(string.Join(" · ", errors), 12, "LinkSecondary");
             summary.TextWrapping = TextWrapping.Wrap;
-            summary.Margin = new(2, 0, 0, 12);
+            summary.Margin = new(2, 4, 0, 6);
             DockPanel.SetDock(summary, Dock.Top);
             surface.Children.Add(summary);
         }
-        surface.Children.Add(SessionList(sessions, workspaces, searching, chronological, source is null,
-            searching || !showHome || !chronological ? 24 : 5));
+        var empty = workspaceFilter switch
+        {
+            _ when searching => "没有找到匹配的会话",
+            IndependentWorkspace => "当前筛选没有独立会话",
+            PinnedWorkspace => "当前筛选没有置顶会话",
+            _ => "当前筛选没有会话",
+        };
+        surface.Children.Add(SessionList(sessions, workspaces, empty, recent));
         Page.Content = surface;
-        nextFocus?.Focus();
+        if (focusFilter is not null)
+            new[] { agentPicker, workspacePicker, sortPicker }
+                .FirstOrDefault(picker => AutomationProperties.GetName(picker) == focusFilter)?.Focus();
+    }
+
+    private ComboBox LibraryPicker(string name, LibraryChoice[] choices, string? selected, double width, FrameworkElement icon,
+        Action<string?, string?> apply)
+    {
+        var picker = new ComboBox { Width = width, Height = 34, Style = (Style)Resources["LibraryPicker"], Tag = icon };
+        AutomationProperties.SetName(picker, name);
+        foreach (var choice in choices)
+            picker.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice, ToolTip = choice.Detail });
+        picker.SelectedIndex = Math.Max(0, Array.FindIndex(choices, choice => SameWorkspace(choice.Key, selected)));
+        if (selected is IndependentWorkspace or PinnedWorkspace)
+        {
+            picker.DropDownOpened += (_, _) => _ = picker.Dispatcher.InvokeAsync(() =>
+            {
+                if (picker.IsDropDownOpen && picker.Template.FindName("PickerScroll", picker) is ScrollViewer list)
+                    list.ScrollToTop();
+            }, DispatcherPriority.ContextIdle);
+        }
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedItem is not ComboBoxItem { Tag: LibraryChoice choice }) return;
+            var restoreFocus = picker.IsKeyboardFocusWithin || picker.IsDropDownOpen;
+            apply(choice.Key, restoreFocus ? name : null);
+        };
+        return picker;
     }
 
     private FrameworkElement ResumeCard(NativeSession session, NativeWorkspace? workspace, bool opened)
@@ -199,12 +252,12 @@ public partial class MainWindow
     }
 
     private FrameworkElement SessionList(NativeSession[] sessions, Dictionary<string, NativeWorkspace> workspaces,
-        bool searching, bool chronological, bool showSource, int pageSize)
+        string emptyMessage, bool chronological)
     {
         var list = new StackPanel { Margin = new(0, 0, 7, 10) };
         if (sessions.Length == 0)
         {
-            var empty = Text(searching ? "没有找到匹配的会话" : "暂无可浏览的本机会话", 14, "LinkSecondary");
+            var empty = Text(emptyMessage, 14, "LinkSecondary");
             empty.Margin = new(12, 16, 12, 16);
             list.Children.Add(empty);
         }
@@ -221,7 +274,7 @@ public partial class MainWindow
         more.Click += (_, _) => Append(24);
         more.HorizontalAlignment = HorizontalAlignment.Left;
         more.Margin = new(4, 8, 0, 0);
-        Append(pageSize);
+        Append(24);
         return Scrollable(list);
 
         void Append(int count)
@@ -233,20 +286,18 @@ public partial class MainWindow
                 if (heading is not null)
                 {
                     FrameworkElement group = chronological ? Text(heading, 12.5, "LinkSecondary") :
-                        Labels(workspace?.Name ?? "独立会话", workspace?.Directory);
-                    group.Margin = new(3, 15, 0, 4);
+                        Labels(workspace?.Name ?? IndependentWorkspaceName, workspace?.Directory);
+                    group.Margin = new(3, offset == 0 ? 9 : 15, 0, 4);
                     list.Children.Add(group);
                 }
-                list.Children.Add(SessionRow(session, workspace, insideProject: !chronological, showSource: showSource,
-                    revealActions: offset == 0));
+                list.Children.Add(SessionRow(session, workspace, libraryRow: true));
                 offset++;
             }
             if (offset < entries.Length) list.Children.Add(more);
         }
     }
 
-    private FrameworkElement SessionRow(NativeSession session, NativeWorkspace? workspace, bool insideProject,
-        bool showSource, bool revealActions = false)
+    private FrameworkElement SessionRow(NativeSession session, NativeWorkspace? workspace, bool libraryRow)
     {
         var row = new DockPanel();
         var currentSource = NativeSessions.Name(session.Engine);
@@ -256,18 +307,25 @@ public partial class MainWindow
         arrow.Margin = new(10, 0, 6, 0);
         DockPanel.SetDock(arrow, Dock.Right);
         row.Children.Add(arrow);
-        if (showSource)
+        var time = SessionTime(session);
+        if (libraryRow)
         {
-            var source = IconLabel(currentSource, Badge(session.Engine, 21), "LinkSecondary");
-            source.Width = 145;
-            source.Margin = new(8, 0, 10, 0);
-            DockPanel.SetDock(source, Dock.Right);
-            row.Children.Add(source);
+            var stamp = Text(time?.ToString("HH:mm") ?? "", 11.5, "LinkSecondary");
+            stamp.Margin = new(10, 0, 0, 0);
+            DockPanel.SetDock(stamp, Dock.Right);
+            row.Children.Add(stamp);
+
+            var badge = Badge(session.Engine, 25);
+            badge.Margin = new(0, 0, 11, 0);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(badge);
         }
-        var workspaceName = workspace?.Name ?? "独立会话";
-        var labels = Labels(session.Title, null);
-        ((TextBlock)labels.Children[0]).FontSize = 16;
-        if (!insideProject || workspace is null)
+        var workspaceName = workspace?.Name ?? IndependentWorkspaceName;
+        var labels = Labels(session.Title, libraryRow ? currentSource + " · " + workspaceName : null);
+        var title = (TextBlock)labels.Children[0];
+        title.FontSize = libraryRow ? 15 : 16;
+        if (libraryRow) title.FontWeight = FontWeights.SemiBold;
+        if (!libraryRow && workspace is null)
         {
             var folder = IconLabel(workspaceName, FolderIcon(), "LinkSecondary", 12);
             folder.Margin = new(0, 2, 0, 0);
@@ -279,21 +337,27 @@ public partial class MainWindow
         {
             if (canOpen) OpenSession(session.Engine, session);
             else ShowError(currentSource + " 暂不支持定位原会话。");
-        }, padding: new(8, 6, 4, 6));
+        }, padding: libraryRow ? new(8, 7, 4, 7) : new(8, 6, 4, 6));
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Content = row;
         button.ToolTip = canOpen ? session.Title + "\n" + (workspace?.Directory ?? workspaceName) +
-            (SessionTime(session) is { } time ? "\n" + time.ToString("g") : "") : currentSource + " 暂不支持定位原会话";
+            (time is { } updated ? "\n" + updated.ToString("g") : "") : currentSource + " 暂不支持定位原会话";
         AutomationProperties.SetName(button, session.Title + " · " + currentSource + " · " + workspaceName);
-        return SessionActionsRow(button, session, workspace, revealActions);
+        return SessionActionsRow(button, session, workspace, libraryRow);
     }
 
-    private FrameworkElement SessionActionsRow(Button button, NativeSession session, NativeWorkspace? workspace, bool revealActions)
+    private FrameworkElement SessionActionsRow(Button button, NativeSession session, NativeWorkspace? workspace, bool libraryRow)
     {
         var entry = new DockPanel();
-        var frame = new Border { CornerRadius = new(7), Child = entry, Background = Brushes.Transparent };
-        var more = LibraryButton("+", padding: new(0));
-        more.Content = LibraryGlyph("M2,8 H14 M8,2 V14", "LinkLibraryAccent");
+        var frame = new Border
+        {
+            CornerRadius = new(libraryRow ? 0 : 7), Child = entry, Background = Brushes.Transparent,
+            BorderThickness = libraryRow ? new(0, 0, 0, 1) : new(0),
+        };
+        if (libraryRow) frame.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
+        var more = LibraryButton(libraryRow ? "⋯" : "+", padding: new(0));
+        more.Content = libraryRow ? Text("⋯", 18, "LinkSecondary") :
+            LibraryGlyph("M2,8 H14 M8,2 V14", "LinkLibraryAccent");
         more.Width = 34;
         more.Height = 35;
         more.VerticalAlignment = VerticalAlignment.Center;
@@ -308,7 +372,7 @@ public partial class MainWindow
         void UpdateAppearance()
         {
             var active = frame.IsMouseOver || frame.IsKeyboardFocusWithin || menu.IsOpen;
-            more.Opacity = active || revealActions ? 1 : 0;
+            more.Opacity = active || libraryRow ? 1 : 0;
             if (active) frame.SetResourceReference(Border.BackgroundProperty, "LinkHover");
             else frame.Background = Brushes.Transparent;
         }
@@ -347,7 +411,10 @@ public partial class MainWindow
         var id = Identity(session);
         var pinned = library.Pins.Contains(id, StringComparer.Ordinal);
         AddMenuItem(more, pinned ? "取消置顶" : "置顶会话", () =>
-            SaveLibraryPreferences(library with { Pins = pinned ? library.Pins.Where(other => other != id).ToArray() : [.. library.Pins, id] }));
+        {
+            SaveLibraryPreferences(library with { Pins = pinned ? library.Pins.Where(other => other != id).ToArray() : [.. library.Pins, id] });
+            if (current.Length == 0 && workspaceFilter == PinnedWorkspace) RenderSessions();
+        });
         if (workspace is not null)
         {
             var favorite = library.Favorites.Contains(workspace.Directory, StringComparer.OrdinalIgnoreCase);
@@ -460,7 +527,7 @@ public partial class MainWindow
             list.Children.Remove(more);
             foreach (var session in sessions.Skip(offset).Take(count))
             {
-                list.Children.Add(SessionRow(session, WorkspaceOf(session), insideProject: true, showSource: false));
+                list.Children.Add(SessionRow(session, WorkspaceOf(session), libraryRow: false));
                 offset++;
             }
             if (offset < sessions.Length) list.Children.Add(more);

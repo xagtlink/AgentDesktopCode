@@ -53,12 +53,12 @@ public partial class MainWindow
             RenderSessions();
     }
 
-    private void ApplyLibraryFilter(string? source, string? workspace)
+    private void ApplyLibraryFilter(string? source, string? workspace, string? focusFilter = null)
     {
         engine = source;
         workspaceFilter = workspace;
         RenderLibrarySidebar();
-        RenderSessions();
+        RenderSessions(focusFilter);
     }
 
     private void RenderLibrarySidebar()
