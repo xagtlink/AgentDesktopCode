@@ -187,16 +187,33 @@ public partial class LinkWindow : UserControl
     private string? deviceListSig;
     private string? agentListSig;
 
+    /// Mirrors MAX_ACTIVE_DEVICES in device-gateway/src/devices.ts — the
+    /// gateway rejects new grants once this many ACTIVE rows exist. Dispatch
+    /// self-grants count toward it even when a row reads as system-owned.
+    private const int DeviceSlotCap = 4;
+
+    private static bool IsSystemGrant(JsonObject device) =>
+        Text(device, "label") == "Sage Link 任务派发";
+
+    /// grantActive absent means active — the field only marks an
+    /// ACTIVE row whose grant has lapsed.
+    private static bool GrantActive(JsonObject device) =>
+        device["grantActive"] is not JsonValue value ||
+        !value.TryGetValue<bool>(out var active) || active;
+
     private void ShowDevices(JsonArray devices, bool localSchedules)
     {
         var list = devices.OfType<JsonObject>()
             .Where(d => Text(d, "state") != "REVOKED").ToArray();
+        var activeCount = list.Count(d =>
+            Text(d, "state") == "ACTIVE" && GrantActive(d));
+        var slotsFull = activeCount >= DeviceSlotCap;
         var sig = JsonSerializer.Serialize(new
         {
             localSchedules,
             devices = list.Select(d =>
                 new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state"),
-                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"] }),
+                    Active = d["grantActive"], Seen = d["lastSeenAt"], Scopes = d["launchScopes"] }),
         }, LinkProtocol.Json);
         if (sig == deviceListSig) return;
         deviceListSig = sig;
@@ -206,11 +223,30 @@ public partial class LinkWindow : UserControl
             Height = 1, Margin = new Thickness(0, 12, 0, 0),
             Background = (Brush)Resources["LinkLine"],
         });
-        DeviceList.Children.Add(new TextBlock
+        var header = new DockPanel { Margin = new Thickness(2, 8, 0, 0) };
+        var counter = new TextBlock
         {
-            Text = "手机", FontWeight = FontWeights.SemiBold, FontSize = 12,
-            Margin = new Thickness(2, 8, 0, 0),
+            Text = $"{activeCount}/{DeviceSlotCap}", FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Resources[slotsFull ? "LinkWarn" : "LinkSecondary"],
+            ToolTip = "配对名额占用",
+        };
+        DockPanel.SetDock(counter, Dock.Right);
+        header.Children.Add(counter);
+        header.Children.Add(new TextBlock
+        {
+            Text = "本机配对的设备", FontWeight = FontWeights.SemiBold, FontSize = 12,
         });
+        DeviceList.Children.Add(header);
+        if (slotsFull)
+        {
+            DeviceList.Children.Add(new TextBlock
+            {
+                Text = "配对名额已满——解除一条授权释放名额，或一键解除全部后重新配对。",
+                FontSize = 11, Foreground = (Brush)Resources["LinkWarn"],
+                Margin = new Thickness(2, 4, 0, 0), TextWrapping = TextWrapping.Wrap,
+            });
+        }
         if (list.Length == 0)
         {
             DeviceList.Children.Add(new TextBlock
@@ -222,6 +258,7 @@ public partial class LinkWindow : UserControl
         }
         foreach (var device in list)
         {
+            var system = IsSystemGrant(device);
             var active = Text(device, "state") == "ACTIVE";
             var grant = Text(device, "deviceGrantId");
             var label = Text(device, "label") ?? grant?[..Math.Min(8, grant.Length)] ?? "手机";
@@ -250,14 +287,30 @@ public partial class LinkWindow : UserControl
                 Text = label, ToolTip = label, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            var nameCell = new StackPanel { Orientation = Orientation.Horizontal };
+            nameCell.Children.Add(name);
+            if (system)
+            {
+                nameCell.Children.Add(new Border
+                {
+                    Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(6, 0, 0, 0),
+                    CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1),
+                    BorderBrush = (Brush)Resources["LinkSecondary"],
+                    Child = new TextBlock
+                    {
+                        Text = "系统", FontSize = 9,
+                        Foreground = (Brush)Resources["LinkSecondary"],
+                    },
+                });
+            }
             var state = new TextBlock
             {
-                Text = active ? "已配对" : "不可用", FontSize = 11,
+                Text = system ? "占用名额" : active ? "已配对" : "不可用", FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)Resources[active ? "LinkAccent" : "LinkSecondary"],
+                Foreground = (Brush)Resources[system || !active ? "LinkSecondary" : "LinkAccent"],
             };
-            Grid.SetColumn(icon, 0); Grid.SetColumn(name, 1); Grid.SetColumn(state, 2);
-            grid.Children.Add(icon); grid.Children.Add(name); grid.Children.Add(state);
+            Grid.SetColumn(icon, 0); Grid.SetColumn(nameCell, 1); Grid.SetColumn(state, 2);
+            grid.Children.Add(icon); grid.Children.Add(nameCell); grid.Children.Add(state);
             if (grant is { Length: > 0 })
             {
                 if (active && localSchedules)
@@ -336,6 +389,63 @@ public partial class LinkWindow : UserControl
                 Child = row,
             });
         }
+        // 一键解除全部配对：四条名额连系统授权一起占，逐台解除未必够；
+        // 此操作撤销每一台已配对设备的授权，成员登录与工作区注册不动。
+        var revokeAll = new Button
+        {
+            Content = "一键解除全部配对…", FontSize = 11, MinHeight = 24,
+            Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(0, 8, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Background = Brushes.Transparent,
+        };
+        AutomationProperties.SetName(revokeAll, "一键解除全部配对");
+        var confirmingAll = false;
+        var resetAll = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(3),
+        };
+        resetAll.Tick += (_, _) =>
+        {
+            confirmingAll = false;
+            revokeAll.Content = "一键解除全部配对…";
+            revokeAll.ClearValue(ForegroundProperty);
+            resetAll.Stop();
+        };
+        revokeAll.Click += async (_, _) =>
+        {
+            if (!confirmingAll)
+            {
+                confirmingAll = true;
+                revokeAll.Content = "确认解除全部配对？";
+                revokeAll.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                resetAll.Start();
+                return;
+            }
+            resetAll.Stop();
+            confirmingAll = false;
+            revokeAll.Content = "正在解除…";
+            revokeAll.ClearValue(ForegroundProperty);
+            revokeAll.IsEnabled = false;
+            var failed = 0;
+            foreach (var device in list)
+            {
+                var grant = Text(device, "deviceGrantId");
+                if (grant is not { Length: > 0 }) continue;
+                try
+                {
+                    var reply = await LinkProtocol.CallAsync(new("revokeDevice", grant));
+                    if (!reply.Ok) failed++;
+                }
+                catch (Exception error) when (IsUnavailable(error)) { failed++; }
+            }
+            WorkerNotice.Text = failed == 0
+                ? "已解除全部手机配对。"
+                : $"有 {failed} 项未能解除，请刷新后重试。";
+            revokeAll.IsEnabled = true;
+            revokeAll.Content = "一键解除全部配对…";
+            await RefreshAsync();
+        };
+        DeviceList.Children.Add(revokeAll);
     }
 
     private void OpenScheduleGrant(string deviceId, string label)
