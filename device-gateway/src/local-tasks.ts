@@ -892,7 +892,7 @@ export class LocalTaskAccess {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
       if (method === 'POST' && p.length === 3) {
-        const parsed = exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort');
+        const parsed = exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort', 'parentQuestionId');
         if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
         const sessionId = text(parsed, 'sessionId');
         id(sessionId);
@@ -905,6 +905,7 @@ export class LocalTaskAccess {
           await this.requireManagedSession(backend, scope.projectId, scope.engineId, sessionId);
           if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
         }
+        if ('parentQuestionId' in parsed) id(text(parsed, 'parentQuestionId'));
         const q = text(parsed, 'question');
         if (!q.trim() || Buffer.byteLength(q, 'utf8') > 4096) fail('INVALID_REQUEST', 400);
         if ('engine' in parsed) text(parsed, 'engine');
@@ -914,7 +915,14 @@ export class LocalTaskAccess {
         return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
       }
       if (method === 'GET' && (p.length === 3 || p.length === 4)) {
-        const tail = '/history/questions' + (p.length === 4 ? `/${p[3]}` : '');
+        let tail = '/history/questions' + (p.length === 4 ? `/${p[3]}` : '');
+        if (query) {
+          const params = new URLSearchParams(query);
+          const session = params.get('sessionId');
+          if (p.length !== 3 || params.size !== 1 || !session) fail('INVALID_REQUEST', 400);
+          id(session);
+          tail += '?' + new URLSearchParams({ sessionId: session }).toString();
+        }
         const out = this.ok(await this.source(backend, 'GET', tail));
         return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
       }
@@ -1584,7 +1592,7 @@ export class LocalTaskAccess {
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
-      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
+      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, forkHandoff: _fh, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
       parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction', 'nativeWorkSpec');
@@ -1659,6 +1667,11 @@ export class LocalTaskAccess {
       if (body.sharedSession !== true || office || body.linkFile !== undefined
           || parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('INVALID_REQUEST', 400);
       parsed.sharedSession = true;
+    }
+    if (isRecord(body) && body.forkHandoff !== undefined) {
+      if (body.forkHandoff !== true || office || parsed.sharedSession === true
+          || typeof parsed.adoptSessionId !== 'string') fail('INVALID_REQUEST', 400);
+      parsed.forkHandoff = true;
     }
     // Launch-bound materials: same shape contract as message materials, but
     // pins go to the project — the task being spawned does not exist yet.
@@ -2024,7 +2037,7 @@ export class LocalTaskAccess {
     const parsed = exact(rest,
       ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys', 'accessMode']
         : response ? ['requestKey', 'response', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']
-        : question ? ['requestKey', 'question', 'engine']
+        : question ? ['requestKey', 'question', 'engine', 'parentQuestionId']
         : ['requestKey', 'kind', 'content', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']));
     if (isRecord(body) && !stop && !response) {
       // model/effort pass on both messages and side questions (the worker or
@@ -2053,6 +2066,7 @@ export class LocalTaskAccess {
         || (!stop && !response && !question && !['NATIVE_STEER', 'NATIVE_FOLLOW_UP'].includes(operation))) {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
+    if (question && 'parentQuestionId' in parsed) id(text(parsed, 'parentQuestionId'));
     if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
       fail('INVALID_REQUEST', 400);
     }

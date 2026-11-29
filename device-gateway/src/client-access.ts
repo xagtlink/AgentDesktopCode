@@ -516,7 +516,10 @@ export function createClientAccess(deps: ClientAccessDeps): GatewayClientAccess 
           answer.value = bodyText(asObj(input), 'value');
         } else if (['input', 'editor'].includes(method)) {
           exact(input, 'text');
-          answer.value = bodyText(asObj(input), 'text');
+          // Free-text cards keep `text` end to end — the bridge persists
+          // the answer verbatim and the phone reconciles text cards by it;
+          // rewriting to `value` stranded those records unrecognized.
+          answer.text = bodyText(asObj(input), 'text');
         } else if (method.startsWith('item/')) {
           exact(input, 'decision');
           answer.decision = bodyText(asObj(input), 'decision');

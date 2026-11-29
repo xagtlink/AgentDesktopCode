@@ -925,6 +925,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         peers: xagtPeers,
         materials: xagtMaterials,
         cursorSecret: new Uint8Array(xagtCursorSecret),
+        usage: ctx.usage,
         ...(memberCluster !== undefined ? { cluster: memberCluster } : {}),
         ...(origins === undefined ? {} : { origins }),
       }),
@@ -941,7 +942,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const linuxProfile = process.platform === 'linux' && opts.localCliOnly;
   if (localTasks && (opts.localCliOnly || ctx.acsHandoffBridge)) {
     ctx.localSchedules = new LocalSchedules(store, host.id, localTasks, ctx.updatePreparation, Date.now, devices);
-    ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation);
+    ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation, ctx.usage);
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
     ? 'store' : process.platform === 'win32' && env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION') ? 'file' : undefined;

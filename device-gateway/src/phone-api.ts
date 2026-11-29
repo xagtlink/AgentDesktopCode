@@ -300,6 +300,9 @@ const acsJson = (reply: AcsReply): unknown => {
 /** Java messageBudget(): min(16MB, InputLimits.CURRENT.maxRequestBodyBytes). */
 const messageBudget = (): number => 16 * 1024 * 1024;
 
+/** Chunk payloads cap at 349_528 base64 chars (~256 KiB); envelope slack on top. */
+const MATERIAL_UPLOAD_BODY_MAX = 384 * 1024;
+
 const handoffUpstream = '/api/v2/personal-access/gateway-work-handoffs';
 
 async function acsHandoffCapabilities(ctx: GatewayContext, device: Device, relay: boolean): Promise<JsonObject | undefined> {
@@ -690,7 +693,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
 
   if (path === '/personal/v1/local-tasks' || path.startsWith('/personal/v1/local-tasks/')) {
     if (ctx.localTasks === undefined) fail('LOCAL_SOURCE_NOT_CONFIGURED', 409);
-    const input = ['POST', 'PUT'].includes(method) ? jsonBody(req) : null;
+    // Material-upload chunk PUTs legitimately carry ~262 KiB of base64 —
+    // the default 64 KiB JSON budget rejected every real attachment.
+    const materialUpload = path.includes('/material-uploads');
+    const input = ['POST', 'PUT'].includes(method) ? jsonBody(req, materialUpload ? MATERIAL_UPLOAD_BODY_MAX : 65_536) : null;
     const key = input !== null && 'requestKey' in input ? idempotencyHeader(req) : null;
     const result = await ctx.localTasks.remote(token, method, path, input, key, req.rawQuery);
     await ctx.auth.authenticate(token);

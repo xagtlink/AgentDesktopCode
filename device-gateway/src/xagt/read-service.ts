@@ -15,7 +15,7 @@
  */
 import { hostname } from 'node:os';
 import { hashBytes, isRecord } from '../protocol.js';
-import type { GatewayStoreView } from '../context.js';
+import type { GatewayStoreView, GatewayUsage } from '../context.js';
 import type { LocalTransportLike } from '../local-tasks.js';
 import type { ConnectionRowLite } from '../local-transport.js';
 import {
@@ -49,6 +49,8 @@ export interface XagtReadDeps {
   now?: () => number;
   cluster?: MemberCluster;
   origins?: OriginGrants;
+  /** Provider quota surface — src/usage.ts; absent → xagt_list_usage UNSUPPORTED. */
+  usage?: GatewayUsage;
 }
 
 const PAGE_CAP = 20; // vendor transcript route serves ≤20 messages per call.
@@ -89,6 +91,7 @@ const TOOL_ARGS: Record<XagtTool, ReadonlySet<string>> = {
   xagt_list_cluster: new Set(),
   xagt_list_handoff_origins: new Set(),
   xagt_resolve_origin: new Set(['handoffRef']),
+  xagt_list_usage: new Set(['targetRef', 'forceRefresh']),
 };
 
 export class XagtReadService {
@@ -130,6 +133,7 @@ export class XagtReadService {
           case 'xagt_list_cluster': return this.listCluster(reader);
           case 'xagt_list_handoff_origins': return this.listOrigins(reader);
           case 'xagt_resolve_origin': return this.resolveOrigin(reader, args.handoffRef);
+          case 'xagt_list_usage': return this.listUsage(reader, args);
         }
       })();
       return envelope;
@@ -254,6 +258,54 @@ export class XagtReadService {
         },
         computers,
       },
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Provider usage — quota readings for vendor login stores on this host.
+  // ---------------------------------------------------------------------
+
+  private async listUsage(reader: ReaderGrant, args: Json): Promise<Envelope> {
+    const usage = this.deps.usage;
+    if (usage === undefined) xfail('UNSUPPORTED');
+    const targetRef = optString(args, 'targetRef', 512);
+    const force = args.forceRefresh === true;
+    if (targetRef !== undefined) {
+      const binding = resolveRef(this.deps.store, targetRef, 'target');
+      if (binding.o === 'p') {
+        return this.peerForward(reader, binding, 'xagt_list_usage',
+          { ...(force ? { forceRefresh: true } : {}) }, 'targetRef');
+      }
+      if (!canSeeBackend(reader, String(binding.b ?? ''))) xfail('SCOPE_DENIED');
+      const catalog = await this.deps.source.catalog(String(binding.c ?? ''), this.deadlineLocal);
+      return this.usageEnvelope(await usage.list(force), usageVendors(catalog.engines), targetRef);
+    }
+    if (reader.backends.includes('*')) return this.usageEnvelope(await usage.list(force), undefined, '');
+    return this.usageEnvelope(await usage.list(force), await this.usageScopeVendors(reader), '');
+  }
+
+  /** Reports follow the vendors of visible local backends — a reader that
+   *  can see only one backend's sessions sees the account its engines draw
+   *  on, not every login store on this host. */
+  private async usageScopeVendors(reader: ReaderGrant): Promise<Set<string>> {
+    const vendors = new Set<string>();
+    for (const row of this.deps.transport.workerLocalRows()) {
+      try {
+        const catalog = await this.deps.source.catalog(row.connectionId, this.deadlineLocal);
+        if (!canSeeBackend(reader, catalog.storeId)) continue;
+        for (const engine of catalog.engines) vendors.add(usageVendor(engine.engineId));
+      } catch { /* offline backend — no catalog, no attributable vendor */ }
+    }
+    return vendors;
+  }
+
+  private usageEnvelope(list: Json, vendors: Set<string> | undefined, ref: string): Envelope {
+    const reports = Array.isArray(list.reports) ? list.reports : [];
+    return this.envelope(
+      { deviceName: this.deviceName, agentName: 'xagt-link', adapter: 'provider-usage', access: 'local', ref },
+      { level: 'FULL', basis: 'SOURCE_FACTS', limitations: [] },
+      { ...list, reports: vendors === undefined ? reports
+        : reports.filter(entry => isRecord(entry) && vendors.has(String(entry.sourceId))) },
     );
   }
 
@@ -1490,3 +1542,12 @@ const countLines = (bytes: Uint8Array): number => {
   for (const b of bytes) if (b === 0x0a) n++;
   return n;
 };
+
+/** engineId → vendor family for usage reports; mirrors the client-side
+ *  engineFamily whitelist so 'codex-desktop' shares the codex account while
+ *  'sage-codex' stays its own family. */
+const usageVendor = (engineId: string): string =>
+  engineId === 'claude-desktop' ? 'claude' : engineId === 'codex-desktop' ? 'codex' : engineId;
+
+const usageVendors = (engines: readonly { engineId: string }[]): Set<string> =>
+  new Set(engines.map(engine => usageVendor(engine.engineId)));
