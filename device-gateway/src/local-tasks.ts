@@ -736,6 +736,32 @@ export class LocalTaskAccess {
     const backend = p[0]!;
     id(backend);
     for (let i = 2; i < p.length; i++) id(p[i]);
+    if (method === 'GET' && p.length === 4 && p[1] === 'projects' && p[3] === 'file-search') {
+      if (!query || query.length > 2048) fail('INVALID_REQUEST', 400);
+      const params = new URLSearchParams(query);
+      const engine = params.get('engine'), project = p[2]!;
+      const needle = params.get('q'), session = params.get('sessionId'), task = params.get('taskId');
+      const allowed = ['engine', 'q', 'sessionId', 'taskId'];
+      if ([...params.keys()].some(k => !allowed.includes(k) || params.getAll(k).length !== 1)
+          || !engine || !needle?.trim() || Buffer.byteLength(needle) > 256 || /[\x00-\x1f\x7f]/.test(needle)
+          || session !== null && task !== null) fail('INVALID_REQUEST', 400);
+      id(engine);
+      if (session !== null) id(session);
+      const revision = d.revision;
+      if (task !== null) { id(task); await this.auth.authorizeLocal(token, backend, task, 'OBSERVE'); }
+      await this.auth.authorizeLaunch(token, backend, project, engine);
+      const result = this.ok(await this.source(backend, 'GET', '/projects/' + project + '/file-search?' + params));
+      if (result.schemaVersion !== 'workspace-file-search/1' || result.projectId !== project
+          || result.engineId !== engine || result.taskId !== task || result.sessionId !== session
+          || !Array.isArray(result.paths) || result.paths.length > 24 || !result.paths.every(path =>
+            typeof path === 'string' && Buffer.byteLength(path) <= 1024 && !/[\x00-\x1f\x7f\\]/.test(path)
+            && !/^[a-z]:/i.test(path) && path.split('/').every(part => part && !['.', '..', '.git'].includes(part)))) {
+        fail('LOCAL_BINDING_MISMATCH', 409);
+      }
+      if ((await this.auth.authenticate(token)).revision !== revision) fail('GRANT_REVISION_CONFLICT', 409);
+      return { status: 200, body: { schemaVersion: result.schemaVersion, backendStoreId: backend,
+        projectId: project, engineId: engine, sessionId: session, taskId: task, paths: result.paths } };
+    }
     const messagesPage = method === 'GET' && p.length === 4 && p[1] === 'tasks' && p[3] === 'messages';
     const historyPage = method === 'GET' && p[1] === 'history' && p.length === 2;
     const historyTranscript = method === 'GET' && p[1] === 'history' && p[2] === 'sessions' && p.length === 4;

@@ -142,6 +142,14 @@ class Fixture {
       send(200, { ...this.manifest, storeId: this.storeId });
       return;
     }
+    if (req.method === 'GET' && url.startsWith('/local/v1/projects/p1/file-search?')) {
+      record(undefined);
+      const params = new URL(url, 'http://127.0.0.1').searchParams;
+      send(200, { schemaVersion: 'workspace-file-search/1', projectId: 'p1', engineId: 'pi',
+        sessionId: params.get('sessionId'), taskId: params.get('taskId'),
+        paths: params.get('q') === 'bad-result' ? ['../secret'] : ['Sources/Login View.swift'] });
+      return;
+    }
     if (req.method === 'GET' && url === '/local/v1/projects') {
       record(undefined);
       send(200, { items: [{ projectId: 'p1', displayName: 'One' }, { projectId: 'p2' }] });
@@ -561,6 +569,18 @@ async function codeOf(promise: Promise<unknown>): Promise<{ code: string; status
   throw new Error('expected GatewayError');
 }
 
+describe('workspace file search', () => {
+  it('binds the project, engine and optional task before returning only relative paths', async () => {
+    const { access } = harness();
+    const path = ROOT + '/' + STORE + '/projects/p1/file-search';
+    const search = (q: string) => remote(access, 'GET', path, null, null, q);
+    expect((await search('engine=pi&q=Login&taskId=native-t1')).body).toMatchObject({ paths: ['Sources/Login View.swift'] });
+    expect((await codeOf(search('engine=codex&q=Login'))).status).toBe(403);
+    expect((await codeOf(search('engine=pi&q=Login&taskId=unknown'))).status).toBe(403);
+    expect((await codeOf(search('engine=pi&q=Login&cwd=other'))).status).toBe(400);
+    expect((await codeOf(search('engine=pi&q=bad-result'))).code).toBe('LOCAL_BINDING_MISMATCH');
+  });
+});
 describe('Sage Link task file', () => {
   const base = { requestKey: 'link-task-1', projectId: 'p1', engineId: 'sage-pi',
     optionsRevision: 'r1', instruction: 'Return a summary' };
