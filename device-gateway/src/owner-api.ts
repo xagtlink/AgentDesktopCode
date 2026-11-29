@@ -573,11 +573,19 @@ export async function handleOwnerRoute(
       return { status: 200, body: { required: auth.pairingApprovalRequired() } };
     }
 
+    if (method === 'GET' && path === `${ROOT}/bot-workspace-requests` && ctx.botTasks) {
+      return { status: 200, body: await ctx.botTasks.pendingWorkspaces() };
+    }
+    if (method === 'POST' && parts.length === 7 && parts[4] === 'bot-workspace-requests' && parts[6] === 'decision' && ctx.botTasks) {
+      return { status: 200, body: await ctx.botTasks.decideWorkspace(parts[5], jsonBody(req)) };
+    }
     if (method === 'GET' && path === `${ROOT}/pairing-requests`) {
       return { status: 200, body: await ctx.auth.requests() };
     }
     if (method === 'GET' && path === `${ROOT}/devices`) {
-      return { status: 200, body: await ctx.auth.devices() };
+      const rows = await ctx.auth.devices();
+      return { status: 200, body: rows.map(row => typeof row.deviceGrantId === 'string' && ctx.botTasks?.selectsWorkspaces(row.deviceGrantId)
+        ? { ...row, botWorkspaceSelection: true } : row) };
     }
 
     if (parts.length === 7 && parts[4] === 'pairing-requests' && parts[6] === 'decisions' && method === 'POST') {
@@ -610,6 +618,7 @@ export async function handleOwnerRoute(
         await verifyOwnerScopes(ctx, resources.filter(resource => !retained.has(resourceKey(resource))),
           launches.filter(scope => !existingLaunches.some(old =>
             old.backendStoreId === scope.backendStoreId && old.projectId === scope.projectId && old.engineId === scope.engineId)));
+        if (text(b, 'requestId').startsWith('scope-sync-')) ctx.botTasks?.checkWorkspaceSync(parts[5], launches);
         return {
           status: 200,
           body: await ctx.auth.updateScopeResources(parts[5], text(b, 'requestId'),

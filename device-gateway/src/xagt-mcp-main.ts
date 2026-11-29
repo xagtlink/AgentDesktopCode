@@ -663,7 +663,7 @@ if (botToken) {
     (args, extra) => call('sessions', args, extra._meta));
   server.registerTool('xagt_bot_delegate', { description: 'Send work to an existing user-selected native session. End your turn after dispatch to let the result return.',
     inputSchema: { ...request, targetRef: z.string() } }, (args, extra) => call('delegate', args, extra._meta));
-  server.registerTool('xagt_bot_spawn', { description: 'Request approval on the phone before creating an execution session. End your turn while awaiting the decision.',
+  server.registerTool('xagt_bot_spawn', { description: 'Create an execution session in the selected workspace with the child access policy selected by the user. End your turn after dispatch or while awaiting a requested phone approval.',
     inputSchema: { ...request, backendStoreId: z.string(), projectId: z.string(), engineId: z.string() } }, (args, extra) => call('spawn', args, extra._meta));
   server.registerTool('xagt_bot_status', { description: 'Read original execution status and round-scoped delivered files.', inputSchema: { delegationId: z.string() } },
     (args, extra) => call('status', args, extra._meta));
