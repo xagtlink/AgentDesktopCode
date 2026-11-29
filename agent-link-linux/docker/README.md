@@ -54,6 +54,34 @@ docker exec sage-pi cat /data/invite.json
   ledger/sessions, gateway pairings, TLS material, secrets
   (`worker-token`, `owner-token` — mode 600).
 
+## Member-hosted cloud sessions
+
+Use a dedicated instance and private persistent volume per member. Start the
+image with `DEVICE_GATEWAY_HOSTED_PI=1` and a `MODEL_DEFAULT_MODEL` present
+in the membership service rate card. Leave `MODEL_BASE_URL`, `MODEL_API_KEY`
+and `FIXTURE_MODEL` unset in this mode. The gateway supplies a loopback model
+endpoint to Pi. Only the membership service holds the upstream credential
+and it uses its existing `MEMBER_GATEWAY_PROFILE=openai`, pricing, credit
+reservation, usage settlement and reconciliation. The model response is
+delivered to Pi after settlement, with tools and chat context preserved.
+
+1. Use the authenticated loopback owner API to start member-device enrollment
+   (`POST /api/v2/personal-access/member-session/login` with the member-service
+   HTTPS origin, approve the code using the member's account, then
+   `POST /api/v2/personal-access/member-session/poll`). Enroll under hosted mode
+   so the session requests `model:invoke`. Bind the same member and workspace
+   that Android uses.
+2. On the membership service, include the returned agent instance ID in
+   `DAILY_LINK_CLOUD_INSTANCE_IDS` and grant the intended entitlement plan
+   `cloud_sessions` on top of `service.connections`.
+3. Read and update the loopback `cloud-launch-grant` with its current scope and
+   revision. Select the Sage Pi workspace and enable `controls: true` to
+   publish it as a cloud-session target and enable follow-ups. The phone
+   discovers it in the membership directory without a direct pairing invite.
+
+The two launch profiles use different volumes. The legacy direct-pairing
+profile uses its own configured provider and remains available.
+
 ## Environment
 
 | var | default | meaning |

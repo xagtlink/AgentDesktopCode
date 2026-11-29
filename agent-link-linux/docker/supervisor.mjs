@@ -50,6 +50,8 @@ const gatewayOrigin = process.env.DEVICE_GATEWAY_ORIGIN ?? `https://127.0.0.1:${
 const inviteActions = (process.env.INVITE_ACTIONS ?? 'OBSERVE,CONTROL,INTERACT,LAUNCH').split(',').map(s => s.trim()).filter(Boolean);
 const inviteRefreshMs = Number(process.env.INVITE_REFRESH_HOURS ?? 23) * 3600_000;
 const fixtureModel = process.env.FIXTURE_MODEL === '1';
+const hostedPi = process.env.DEVICE_GATEWAY_HOSTED_PI === '1';
+const hostedModelPort = Number(process.env.DEVICE_GATEWAY_HOSTED_MODEL_PORT ?? 18098);
 const log = line => console.log(`[supervisor] ${line}`);
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
@@ -74,7 +76,14 @@ const ownerClient = loadOrMint('owner-client-token', 24);
 let modelBase = process.env.MODEL_BASE_URL;
 let modelName = process.env.MODEL_DEFAULT_MODEL;
 let modelKey = process.env.MODEL_API_KEY;
-if (fixtureModel) {
+if (hostedPi) {
+  if (fixtureModel || modelBase || modelKey) {
+    console.error('[supervisor] hosted Pi uses the enrolled member model pool; set MODEL_DEFAULT_MODEL only');
+    process.exit(2);
+  }
+  modelBase = `http://127.0.0.1:${hostedModelPort}/v1`;
+  modelKey = loadOrMint('hosted-model-token');
+} else if (fixtureModel) {
   const reply = 'FIXTURE_MODEL_REPLY';
   const fixture = createServer(async (req, res) => {
     let raw = '';
@@ -119,7 +128,7 @@ if (fixtureModel) {
   modelKey = 'fixture-sentinel';
   log(`fixture model ${modelBase}`);
 }
-if (!modelBase || !modelName) {
+if (!modelBase || !modelName || (hostedPi && !modelKey)) {
   console.error('[supervisor] MODEL_BASE_URL and MODEL_DEFAULT_MODEL are required (or set FIXTURE_MODEL=1)');
   process.exit(2);
 }
@@ -218,7 +227,13 @@ const gateway = spawnLogged('gateway', 'node', ['/app/device-gateway.mjs'], {
   DEVICE_GATEWAY_TLS_CN: originHost,
   DEVICE_GATEWAY_OWNER_TOKEN: ownerToken,
   DEVICE_GATEWAY_OWNER_CLIENT_TOKEN: ownerClient,
-  DEVICE_GATEWAY_ALLOW_UNLICENSED_DEVELOPMENT: '1',
+  ...(hostedPi ? {
+    DEVICE_GATEWAY_PROFILE: 'LOCAL_CLI',
+    DEVICE_GATEWAY_HOSTED_PI: '1',
+    DEVICE_GATEWAY_HOSTED_MODEL_KEY: modelKey,
+    DEVICE_GATEWAY_HOSTED_MODEL_PORT: String(hostedModelPort),
+    ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
+  } : { DEVICE_GATEWAY_ALLOW_UNLICENSED_DEVELOPMENT: '1' }),
   WORKER_LOCAL_URL: piOrigin,
   WORKER_LOCAL_TOKEN: workerToken,
   WORKER_LOCAL_CONNECTION_ID: 'sage-pi',
@@ -272,10 +287,12 @@ const mintInvite = async () => {
   return true;
 };
 const inviteAge = () => { try { return Date.now() - statSync(inviteFile).mtimeMs; } catch { return Infinity; } };
-if (!existsSync(inviteFile) || inviteAge() > inviteRefreshMs) await mintInvite();
-setInterval(async () => { if (inviteAge() > inviteRefreshMs) await mintInvite(); }, 1800_000).unref();
-
-log(`stack up — phone listener ${gatewayOrigin} — invite at ${inviteFile}`);
+if (!hostedPi) {
+  if (!existsSync(inviteFile) || inviteAge() > inviteRefreshMs) await mintInvite();
+  setInterval(async () => { if (inviteAge() > inviteRefreshMs) await mintInvite(); }, 1800_000).unref();
+}
+log(hostedPi ? 'stack up — member enrollment uses the loopback owner API'
+  : `stack up — phone listener ${gatewayOrigin} — invite at ${inviteFile}`);
 
 // ── liveness ─────────────────────────────────────────────────────────────────
 let piRestarts = 0;
