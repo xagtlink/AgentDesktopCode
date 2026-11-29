@@ -46,7 +46,7 @@ Install gateway build dependencies with `npm --prefix device-gateway ci` at the 
 .\agent-link-windows\packaging\build.ps1 -Dotnet <dotnet.exe> -Wix <wix.exe> -Node <node.exe> [-ConnectorPackage <dir>] [-CliBridge <host.mjs>] [-LinkFilesWorker <exe>]
 ```
 
-`-CliBridge` points at the managed-agent bridge source (AgentWorkersCode `cli-bridge/host.mjs`); when omitted the script looks in the sibling `AgentWorkersCode-windows-link` then `AgentWorkersCode` checkouts. The file installs under `components/cli-bridge` and the build refuses a source that lacks the `--skip-permissions` switch.
+The build uses `cli-bridge/host.mjs` from the sibling `AgentWorkersCode` checkout, which includes Windows session history. Use `-CliBridge` to select another checkout explicitly. The bridge installs under `components/cli-bridge` and must support the `--skip-permissions` switch.
 
 **Transcript page:** the session window embeds the same self-contained page the Mac transcript window renders (`src/AgentLink.App/Transcript/`, built by `WebTranscript/` in the agent-link repo). `tools/sync-transcript.ps1` refreshes that copy from a sibling `AgentMobileCode` checkout and stamps `Transcript/source.json` with the source commit and file hashes. The App build runs it before compiling: with the checkout present it re-copies any drifted file; without it, it verifies the embedded copy against its `resource-manifest.json` SHA-256 table and fails on corruption. `-p:LinkTranscriptSync=check` turns drift into a build error instead of a sync (CI gate); `-p:LinkTranscriptSync=false` disables the step.
 
