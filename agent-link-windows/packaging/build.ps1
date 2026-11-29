@@ -107,19 +107,15 @@ Copy-Item -LiteralPath (Join-Path $gateway 'dist/xagt-mcp.mjs') -Destination $ga
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/mcp-probe.mjs') -Destination $gatewayOutput
 
 # Managed cli-bridge: the Host spawns gateway-node.exe components/cli-bridge/
-# cli-bridge.mjs per registered workspace. Source is the Windows-specific
-# AgentWorkersCode-windows-link fork (vendor-session history readers are
-# Windows-specific there); pass -CliBridge to override the lookup.
+# cli-bridge.mjs per registered workspace. Windows history support is in
+# AgentWorkersCode. An alternate checkout requires an explicit -CliBridge.
 $workspace = Split-Path $repo -Parent
 $cliBridgeSrc = if ($CliBridge) { [IO.Path]::GetFullPath($CliBridge) } else {
-    $found = @(
-        (Join-Path $workspace 'AgentWorkersCode-windows-link\cli-bridge\host.mjs'),
-        (Join-Path $workspace 'AgentWorkersCode\cli-bridge\host.mjs')
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (!$found) { throw 'cli-bridge source not found — pass -CliBridge <host.mjs>.' }
-    $found
+    Join-Path $workspace 'AgentWorkersCode\cli-bridge\host.mjs'
 }
-if (!(Test-Path -LiteralPath $cliBridgeSrc)) { throw "cli-bridge source missing: $cliBridgeSrc" }
+if (!(Test-Path -LiteralPath $cliBridgeSrc)) {
+    throw "cli-bridge source missing: $cliBridgeSrc. Pass -CliBridge <host.mjs> to use another checkout."
+}
 if (!(Select-String -LiteralPath $cliBridgeSrc -Pattern 'skip-permissions' -Quiet)) {
     throw 'cli-bridge source lacks --skip-permissions support — stale checkout? pass -CliBridge.'
 }
