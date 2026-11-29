@@ -773,10 +773,10 @@ export class LocalTaskAccess {
       }
       else if (messagesPage) LocalTaskAccess.validateMessagesQuery(query);
       else if (p[1] === 'terminals') {
-        for (const item of query.split('&')) {
-          const [name, value] = item.split('=', 2);
-          if (name !== 'since' || !/^\d{1,18}$/.test(value ?? '')) fail('INVALID_REQUEST', 400);
-        }
+        const params = new URLSearchParams(query);
+        if ([...params].some(([name, value]) => params.getAll(name).length !== 1 ||
+          (name === 'since' ? !(method === 'GET' && p[3] === 'events' && /^\d{1,16}$/.test(value))
+            : !['projectId', 'engineId'].includes(name)))) fail('INVALID_REQUEST', 400);
       }
       else if (!historyQuestions) LocalTaskAccess.validateQuery(query);
     }
@@ -829,23 +829,33 @@ export class LocalTaskAccess {
       return { status: 200, body: catalog };
     }
 
-    // Escape-pod terminals: raw host shells on the worker. Pairing plus a
-    // LAUNCH right on this store is the whole gate — a pod cannot reach
-    // anything a task on the same store could not already run. Bodies and
-    // the since= cursor pass through verbatim; the bridge owns validation.
-    if (p[1] === 'terminals' && p.length >= 2) {
-      if (!(d.actions ?? []).includes('LAUNCH')
-          || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
+    if (p[1] === 'terminals') {
+      const params = new URLSearchParams(query ?? '');
+      const project = params.get('projectId'), engine = params.get('engineId');
+      const scoped = project !== null || engine !== null;
+      if (scoped) {
+        if (!project || !engine) fail('INVALID_REQUEST', 400);
+        id(project);
+        id(engine);
+        await this.auth.authorizeLaunch(token, backend, project, engine);
+        const principal = createHash('sha256').update(JSON.stringify(['terminal/1', d.id, backend, project, engine])).digest('hex');
+        params.set('principal', principal);
+      } else if (!(d.actions ?? []).includes('LAUNCH') ||
+        !(d.launchScopes ?? []).some(scope => scope.backendStoreId === backend)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
-      const pod = (method === 'POST' && p.length === 2)
-        || (method === 'GET' && p.length === 2)
-        || (method === 'GET' && p.length === 4 && p[3] === 'events')
-        || (method === 'POST' && p.length === 4 && (p[3] === 'input' || p[3] === 'close'));
-      if (!pod) fail('OPERATION_NOT_ALLOWED', 403);
-      const tail = '/' + p.slice(1).join('/') + (query !== null && query !== '' ? `?${query}` : '');
+      const action = p[3];
+      const allowed = (p.length === 2 && (method === 'GET' || method === 'POST')) ||
+        (p.length === 4 && ((method === 'GET' && action === 'events') ||
+          (method === 'POST' && (action === 'input' || action === 'close' || scoped && action === 'resize'))));
+      if (!allowed) fail('OPERATION_NOT_ALLOWED', 403);
+      if (method === 'POST' && p.length === 2 &&
+        (scoped ? !isRecord(body) || body.mode !== 'pty' || key !== body.requestKey : isRecord(body) && body.mode !== undefined)) fail('INVALID_REQUEST', 400);
+      const suffix = params.toString();
+      const tail = '/' + p.slice(1).join('/') + (suffix ? '?' + suffix : '');
       const result = this.ok(await this.source(backend, method as 'GET' | 'POST', tail,
-        method === 'GET' ? undefined : body));
+        method === 'GET' ? undefined : body, key ?? undefined));
+      if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
       return { status: 200, body: result };
     }
 

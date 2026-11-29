@@ -130,6 +130,17 @@ $adaptersSrc = Join-Path (Split-Path $cliBridgeSrc -Parent) 'adapters'
 if (Test-Path -LiteralPath $adaptersSrc) {
     Copy-Item -LiteralPath $adaptersSrc -Destination $bridgeOutput -Recurse -Force
 }
+$terminalRuntime = Join-Path $bridgeOutput 'adapters/terminal'
+if (Test-Path -LiteralPath (Join-Path $terminalRuntime 'package-lock.json')) {
+    & npm.cmd --prefix $terminalRuntime ci --omit=dev --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'Terminal runtime installation failed.' }
+    $ptyPrebuilds = Join-Path $terminalRuntime 'node_modules/node-pty/prebuilds'
+    if (!(Test-Path -LiteralPath (Join-Path $ptyPrebuilds 'win32-x64/conpty.node'))) {
+        throw 'Windows ConPTY prebuild missing.'
+    }
+    Get-ChildItem -LiteralPath $ptyPrebuilds -Directory | Where-Object Name -ne 'win32-x64' |
+        Remove-Item -Recurse -Force
+}
 
 # Optional locked PAC relay connector (control-relay-package/1 from
 # AgentCodeService build/package-control-relay.py). Its contents land at
