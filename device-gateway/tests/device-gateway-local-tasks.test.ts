@@ -171,7 +171,7 @@ class Fixture {
       send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'devin', sessionId: 'sess-1', items: [] });
       return;
     }
-    if (url === '/local/v1/history/questions') {
+    if (url === '/local/v1/history/questions' || (req.method === 'GET' && url.startsWith('/local/v1/history/questions?'))) {
       if (req.method === 'GET') {
         record(undefined);
         send(200, { schemaVersion: 'worker-local-questions/1', items: [{ sessionId: 'sess-1', questionId: 'q-1', state: 'SUCCEEDED' }] });
@@ -811,6 +811,13 @@ describe('LocalTaskAccess session history', () => {
     const list = await remote(access, 'GET', `${ROOT}/${STORE}/history/questions`);
     expect(list.status).toBe(200);
     expect(((list.body as Record<string, unknown>).items as unknown[]).length).toBe(1);
+    const scoped = await remote(access, 'GET', `${ROOT}/${STORE}/history/questions`, undefined, null, 'sessionId=sess-1');
+    expect(scoped.status).toBe(200);
+    expect(fx.gets('/local/v1/history/questions?sessionId=sess-1')).toHaveLength(1);
+    for (const query of ['sessionId=', 'sessionId=sess-1&sessionId=sess-2', 'limit=10']) {
+      expect(await codeOf(remote(access, 'GET', `${ROOT}/${STORE}/history/questions`, undefined, null, query)))
+        .toEqual({ code: 'INVALID_REQUEST', status: 400 });
+    }
     const one = await remote(access, 'GET', `${ROOT}/${STORE}/history/questions/q-1`);
     expect(one.status).toBe(200);
     expect((one.body as Record<string, unknown>).questionId).toBe('q-1');

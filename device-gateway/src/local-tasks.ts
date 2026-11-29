@@ -739,6 +739,7 @@ export class LocalTaskAccess {
     const messagesPage = method === 'GET' && p.length === 4 && p[1] === 'tasks' && p[3] === 'messages';
     const historyPage = method === 'GET' && p[1] === 'history' && p.length === 2;
     const historyTranscript = method === 'GET' && p[1] === 'history' && p[2] === 'sessions' && p.length === 4;
+    const historyQuestions = method === 'GET' && p[1] === 'history' && p[2] === 'questions' && p.length === 3;
     if (query !== null && query !== '') {
       if (historyPage || historyTranscript) LocalTaskAccess.validateHistoryQuery(query, historyTranscript);
       else if (method === 'GET' && p.length === 8 && p[3] === 'collaborations' && p[7] === 'messages') {
@@ -751,7 +752,7 @@ export class LocalTaskAccess {
           if (name !== 'since' || !/^\d{1,18}$/.test(value ?? '')) fail('INVALID_REQUEST', 400);
         }
       }
-      else LocalTaskAccess.validateQuery(query);
+      else if (!historyQuestions) LocalTaskAccess.validateQuery(query);
     }
 
     if ((p.length === 5 || p.length === 6) && p[1] === 'workspaces' && p[3] === 'uploads') {
