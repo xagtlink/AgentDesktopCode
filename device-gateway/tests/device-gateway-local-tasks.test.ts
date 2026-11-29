@@ -792,6 +792,20 @@ describe('LocalTaskAccess session history', () => {
       .toEqual({ code: 'IDEMPOTENCY_KEY_MISMATCH', status: 400 });
   });
 
+  it('forwards the parent question on both session and task side threads', async () => {
+    const { access } = harness();
+    const parentQuestionId = 'q-first-turn';
+    for (const [path, source, extra] of [
+      [`${ROOT}/${STORE}/history/questions`, '/local/v1/history/questions', { sessionId: 'sess-1' }],
+      [`${ROOT}/${STORE}/tasks/native-t1/questions`, '/local/v1/tasks/native-t1/questions', {}],
+    ] as const) {
+      const body = { ...extra, requestKey: 'k-thread', question: 'continue', engine: 'claude', parentQuestionId };
+      expect((await remote(access, 'POST', path, body, body.requestKey)).status).toBe(200);
+      expect(fx.posts(source).at(-1)?.body).toMatchObject({ parentQuestionId });
+      expect((await codeOf(remote(access, 'POST', path, { ...body, parentQuestionId: '../invalid' }, body.requestKey))).status).toBe(400);
+    }
+  });
+
   it('GET history/questions forwards list and single-question reads', async () => {
     const { access } = harness();
     const list = await remote(access, 'GET', `${ROOT}/${STORE}/history/questions`);
@@ -836,13 +850,13 @@ describe('LocalTaskAccess launches', () => {
     expect(store.launches().length).toBe(1);
   });
 
-  it('passes Devin as a source engine independently of the target model', async () => {
+  it('passes the source engine and independent handoff mode to the worker', async () => {
     const { access } = harness();
-    const selection = { ...launchBody, adoptEngine: 'devin', adoptSessionId: 'devin-old', model: 'fixture-model' };
+    const selection = { ...launchBody, adoptEngine: 'devin', adoptSessionId: 'devin-old', model: 'fixture-model', forkHandoff: true };
     const result = await remote(access, 'POST', `${ROOT}/${STORE}/tasks`, selection, 'key-1');
     expect(result.body).toMatchObject({ state: 'OBSERVED' });
     expect(fx.posts('/local/v1/tasks').at(-1)?.body)
-      .toMatchObject({ adoptEngine: 'devin', adoptSessionId: 'devin-old', model: 'fixture-model' });
+      .toMatchObject({ adoptEngine: 'devin', adoptSessionId: 'devin-old', model: 'fixture-model', forkHandoff: true });
   });
 
   it('forwards model/effort selections to the worker and keys drift on them', async () => {
