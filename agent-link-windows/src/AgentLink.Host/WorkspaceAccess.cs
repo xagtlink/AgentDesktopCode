@@ -10,6 +10,23 @@ internal sealed class WorkspaceAccess
     private HashSet<LaunchScope>? selection;
     private HashSet<string>? pending;
 
+    internal sealed record ManualWorkspace(string Engine, string Directory);
+    private readonly string manualFile = Path.Combine(LinkProtocol.Root, "phone-workspace-folders.json");
+    internal ManualWorkspace[] Manual => File.Exists(manualFile)
+        ? JsonSerializer.Deserialize<ManualWorkspace[]>(File.ReadAllBytes(manualFile), LinkProtocol.Json) ?? [] : [];
+
+    internal void AddFolder(string engine, string directory)
+    {
+        if (engine is not ("claude" or "codex" or "opencode" or "devin" or "codex-desktop" or "claude-desktop"))
+            throw new IOException("请选择工作区所属的 Agent。");
+        if (!Path.IsPathFullyQualified(directory)) throw new IOException("请选择本机目录。");
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (full.StartsWith(@"\\") || full.Length > 1024 || !Directory.Exists(full)) throw new IOException("本机目录不存在。");
+        var folders = Manual;
+        if (folders.Any(item => item.Engine == engine && string.Equals(item.Directory, full, StringComparison.OrdinalIgnoreCase))) return;
+        LinkIdentity.SaveAtomic(manualFile, JsonSerializer.SerializeToUtf8Bytes(folders.Append(new(engine, full)), LinkProtocol.Json));
+    }
+
     internal IReadOnlySet<string> Pending => pending ??= File.Exists(pendingFile)
         ? JsonSerializer.Deserialize<string[]>(File.ReadAllBytes(pendingFile), LinkProtocol.Json)?.ToHashSet(StringComparer.Ordinal) ?? []
         : [];

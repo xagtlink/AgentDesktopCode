@@ -117,7 +117,7 @@
         </Style>
       </ResourceDictionary>
     </UserControl.Resources>
-    <Border Padding="20,16">
+    <Border Padding="25,19">
         <Grid>
             <DockPanel>
             <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
@@ -125,13 +125,9 @@
                     <CheckBox DockPanel.Dock="Right" x:Name="PhoneEnabled" Content="手机连接"
                               AutomationProperties.Name="允许手机连接" Style="{StaticResource Switch}"
                               VerticalAlignment="Center" IsEnabled="False" Click="ConnectionSwitch_Click"/>
-                    <StackPanel Orientation="Horizontal">
-                        <Image Width="28" Height="28" Margin="0,0,8,0" Source="{StaticResource BrandMark}"
-                               AutomationProperties.Name="Agent Link"/>
-                        <TextBlock Text="Agent Link" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </StackPanel>
+                    <TextBlock x:Name="PageHeading" Text="手机列表" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </DockPanel>
-                <StackPanel Orientation="Horizontal" Margin="1,7,0,0">
+                <StackPanel x:Name="ConnectionStatus" Orientation="Horizontal" Margin="1,7,0,0">
                     <Ellipse x:Name="StatusDot" Fill="{DynamicResource LinkSecondary}" Width="6" Height="6"
                              VerticalAlignment="Center" Margin="0,0,7,0"/>
                     <TextBlock x:Name="Summary" Text="正在启动" Style="{StaticResource SecondaryText}"
@@ -230,7 +226,6 @@
                 <TabItem x:Name="Settings" Header="设置" Visibility="Collapsed" Style="{StaticResource Segment}">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel>
-                            <TextBlock Text="设置" FontWeight="SemiBold" Margin="0,0,0,8"/>
                             <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8">
                                 <CheckBox x:Name="Autostart" Click="Autostart_Click" Content="登录 Windows 后自动启动"
                                           Style="{StaticResource Switch}"/>

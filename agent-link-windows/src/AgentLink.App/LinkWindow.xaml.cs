@@ -1302,7 +1302,10 @@ public partial class LinkWindow : UserControl
 
     private async void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (IsVisible && ReferenceEquals(e.Source, Tabs)) await RefreshAsync();
+        if (!ReferenceEquals(e.Source, Tabs) || PageHeading is null) return;
+        PageHeading.Text = Tabs.SelectedIndex switch { 0 => "手机列表", 1 => "本机 Agent", 2 => "通用设置", _ => "会员信息" };
+        PhoneEnabled.Visibility = ConnectionStatus.Visibility = Tabs.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (IsVisible) await RefreshAsync();
     }
 
     private async void ConnectWorker_Click(object sender, RoutedEventArgs e)

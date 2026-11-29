@@ -851,11 +851,17 @@ internal sealed class LinkHost : IDisposable
                         workspaceAccess.Set(scope, permitted.Value, deviceRows);
                         synced = await SyncWorkspaceAccessAsync(available, deviceRows, cancellation);
                     }
+                    var known = available.Concat(workspaceAccess.Read(deviceRows)).ToHashSet();
                     return new(true, Data: JsonSerializer.SerializeToNode(new
                     {
-                        source, available, selected = workspaceAccess.Read(deviceRows), pending = workspaceAccess.Pending, synced,
+                        manual = workspaceAccess.Manual, available, selected = workspaceAccess.Read(deviceRows), pending = workspaceAccess.Pending, synced, source,
+                        workspaceScopes = managed.List().Select(row => new { row.Key, Scope = ScopeFor(row, source, known) }).Where(row => row.Scope is not null),
                     }, LinkProtocol.Json));
                 }
+                case "addPhoneWorkspace":
+                    workspaceAccess.AddFolder(request.Args?["engine"]?.GetValue<string>() ?? "",
+                        request.Args?["directory"]?.GetValue<string>() ?? "");
+                    return new(true);
                 case "enableDiscoveredWorkspace":
                 {
                     if (workspaceAccess.Pending.Count >= 100) return new(false, "等待启动的工作区已达到上限。");

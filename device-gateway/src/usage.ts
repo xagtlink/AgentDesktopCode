@@ -353,7 +353,8 @@ const fetchCodexReport = async (
       scope: { id: 'code_review', label: 'Code review' },
     }),
   ];
-  const balance = isRecord(usage.credits) ? asFiniteNumber(usage.credits.balance) : undefined;
+  const rawBalance = isRecord(usage.credits) ? usage.credits.balance : undefined;
+  const balance = asFiniteNumber(typeof rawBalance === 'string' && rawBalance.trim() !== '' ? Number(rawBalance) : rawBalance);
   return {
     status: 'available',
     planLabel: typeof usage.plan_type === 'string' ? usage.plan_type : undefined,

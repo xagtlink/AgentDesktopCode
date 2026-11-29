@@ -34,10 +34,17 @@ internal sealed class WindowsLinkFiles(string installRoot, string memberOrigin, 
                         using var operation = updateActivity.Enter();
                         if (operation is null)
                             reply = new(false, "UPDATE_IN_PROGRESS");
+                        else if (request.Operation == "memberDeviceDirectory")
+                            reply = await MemberDeviceDirectory.ReadAsync(memberOrigin, request, framing.Token);
                         else
                             reply = request.Operation is "overview" or "send" or "receive" or "resume" or "retain"
                                 or "removeRetention" or "grantAccess" or "receiveGrant" or "revokeGrant"
                                 ? await ExecuteAsync(request, framing.Token) : new(false, "文件操作不可用。");
+                    }
+                    catch (Exception error) when (request.Operation == "memberDeviceDirectory" && error is
+                        (HttpRequestException or OperationCanceledException or IOException or JsonException))
+                    {
+                        reply = new(false, "会员设备目录暂时不可用，请刷新重试。");
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
                         or InvalidOperationException or CryptographicException or System.ComponentModel.Win32Exception)

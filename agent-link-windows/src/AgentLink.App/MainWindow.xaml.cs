@@ -18,7 +18,6 @@ public partial class MainWindow : Window
     private readonly LinkWindow connection = new();
     private readonly PhoneConnectionPage phoneConnection;
     private readonly ConfigurationWindow advanced;
-    private readonly HashSet<string> expanded = [];
     private IReadOnlyList<ManagedAgent> managed = [];
     private string current = "";
     private string phoneSection = "pair";
@@ -120,6 +119,8 @@ public partial class MainWindow : Window
         var settingsEntry = current.Length == 0 || current == "连接手机";
         SectionButton.Content = settingsEntry ? "⚙  配置与连接" : "‹  返回会话";
         AutomationProperties.SetName(SectionButton, settingsEntry ? "配置与连接" : "返回会话");
+        HeaderBrandMark.Visibility = settingsEntry ? Visibility.Visible : Visibility.Collapsed;
+        ShellHeading.Text = settingsEntry ? "Agent Link" : "配置与连接";
         if (current.Length != 0 && current != "连接手机")
         {
             AddNavLabel("配置");
@@ -197,7 +198,7 @@ public partial class MainWindow : Window
                     await advanced.OpenAsync();
                     return;
                 case "设备列表": await RenderDevicesAsync(version); return;
-                case "用量": await RenderUsageAsync(version, "1"); return;
+                case "用量": await RenderUsageAsync(version); return;
                 case "MCP 连接": Page.Content = new McpPage(managed); return;
             }
             if (Page.Content is not DockPanel || current != "")
@@ -285,96 +286,6 @@ public partial class MainWindow : Window
         return NativeSessions.Name(session.Engine) + (title is null ? "" : " · " + title);
     }
 
-    private Expander Folder(string key, string title, string? detail, FrameworkElement contents, FrameworkElement? icon = null,
-        bool initiallyOpen = false)
-    {
-        var header = new DockPanel { Margin = new(5, 5, 0, 5) };
-        if (icon is not null) { icon.Margin = new(0, 0, 8, 0); header.Children.Add(icon); }
-        header.Children.Add(Labels(title, detail));
-        var expander = new Expander
-        {
-            Header = header, Content = contents, Foreground = (Brush)Resources["LinkText"],
-            IsExpanded = expanded.Contains(key) || initiallyOpen && !expanded.Contains("closed:" + key),
-            Margin = new(0, 1, 0, 1),
-        };
-        expander.Expanded += (_, e) => { if (e.Source == expander) { expanded.Remove("closed:" + key); expanded.Add(key); } };
-        expander.Collapsed += (_, e) => { if (e.Source == expander) { expanded.Remove(key); expanded.Add("closed:" + key); } };
-        return expander;
-    }
-
-    private async Task RenderWorkspacesAsync(int version)
-    {
-        JsonNode? access = null;
-        try
-        {
-            var result = await LinkProtocol.CallAsync(new("workspaceAccess"));
-            if (result.Ok) access = result.Data;
-        }
-        catch (Exception error) when (IsUnavailable(error)) { }
-        if (version != pageVersion) return;
-        var selected = access?["selected"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json)?.ToHashSet() ?? [];
-        var available = access?["available"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
-        var pending = access?["pending"]?.Deserialize<string[]>(LinkProtocol.Json)?.ToHashSet(StringComparer.Ordinal) ?? [];
-        var backend = access?["source"] as JsonObject;
-        var backends = (backend?["backends"] as JsonArray)?.OfType<JsonObject>().ToArray()
-            ?? (backend is null ? [] : [backend]);
-        var body = SetPage("工作区", notice ?? (access is null ? "后台未就绪。工作区仍可在本机浏览。" :
-            $"手机控制已开启 {selected.Count} 项。开关适用于已配对的手机。"),
-            Action("刷新工作区", () => { notice = null; _ = RenderAsync(force: true); }));
-        var workspaces = Workspaces();
-        foreach (var entry in Engines())
-        {
-            var group = new StackPanel { Margin = new(17, 0, 0, 0) };
-            foreach (var workspace in workspaces.Where(row => row.Engine == entry))
-            {
-                var registration = managed.FirstOrDefault(agent => agent.Engine == entry && PathsEqual(agent.Project, workspace.Directory) && agent.Enabled);
-                var store = registration?.BackendStoreId;
-                if (store is null && registration?.ConnectionId is { } connectionId)
-                    store = backends.FirstOrDefault(item => ToText(item["connectionId"]) == connectionId)?["backendStoreId"]?.GetValue<string>();
-                var scopes = available.Concat(selected).Distinct()
-                    .Where(item => item.BackendStoreId == store && item.EngineId == entry).Take(2).ToArray();
-                var scope = scopes.Length == 1 ? scopes[0] : null;
-                var waiting = registration is not null && pending.Contains(registration.Key);
-                var canAttach = access is not null && entry is ("claude" or "codex") && Directory.Exists(workspace.Directory);
-                var line = new DockPanel { Margin = new(0, 2, 0, 2) };
-                var details = SessionLeaves(catalog.Current.Sessions.Where(row => row.WorkspaceKey == workspace.Key).ToArray());
-                var toggle = new CheckBox
-                {
-                    Style = (Style)Resources["MobileSwitch"], VerticalAlignment = VerticalAlignment.Top,
-                    Margin = new(9, 6, 0, 0), IsChecked = waiting || scope is not null && selected.Contains(scope),
-                    IsEnabled = (waiting || (scope is null ? canAttach : selected.Contains(scope) || available.Contains(scope))) && !scopeBusy,
-                    ToolTip = waiting ? "等待工作区 Worker 就绪，关闭可取消" :
-                        scope is null && !canAttach ? "需要该工作区的 Worker 在线" : "手机控制",
-                };
-                AutomationProperties.SetName(toggle, NativeSessions.Name(entry) + " · " + workspace.Directory + " 手机控制");
-                toggle.Click += async (_, _) =>
-                {
-                    var enabled = toggle.IsChecked == true;
-                    var request = waiting && !enabled && registration is not null
-                        ? new LinkRequest("cancelDiscoveredWorkspace", registration.Key)
-                        : scope is not null
-                            ? new("setWorkspaceAccess", Args: new JsonObject
-                            {
-                                ["scope"] = JsonSerializer.SerializeToNode(scope, LinkProtocol.Json), ["enabled"] = enabled,
-                            })
-                            : new("enableDiscoveredWorkspace", Args: new JsonObject
-                            {
-                                ["engine"] = entry, ["directory"] = workspace.Directory,
-                            });
-                    await SetScopeAsync(request);
-                };
-                DockPanel.SetDock(toggle, Dock.Right);
-                line.Children.Add(toggle);
-                line.Children.Add(Folder("access:" + workspace.Key, workspace.Name, workspace.Directory, details));
-                group.Children.Add(line);
-            }
-            if (group.Children.Count != 0)
-                body.Children.Add(Folder("access-engine:" + entry, NativeSessions.Name(entry), null, group,
-                    Badge(entry), initiallyOpen: true));
-        }
-        if (workspaces.Length == 0) body.Children.Add(Text("尚未发现工作区", 13, "LinkSecondary"));
-    }
-
     private async Task SetScopeAsync(LinkRequest request)
     {
         if (scopeBusy) return;
@@ -384,7 +295,8 @@ public partial class MainWindow : Window
             var reply = await LinkProtocol.CallAsync(request);
             notice = !reply.Ok ? reply.Error ?? "无法保存手机工作区授权。" : request.Operation switch
             {
-                "enableDiscoveredWorkspace" => "已开启，等待工作区 Worker 就绪。",
+                "addPhoneWorkspace" => "工作区已添加。",
+                "enableDiscoveredWorkspace" => "已加入手机控制，正在准备工作区。",
                 "cancelDiscoveredWorkspace" => reply.Data?["synced"]?.GetValue<bool>() == true ? "已关闭手机控制。" : "已关闭，后台正在重试同步。",
                 _ => reply.Data?["synced"]?.GetValue<bool>() == true ? "手机工作区授权已更新。" : "已保存，后台正在重试同步。",
             };
@@ -392,42 +304,6 @@ public partial class MainWindow : Window
         catch (Exception error) when (IsUnavailable(error)) { notice = "暂时无法确认授权状态，已重新读取。"; }
         finally { scopeBusy = false; }
         if (current == "工作区") await RenderAsync();
-    }
-
-    private async Task RenderDevicesAsync(int version)
-    {
-        var body = SetPage("设备列表", null, Action("刷新", () => _ = RenderAsync()));
-        body.Children.Add(Labels(Environment.MachineName, "Windows · 本机"));
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var reply = await LinkProtocol.CallFilesAsync(new("overview"), timeout.Token);
-            if (version != pageVersion) return;
-            if (!reply.Ok)
-            {
-                body.Children.Add(Text(reply.Error ?? "暂时无法读取会员设备。", 13, "LinkSecondary"));
-                return;
-            }
-            var id = ToText(reply.Data?["deviceId"]);
-            var devices = (reply.Data?["capabilities"]?["devices"] as JsonArray)?.OfType<JsonObject>() ?? [];
-            foreach (var device in devices.Where(device => ToText(device["id"]) != id))
-                body.Children.Add(Labels(ToText(device["name"]) ?? "会员设备", ToText(device["platform"])));
-        }
-        catch (Exception error) when (IsUnavailable(error))
-        {
-            if (version == pageVersion) body.Children.Add(Text("暂时无法读取会员设备。", 13, "LinkSecondary"));
-        }
-    }
-
-    private async Task RenderUsageAsync(int version, string range)
-    {
-        var body = SetPage("用量", "本机 CC Switch 请求与 Token 用量",
-            Action("24 小时", () => _ = RenderUsageAsync(++pageVersion, "1")),
-            Action("7 天", () => _ = RenderUsageAsync(++pageVersion, "7")));
-        var response = await LinkProtocol.CallAsync(new("localUsage", range));
-        if (version != pageVersion) return;
-        var usage = response.Ok ? response.Data?.Deserialize<UsageSnapshot>(LinkProtocol.Json) : null;
-        foreach (var entry in TrayMenuModel.BuildUsage(usage)) body.Children.Add(Labels(entry.Text, entry.Detail));
     }
 
     internal static bool IsUnavailable(Exception error) =>

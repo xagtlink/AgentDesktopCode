@@ -46,7 +46,10 @@ internal sealed class NativeSessions
         return Current;
     }
 
-    private static async Task<string> ReadVendorAsync(TimeSpan limit, params string[] arguments)
+    private static Task<string> ReadVendorAsync(TimeSpan limit, params string[] arguments) =>
+        ReadNodeAsync("NativeSessions.mjs", limit, arguments);
+
+    internal static async Task<string> ReadNodeAsync(string script, TimeSpan limit, params string[] arguments)
     {
         var node = Path.Combine(AppContext.BaseDirectory, "runtime", "gateway-node.exe");
         var info = new ProcessStartInfo(File.Exists(node) ? node : "node.exe")
@@ -54,7 +57,7 @@ internal sealed class NativeSessions
             CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
             RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
         };
-        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "NativeSessions.mjs"));
+        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, script));
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
         using var process = Process.Start(info) ?? throw new IOException("找不到本地索引运行时。");
         using var timeout = new CancellationTokenSource(limit);
@@ -64,13 +67,13 @@ internal sealed class NativeSessions
             var errors = process.StandardError.ReadToEndAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
             await errors;
-            if (process.ExitCode != 0) throw new IOException("本地会话读取失败。");
+            if (process.ExitCode != 0) throw new IOException("本机数据读取失败。");
             return await output;
         }
         catch (OperationCanceledException)
         {
             if (!process.HasExited) process.Kill();
-            throw new IOException("读取本地会话超时，请重试。");
+            throw new IOException("读取超时，请重试。");
         }
     }
 

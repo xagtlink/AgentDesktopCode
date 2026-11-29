@@ -507,33 +507,6 @@ public partial class MainWindow
         menu.IsOpen = true;
     }
 
-    private StackPanel SessionLeaves(NativeSession[] sessions)
-    {
-        var list = new StackPanel { Margin = new(18, 0, 0, 4) };
-        if (sessions.Length == 0)
-        {
-            list.Children.Add(Text("暂无会话", 12, "LinkSecondary"));
-            return list;
-        }
-        var offset = 0;
-        var more = LibraryButton("展开更多会话");
-        more.HorizontalAlignment = HorizontalAlignment.Left;
-        more.Click += (_, _) => Append(20);
-        Append(5);
-        return list;
-
-        void Append(int count)
-        {
-            list.Children.Remove(more);
-            foreach (var session in sessions.Skip(offset).Take(count))
-            {
-                list.Children.Add(SessionRow(session, WorkspaceOf(session), libraryRow: false));
-                offset++;
-            }
-            if (offset < sessions.Length) list.Children.Add(more);
-        }
-    }
-
     private static bool CanOpen(NativeSession session) => CanOpenFrom(session.Engine);
     private static bool CanOpenFrom(string source) => source is "codex-desktop" or "codex" or "claude-desktop" or "claude" or "opencode";
 

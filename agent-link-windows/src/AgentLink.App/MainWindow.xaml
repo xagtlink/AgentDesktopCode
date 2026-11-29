@@ -301,8 +301,8 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="19,0,0,0">
-                    <Image Source="{StaticResource BrandMark}" Width="27" Height="27" Margin="0,0,9,0"/>
-                    <TextBlock Text="Agent Link" VerticalAlignment="Center" FontSize="17" FontWeight="SemiBold"/>
+                    <Image x:Name="HeaderBrandMark" Source="{StaticResource BrandMark}" Width="27" Height="27" Margin="0,0,9,0"/>
+                    <TextBlock x:Name="ShellHeading" Text="Agent Link" VerticalAlignment="Center" FontSize="17" FontWeight="SemiBold"/>
                 </StackPanel>
                 <DockPanel Grid.Column="1" Margin="17,8,18,8">
                     <Button x:Name="ConnectPhone" DockPanel.Dock="Right" Style="{StaticResource PhoneEntry}"

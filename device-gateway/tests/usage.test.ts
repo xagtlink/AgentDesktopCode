@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GatewayUsage } from '../src/usage';
+import { desktopAccountUsage } from '../src/desktop-account-usage';
 
 const tmp = (): string => mkdtempSync(join(tmpdir(), 'gw-usage-'));
 
@@ -200,4 +201,28 @@ describe('GatewayUsage.list', () => {
       rmSync(codexHome, { recursive: true, force: true });
     }
   });
+});
+
+it('reads the Windows Agent account windows and preserves a zero credit balance', async () => {
+  const home = tmp();
+  try {
+    writeAuth(home, { access_token: 'codex-test', account_id: 'test' });
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(home, '.claude', '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: 'claude-test', subscriptionType: 'max' },
+    }));
+    const fetchApi: typeof fetch = async (url, opts) => {
+      if (String(url).startsWith('https://api.anthropic.com/')) {
+        expect(new Headers(opts?.headers).get('Authorization')).toBe('Bearer claude-test');
+        return Response.json({ five_hour: { utilization: 0 }, seven_day: { utilization: 31 }, seven_day_sonnet: null });
+      }
+      return Response.json(usageBody({ credits: { balance: '0' } }));
+    };
+    const result = await desktopAccountUsage({ home, env: {}, fetchApi });
+    expect(result.reports).toHaveLength(2);
+    expect(result.reports[0]?.report).toMatchObject({ status: 'available', balances: [{ remaining: 0 }] });
+    expect(result.reports[1]?.report).toMatchObject({ planLabel: 'max', windows: [{ remainingPct: 100 }, { remainingPct: 69 }] });
+    expect(JSON.stringify(result)).not.toContain('claude-test');
+    expect(JSON.stringify(result)).not.toContain('codex-test');
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

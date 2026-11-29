@@ -990,6 +990,11 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
 // ---------------------------------------------------------------------------
 
 export async function main(): Promise<void> {
+  if (process.argv[2] === '--account-usage') {
+    const { desktopAccountUsage } = await import('./desktop-account-usage.js');
+    process.stdout.write(JSON.stringify(await desktopAccountUsage()));
+    return;
+  }
   const updateMarker = env('DEVICE_GATEWAY_STARTUP_UPDATE_FILE');
   const readUpdateMarker = (): string | undefined => {
     if (!updateMarker) return undefined;
