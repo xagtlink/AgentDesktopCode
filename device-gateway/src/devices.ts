@@ -583,13 +583,14 @@ export class Devices {
     });
   }
 
-  /** Active-device cap shared by request() auto-approve and owner approve. */
-  private requireDeviceSlot(): void {
-    let active = 0;
-    for (const d of this.store.list<Device>('device')) {
-      if (d.state === 'ACTIVE' && d.absoluteExpiry > this.now()) active++;
-    }
-    if (active >= MAX_ACTIVE_DEVICES) fail('DEVICE_LIMIT', 429);
+  private occupiesPairingSlot(device: Device, now: number): boolean {
+    return device.state === 'ACTIVE' && device.absoluteExpiry > now;
+  }
+
+  private requireDeviceSlot(devices = this.store.list<Device>('device')): void {
+    const now = this.now();
+    const occupied = devices.filter((device) => this.occupiesPairingSlot(device, now)).length;
+    if (occupied >= MAX_ACTIVE_DEVICES) fail('DEVICE_LIMIT', 429);
   }
 
   redeem(rid: string, poll: string, redemptionId: string): Json {
@@ -606,11 +607,7 @@ export class Devices {
       if (p.state !== 'APPROVED') fail('PAIRING_NOT_APPROVED', 409);
       const devices = this.store.list<Device>('device');
       if (devices.length >= DEVICE_HISTORY_LIMIT) fail('DEVICE_HISTORY_LIMIT', 429);
-      let activeCount = 0;
-      for (const current of devices) {
-        if (current.state === 'ACTIVE' && current.absoluteExpiry > this.now()) activeCount++;
-      }
-      if (activeCount >= MAX_ACTIVE_DEVICES) fail('DEVICE_LIMIT', 429);
+      this.requireDeviceSlot(devices);
       // Member-attested pairings carry their scope on the pairing record
       // itself — there is no invitation row to re-read.
       const granted: ScopeRecord = p.inviteId != null
@@ -990,11 +987,14 @@ export class Devices {
   // -------------------------------------------------------------------------
 
   devices(): Json[] {
-    return this.store.transaction(() =>
-      this.store.list<Device>('device').map((d) => ({
+    return this.store.transaction(() => {
+      const now = this.now();
+      return this.store.list<Device>('device').map((d) => ({
         ...this.deviceView(d),
         grantActive: d.state === 'ACTIVE' && !this.grantExpired(d),
-      })));
+        pairingSlotOccupied: this.occupiesPairingSlot(d, now),
+      }));
+    });
   }
 
   ownerStatus(): Json {

@@ -976,6 +976,7 @@ describe('owner views', () => {
     const id = issued.deviceGrantId as string;
     const view = () => devices.devices().find((row) => row.deviceGrantId === id);
     expect(view()?.grantActive).toBe(true);
+    expect(view()?.pairingSlotOccupied).toBe(true);
 
     patch<Device>('device', id, (d) => { d.accessExpiry = Date.now() - 1; });
     expect(view()?.grantActive).toBe(true);
@@ -983,6 +984,7 @@ describe('owner views', () => {
     patch<Device>('device', id, (d) => { d.idleExpiry = Date.now() - 1; });
     expect(view()?.state).toBe('ACTIVE');
     expect(view()?.grantActive).toBe(false);
+    expect(view()?.pairingSlotOccupied).toBe(true);
     expectFail(() => devices.activeDevice(id), 'DEVICE_EXPIRED', 401);
 
     patch<Device>('device', id, (d) => {
@@ -990,6 +992,7 @@ describe('owner views', () => {
       d.absoluteExpiry = Date.now() - 1;
     });
     expect(view()?.grantActive).toBe(false);
+    expect(view()?.pairingSlotOccupied).toBe(false);
     expectFail(() => devices.activeDevice(id), 'DEVICE_EXPIRED', 401);
   });
 

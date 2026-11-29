@@ -30,6 +30,8 @@
                 <TextBlock Text="连接手机" FontSize="24" FontWeight="SemiBold"/>
             </DockPanel>
             <TextBlock x:Name="Computer" Margin="0,5,0,0" Style="{StaticResource Hint}" Text="正在连接本机后台…"/>
+            <TextBlock x:Name="CapacityNotice" Margin="0,7,0,0" Style="{StaticResource Hint}"
+                       Foreground="{DynamicResource LinkWarn}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
             <Grid Margin="0,16,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>

@@ -467,7 +467,7 @@ internal sealed class LinkHost : IDisposable
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
             cap?["localSchedules"]?.GetValue<bool>() == true,
-            member.Qr, member.SignedIn);
+            member.Qr, member.SignedIn, devices?.Count(LinkProtocol.OccupiesPairingSlot));
     }
 
     private async Task<bool> SyncWorkspaceAccessAsync(IReadOnlySet<LaunchScope> available, JsonArray? devices, CancellationToken cancellation)

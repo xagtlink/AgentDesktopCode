@@ -13,11 +13,15 @@ public sealed record LinkStatus(bool Ready, string Message, string Computer, str
     int PendingCount, string? PersonalHostId, string? StoreId, int? GatewayPid, bool Enabled,
     string? MemberState = null, string? MemberInfo = null, string? DailyOrigin = null,
     bool PairingApprovalRequired = false, bool AcsSessionCreate = false, bool LocalSchedules = false,
-    string? MemberQr = null, bool MemberSignedIn = false);
+    string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null);
 
 public static class LinkProtocol
 {
+    public const int DeviceSlotCap = 4;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static bool OccupiesPairingSlot(JsonNode? device) =>
+        device?["pairingSlotOccupied"]?.GetValue<bool>() ?? device?["state"]?.GetValue<string>() == "ACTIVE";
     public static string Root { get; } = StateRoot();
 
     public static string Instance { get; } = InstanceId();

@@ -55,6 +55,10 @@ public partial class PhoneConnectionPage : UserControl
             var state = reply.Ok ? reply.Data?.Deserialize<LinkStatus>(LinkProtocol.Json) : null;
             if (state is null) { ShowUnavailable(); return; }
             Computer.Text = state.Ready && state.Enabled ? state.Computer + " · 本机" : state.Message;
+            var slotsUsed = state.PairingSlotsUsed ?? state.DeviceCount;
+            CapacityNotice.Visibility = state.Ready && slotsUsed >= LinkProtocol.DeviceSlotCap
+                ? Visibility.Visible : Visibility.Collapsed;
+            CapacityNotice.Text = $"配对名额已满（{slotsUsed}/{LinkProtocol.DeviceSlotCap}）。可在「已配对手机」中解除配对。";
             var member = state.MemberSignedIn;
             var canPair = state.Ready && state.Enabled && !member;
             AutoApprove.IsEnabled = canPair;
@@ -162,6 +166,7 @@ public partial class PhoneConnectionPage : UserControl
     {
         AutoApprove.IsEnabled = Renew.IsEnabled = false;
         Computer.Text = "正在等待本机后台…";
+        CapacityNotice.Visibility = Visibility.Collapsed;
         if (invite is null) CodeStatus.Text = "后台暂不可用，请稍后重试。";
     }
 
