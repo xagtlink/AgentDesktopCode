@@ -238,6 +238,11 @@ export async function handleOwnerRoute(
       if (!ctx.xagtControl) fail('OPERATION_NOT_ALLOWED', 403);
       return { status: 200, body: await ctx.xagtControl.rpc(req.accessToken, jsonBody(req)) };
     }
+    if (req.path === '/api/xagt/v1/bot-tasks' && req.method === 'POST') {
+      if (!ctx.botTasks) fail('NOT_FOUND', 404);
+      finish = ctx.updatePreparation?.admit();
+      return { status: 200, body: { ok: true, result: await ctx.botTasks.rpc(req.accessToken, jsonBody(req)) } };
+    }
     if (req.path === '/api/xagt/v1/workgroup' && req.method === 'POST') {
       if (!ctx.workgroups) fail('OPERATION_NOT_ALLOWED', 403);
       finish = ctx.updatePreparation?.admit();
