@@ -173,7 +173,7 @@ export class MemberEnrollment {
   constructor(private readonly file: string, private readonly installationId: string,
     private readonly resetGrant: (session: CloudMemberIdentity) => void,
     private readonly fetcher: typeof fetch = fetch,
-    private readonly enroll?: EnrollmentProof) {
+    private readonly enroll?: EnrollmentProof, private readonly hostedModel = false) {
     this.saved = readSession(file, installationId);
   }
 
@@ -239,7 +239,8 @@ export class MemberEnrollment {
       binding.pubkeyFingerprint = device.publicKeyFingerprint;
       binding.pacRelay = { ...this.enroll.pacRelay };
     }
-    const scope = this.enroll?.guiAccess ? [...scopes, 'assets:ingest'] : scopes;
+    const scope = [...scopes, ...(this.enroll?.guiAccess ? ['assets:ingest'] : []),
+      ...(this.hostedModel ? ['model:invoke'] : [])];
     const { ok, value } = await this.request(origin, '/oauth/device', { clientId, scope, binding });
     if (generation !== this.generation) fail('MEMBER_ENROLLMENT_CHANGED', 409);
     if (!ok || !credential(value.deviceCode) || typeof value.userCode !== 'string' ||

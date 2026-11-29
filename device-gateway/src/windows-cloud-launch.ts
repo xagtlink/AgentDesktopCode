@@ -104,6 +104,8 @@ interface Delivery {
   pendingObservation?: Json;
   hasAttachment?: boolean;
   pendingFilePublication?: boolean;
+  cloudSession?: boolean;
+  transcriptNext?: number;
   acs?: {
     content: string;
     create: Json;
@@ -137,6 +139,7 @@ export class WindowsCloudLaunch {
     private readonly member?: MemberEnrollment,
     private readonly acs?: CloudAcs,
     private readonly taskFiles?: TaskFileBinding,
+    private readonly hostedPi = false,
   ) {}
 
   start(): void {
@@ -481,7 +484,7 @@ export class WindowsCloudLaunch {
     // Existing receipts and observations keep moving when publication or
     // claiming hits a temporary endpoint error.
     for (const row of this.store.list<Delivery>(journal)) {
-      if (row.scope !== session.scope || row.phase === 'closed') continue;
+      if (row.scope !== session.scope || row.phase === 'closed' || (row.cloudSession && !this.hostedPi)) continue;
       try {
         if (row.phase === 'claimed') await this.recoverUnstarted(session, row);
         else await this.resume(session, row);
@@ -521,6 +524,9 @@ export class WindowsCloudLaunch {
 
   private async targets(session: Session, grant?: Grant): Promise<Json[]> {
     let targets = await this.nativeTargets(grant);
+    if (this.hostedPi && grant?.controls) {
+      targets = targets.map(target => target.engineId === 'sage-pi' ? { ...target, cloudSession: true } : target);
+    }
     const fileDeviceId = grant && targets.some(target => target.engineId === 'sage-pi')
       ? await this.taskFiles?.deviceId?.() : undefined;
     if (fileDeviceId) {
@@ -585,6 +591,7 @@ export class WindowsCloudLaunch {
       id, scope: session.scope, workId: command.workId, digest: payload.payloadDigest,
       nativeKey: payload.nativeRequestKey, target: payload.target,
       grantRevision: grant.revision, phase: 'claimed',
+      ...(payload.cloudSession === true ? { cloudSession: true } : {}),
     }), commandId: command.commandId, generation: command.deliveryGeneration };
     this.save(row);
     if (row.phase !== 'claimed') return this.resume(session, row);
@@ -596,6 +603,7 @@ export class WindowsCloudLaunch {
     const attachment = this.attachment(payload, target);
     const supported = row.grantRevision === grant.revision && scope && typeof instruction === 'string'
       && instruction.trim() && instruction.length <= 16_000
+      && (!row.cloudSession || (this.hostedPi && grant.controls && target.sourceKind === 'NATIVE' && target.engineId === 'sage-pi'))
       && isRecord(payload.parameters)
       && (acs ? this.acsParameters(payload.parameters, scope.projectId) && attachment === null
         : target.sourceKind === 'NATIVE' && attachment !== undefined && Object.keys(payload.parameters).length === 0);
@@ -975,8 +983,11 @@ export class WindowsCloudLaunch {
         QUEUED: 'queued', DISPATCHED: 'queued', RUNNING: 'running', SUCCEEDED: 'succeeded',
         FAILED: 'failed', TIMED_OUT: 'failed', CANCELLED: 'cancelled',
         WAITING_INPUT: 'waiting_input', WAITING_APPROVAL: 'waiting_approval',
+        ...(row.cloudSession ? { BUDGET_EXCEEDED: 'failed', BINDING_UNAVAILABLE: 'failed',
+          UNKNOWN: 'running' } : {}),
       } as Record<string, string>)[sourceState] : undefined;
       if (!state) return;
+      if (row.cloudSession && !await this.publishTranscript(session, row, rootPath, taskId)) return;
       const pins = this.pins(reply.body);
       const run = pins ? `win-run-${hash(JSON.stringify(pins))}` : undefined;
       const epoch = (row.executionEpoch ?? 1) + (row.activeRunId && row.activeRunId !== run ? 1 : 0);
@@ -990,10 +1001,38 @@ export class WindowsCloudLaunch {
       row.eventNumber = (row.eventNumber ?? 0) + 1;
       row.pendingObservation = { state: projectedState, sourceState, nativeTaskId: taskId,
         eventId: `win-${row.id}-${row.eventNumber}`, observedAt: new Date().toISOString(),
-        executionEpoch: epoch, activeRunId: run, supportedActions: supported, pendingInputs };
+        executionEpoch: epoch, activeRunId: run, supportedActions: supported, pendingInputs,
+        ...(row.cloudSession && identifier(reply.body.reasonCode) ? { reasonCode: reply.body.reasonCode } : {}) };
       this.save(row);
     }
     await this.flushObservation(session, row);
+  }
+
+  private async publishTranscript(session: Session, row: Delivery, rootPath: string, taskId: string): Promise<boolean> {
+    const from = row.transcriptNext ?? 0;
+    const response = await this.local(session, row, access => access.remote(row.id, 'GET',
+      `${rootPath}/tasks/${taskId}/messages`, null, null, `cursor=${from}&limit=8`));
+    if (!isRecord(response.body) || !Array.isArray(response.body.items)) fail('CLOUD_TRANSCRIPT_INVALID', 502);
+    const messages = response.body.items
+      // Older Worker runtimes can return journal fallback before the first durable
+      // public message. Its synthesized rows have no command ID or stable cursor.
+      .filter(item => isRecord(item) && typeof item.commandId === 'string')
+      .map((item, index) => {
+        if (item.seq !== from + index || (item.role !== 'user' && item.role !== 'assistant')
+            || typeof item.text !== 'string' || typeof item.occurredAt !== 'string') {
+          fail('CLOUD_TRANSCRIPT_INVALID', 502);
+        }
+        return { seq: item.seq, role: item.role, text: item.text, at: item.occurredAt };
+      });
+    if (messages.length > 0) {
+      const receipt = await this.hosted(session, 'PUT', `/tasks/${row.workId}/transcript`, { nativeTaskId: taskId, messages });
+      const next = from + messages.length;
+      if (receipt.schemaVersion !== 'cloud-session-transcript-receipt/1' ||
+          typeof receipt.nextSeq !== 'number' || receipt.nextSeq < next) fail('CLOUD_TRANSCRIPT_INVALID', 502);
+      row.transcriptNext = next;
+      this.save(row);
+    }
+    return messages.length === 0 || response.body.hasMore !== true;
   }
 
   private async flushObservation(session: Session, row: Delivery): Promise<void> {
@@ -1004,7 +1043,8 @@ export class WindowsCloudLaunch {
     row.executionEpoch = row.pendingObservation.executionEpoch as number;
     row.supportedActions = row.pendingObservation.supportedActions as string[];
     row.pendingInputs = row.pendingObservation.pendingInputs as PendingApproval[] | undefined;
-    if (['succeeded', 'failed', 'cancelled'].includes(row.observedState)) {
+    if (['succeeded', 'failed', 'cancelled'].includes(row.observedState) &&
+        !(row.cloudSession && row.observedState === 'succeeded')) {
       row.phase = 'result';
       row.resultObservedAt = row.pendingObservation.observedAt as string;
     }
@@ -1090,6 +1130,7 @@ export class WindowsCloudLaunch {
     };
     if (!(Date.now() < deadline)) decide('expired', 'action_deadline');
     else if (!launch?.taskId || !identifier(launch.target.backendId)) decide('conflict', 'work_binding_missing');
+    else if (launch.cloudSession && !this.hostedPi) decide('conflict', 'hosted_pi_disabled');
     else {
       const taskPath = `/personal/v1/local-tasks/${launch.target.backendId}/tasks/${launch.taskId}`;
       const work = await this.hosted(session, 'GET', `/tasks/${action.workId}/agent`);
