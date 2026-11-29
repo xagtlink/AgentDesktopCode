@@ -1443,7 +1443,7 @@ export class LocalTaskAccess {
             inputRequestId: question,
             generation,
             nativeSessionId: session,
-            nativeTurnId: turn,
+            nativeTurnId: turn || null,
             targetCommandId: command,
           },
           title: LocalTaskAccess.title(asText(item.title), '待处理输入'),

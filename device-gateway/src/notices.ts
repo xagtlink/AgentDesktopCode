@@ -21,6 +21,7 @@
  *    installation-side capability the public ntfy API does not expose).
  */
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fail, hash } from './protocol.js';
 import type { GatewayStoreView } from './context.js';
 
@@ -100,6 +101,37 @@ const NOTICE_ENV = {
   RETRY_WINDOW: 'DEVICE_GATEWAY_NOTICE_RETRY_WINDOW_MILLIS',
 } as const;
 
+/** Desktop launchers opt into the local central properties file. Keep its
+ * credentials in the gateway and only import the keys owned by this channel. */
+export const desktopNoticeEnvironment = (env: (name: string) => string | undefined) => {
+  const file = env('DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE');
+  if (!file) return env;
+  let source: string;
+  try {
+    source = readFileSync(file, 'utf8');
+  } catch {
+    return env;
+  }
+  const keys = new Set(['NTFY_SERVER_URL', 'NTFY_PUBLISH_TOKEN', 'NTFY_SUBSCRIBE_TOKEN', NOTICE_ENV.ENABLED]);
+  const values = new Map<string, string>();
+  for (const line of source.split(/\r?\n/)) {
+    const separator = line.indexOf('=');
+    if (separator < 0) continue;
+    const key = line.slice(0, separator).trim();
+    if (keys.has(key)) values.set(key, line.slice(separator + 1).trim());
+  }
+  const get = (name: string) => env(name) ?? values.get(name);
+  const server = get(NOTICE_ENV.SERVER) ?? get('NTFY_SERVER_URL');
+  const publish = get(get(NOTICE_ENV.PUBLISH_ENV) ?? 'NTFY_PUBLISH_TOKEN');
+  const subscribe = get(get(NOTICE_ENV.SUBSCRIBE_ENV) ?? 'NTFY_SUBSCRIBE_TOKEN');
+  const enabled = get(NOTICE_ENV.ENABLED) ?? (server && publish && subscribe && publish !== subscribe ? 'true' : 'false');
+  return (name: string): string | undefined => {
+    if (name === NOTICE_ENV.SERVER) return server;
+    if (name === NOTICE_ENV.ENABLED) return enabled;
+    return get(name);
+  };
+};
+
 /** Disabled by default; an absent channel must never block gateway startup. */
 export const noticeSettingsFromEnv = (env: (name: string) => string | undefined): NoticeSettings => {
   const raw = (env(NOTICE_ENV.ENABLED) ?? 'false').trim().toLowerCase();
@@ -159,13 +191,15 @@ export interface SubscriptionAuth {
 
 export type NoticeCredentialProvider = (environmentName: string) => string;
 
-export const envCredentialProvider: NoticeCredentialProvider = (name) => {
-  const value = process.env[name];
+export const noticeCredentialProvider = (env: (name: string) => string | undefined): NoticeCredentialProvider => (name) => {
+  const value = env(name);
   if (value === undefined || value.trim() === '') {
     throw new Error(`ntfy credential unavailable: ${name}`);
   }
   return value;
 };
+
+const envCredentialProvider = noticeCredentialProvider((name) => process.env[name]);
 
 export interface NoticePublisher {
   publish(topicRef: string, clickUrl: string, tag?: string): Promise<PublishResult>;
@@ -191,6 +225,11 @@ export const subscriptionAuth = (
     return { type: 'none' };
   }
   if (value === '') return { type: 'none' };
+  try {
+    if (credentials(settings.publishCredentialEnv).trim() === value) return { type: 'none' };
+  } catch {
+    // A missing publish credential is handled by the publisher.
+  }
   const colon = value.indexOf(':');
   if (colon > 0 && colon < value.length - 1) {
     return { type: 'basic', username: value.slice(0, colon), password: value.slice(colon + 1) };

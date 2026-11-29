@@ -214,6 +214,7 @@ internal sealed class LinkHost : IDisposable
         // its in-process connector adopts the session once (spec §10.1).
         MemberCredentials.EnsureMaterialized();
         var variables = launch.Environment;
+        variables["DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE"] = @"D:\project\env\env.properties";
         if (fileService.Installed && Environment.ProcessPath is { } hostExecutable)
         {
             variables["SAGE_LINK_FILE_SOCKET"] = taskFiles.PipePath;

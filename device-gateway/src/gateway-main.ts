@@ -76,7 +76,8 @@ import { MemberRelay } from './member-relay.js';
 import { UpdatePreparation } from './update-preparation.js';
 import { ITEM_KIND, PersonalInbox, type InboxSourceReader } from './inbox.js';
 import {
-  envCredentialProvider,
+  desktopNoticeEnvironment,
+  noticeCredentialProvider,
   NOTICE_PUBLISHABLE,
   NOTICE_RESOLVED,
   NOTICE_UNAUTHORIZED,
@@ -847,17 +848,19 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   // never stop the personal endpoint (Java warns and leaves
   // capabilities.notifications=false).
   let noticeService: PersonalNotices | undefined;
-  const noticeSettings = noticeSettingsFromEnv(env);
-  if (noticeSettings.enabled && noticeSettings.server !== undefined) {
-    try {
+  try {
+    const noticeEnv = desktopNoticeEnvironment(env);
+    const noticeSettings = noticeSettingsFromEnv(noticeEnv);
+    if (noticeSettings.enabled && noticeSettings.server !== undefined) {
+      const credentials = noticeCredentialProvider(noticeEnv);
       noticeService = new PersonalNotices(
         noticeSettings, store,
-        new NtfyNoticePublisher(noticeSettings, envCredentialProvider),
-        () => subscriptionAuth(noticeSettings, envCredentialProvider),
+        new NtfyNoticePublisher(noticeSettings, credentials),
+        () => subscriptionAuth(noticeSettings, credentials),
       );
-    } catch {
-      noticeService = undefined;
     }
+  } catch {
+    console.error('Device gateway: background notices disabled due to invalid configuration');
   }
   if (noticeService !== undefined) {
     const svc = noticeService;

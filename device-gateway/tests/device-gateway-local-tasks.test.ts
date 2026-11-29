@@ -1315,6 +1315,23 @@ describe('LocalTaskAccess owner + signal', () => {
     expect(kinds).toContain('NEEDS_INPUT');
     expect(kinds).toContain('ATTENTION_REQUIRED');
   });
+
+  it('signal() preserves the absent turn on a pending input locator', async () => {
+    const { access, devices } = harness();
+    const device = devices.get('dev1')!;
+    const resource: Resource = { kind: 'WORKER_LOCAL', backendStoreId: STORE, taskId: 'native-t1' };
+    fx.pendingInputs['native-t1'] = [{ inputRequestId: 'ir-1', state: 'PENDING' }];
+    fx.tasks['native-t1']!.nativeTurnId = null;
+
+    const read = await access.signal(device, resource, Date.now() + 5_000);
+    expect(read.signals.find(({ kind }) => kind === 'NEEDS_INPUT')?.subject).toMatchObject({
+      inputRequestId: 'ir-1',
+      generation: 'g1',
+      nativeSessionId: 's1',
+      nativeTurnId: null,
+      targetCommandId: 'c3',
+    });
+  });
 });
 
 // ---- task-preflights + request history ---------------------------------------------

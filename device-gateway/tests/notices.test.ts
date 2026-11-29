@@ -4,6 +4,9 @@
  * contract ported in src/notices.ts (dedupe by business revision, quiet
  * window deferral, auth-failure route pause, device-scoped refs).
  */
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GatewayError } from '../src/protocol.js';
 import type { Device, InboxItem } from '../src/protocol.js';
@@ -16,9 +19,11 @@ import type {
 } from '../src/context.js';
 import {
   FIXED_MESSAGE,
+  desktopNoticeEnvironment,
   NOTICE_PUBLISHABLE,
   NOTICE_RESOLVED,
   NOTICE_UNAUTHORIZED,
+  noticeCredentialProvider,
   noticeSettingsFromEnv,
   NtfyNoticePublisher,
   PersonalNotices,
@@ -191,6 +196,33 @@ describe('noticeSettingsFromEnv', () => {
     }));
     expect(s.server).toBe('https://ntfy.example');
   });
+
+  it('loads only notice properties and honors the explicit off switch', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gateway-notices-'));
+    const file = join(dir, 'env.properties');
+    const desktopEnv = { DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE: file };
+    try {
+      expect(noticeSettingsFromEnv(desktopNoticeEnvironment(env(desktopEnv))).enabled).toBe(false);
+      writeFileSync(file, '\uFEFFNTFY_SERVER_URL=https://notice.example\r\nNTFY_PUBLISH_TOKEN=publish=fixture\r\nOTHER_SECRET=irrelevant\r\n');
+      expect(noticeSettingsFromEnv(desktopNoticeEnvironment(env(desktopEnv))).enabled).toBe(false);
+      writeFileSync(file, 'NTFY_SUBSCRIBE_TOKEN=subscribe-fixture\r\n', { flag: 'a' });
+      const config = desktopNoticeEnvironment(env(desktopEnv));
+      const notice = noticeSettingsFromEnv(config);
+      expect(notice.enabled).toBe(true);
+      expect(notice.server).toBe('https://notice.example');
+      expect(config('OTHER_SECRET')).toBeUndefined();
+      expect(noticeCredentialProvider(config)(notice.publishCredentialEnv)).toBe('publish=fixture');
+      expect(subscriptionAuth(notice, noticeCredentialProvider(config))).toEqual({
+        type: 'bearer', token: 'subscribe-fixture',
+      });
+      expect(noticeSettingsFromEnv(desktopNoticeEnvironment(env({
+        ...desktopEnv, DEVICE_GATEWAY_NOTICE_ENABLED: 'false',
+      }))).enabled).toBe(false);
+    } finally {
+      rmSync(file, { force: true });
+      rmdirSync(dir);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -220,6 +252,10 @@ describe('PersonalNotices subscription', () => {
     expect(subscriptionAuth(
       settings({ publishCredentialEnv: 'SAME', subscribeCredentialEnv: 'SAME' }),
       () => 'x',
+    ).type).toBe('none');
+    expect(subscriptionAuth(
+      settings({ publishCredentialEnv: 'PUB', subscribeCredentialEnv: 'SUB' }),
+      () => 'same-secret',
     ).type).toBe('none');
   });
 });
