@@ -49,6 +49,7 @@ export interface Approval {
   expiresAt: number;
   decidedAt?: number;
   decidedByDeviceId?: string;
+  deviceId?: string;
 }
 
 export type ApprovalsStoreLike = Pick<GatewayStoreView, 'get' | 'put' | 'list' | 'delete' | 'transaction'>;
@@ -84,7 +85,7 @@ export class GatewayApprovals {
   }
 
   /** Hook side: create or idempotently return the pending ask. */
-  submit(body: unknown): JsonObject {
+  submit(body: unknown, deviceId?: string): JsonObject {
     const input = exact(body, 'approvalId', 'agent', 'toolName', 'toolInput',
       'question', 'options', 'projectDir', 'sessionRef', 'ttlMillis');
     id(input.approvalId);
@@ -100,12 +101,16 @@ export class GatewayApprovals {
       : DEFAULT_TTL_MS;
     return this.store.transaction(() => {
       const existing = this.settle(this.get(input.approvalId as string));
-      if (existing !== undefined) return this.view(existing);
+      if (existing !== undefined) {
+        if (existing.deviceId !== deviceId) fail('NOT_FOUND', 404);
+        return this.view(existing);
+      }
       const pending = this.store.list<Approval>(APPROVAL_KIND)
         .filter((r) => r.state === 'PENDING' && r.expiresAt > this.now());
       if (pending.length >= MAX_PENDING) fail('APPROVAL_LIMIT', 429);
       const row: Approval = {
         approvalId: input.approvalId as string,
+        ...(deviceId === undefined ? {} : { deviceId }),
         agent, toolName, question, options,
         ...(input.toolInput !== undefined ? { toolInput: input.toolInput as JsonObject } : {}),
         ...(typeof input.projectDir === 'string' && input.projectDir.length <= 4096
@@ -180,6 +185,7 @@ export class GatewayApprovals {
     return this.store.transaction(() => {
       const row = this.settle(this.get(approvalId));
       if (row === undefined) fail('NOT_FOUND', 404);
+      if (row.deviceId !== undefined && row.deviceId !== device.id) fail('NOT_FOUND', 404);
       return this.view(row, device);
     });
   }
@@ -190,6 +196,7 @@ export class GatewayApprovals {
       const items = this.store.list<Approval>(APPROVAL_KIND)
         .map((r) => this.settle(r))
         .filter((r): r is Approval => r !== undefined
+          && (r.deviceId === undefined || r.deviceId === device.id)
           && (r.state === 'PENDING' || (r.decidedAt ?? 0) >= horizon))
         .sort((a, b) => a.createdAt - b.createdAt)
         .slice(-100)
@@ -208,6 +215,8 @@ export class GatewayApprovals {
     return this.store.transaction(() => {
       let row = this.settle(this.get(approvalId));
       if (row === undefined) fail('NOT_FOUND', 404);
+      if (row.deviceId !== undefined && row.deviceId !== device.id) fail('NOT_FOUND', 404);
+      if (row.deviceId !== undefined && decision === 'APPROVED_SESSION') fail('INVALID_REQUEST', 400);
       if (TERMINAL.has(row.state)) {
         if (row.state === 'APPROVED' && decision !== 'DENIED') return this.view(row, device);
         if (row.state === 'DENIED' && decision === 'DENIED') return this.view(row, device);

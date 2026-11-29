@@ -722,6 +722,22 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: out };
   }
 
+  const botRoot = '/personal/v1/bot-tasks';
+  if (path === botRoot && ctx.botTasks) {
+    if (method === 'GET') return { status: 200, body: await ctx.botTasks.list(token) };
+    if (method === 'POST') return { status: 202, body: await ctx.botTasks.create(token, jsonBody(req)) };
+  }
+  const renameBot = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})$/.exec(path);
+  if (renameBot && method === 'PUT' && ctx.botTasks) {
+    return { status: 200, body: ctx.botTasks.rename(token, renameBot[1]!, jsonBody(req)) };
+  }
+
+  const botReferences = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})\/references$/.exec(path);
+  if (botReferences && ctx.botTasks) {
+    if (method === 'GET') return { status: 200, body: await ctx.botTasks.references(token, botReferences[1]!) };
+    if (method === 'POST') return { status: 200, body: await ctx.botTasks.addReference(token, botReferences[1]!, jsonBody(req)) };
+  }
+
   const scheduleRoot = '/personal/v1/local-schedules';
   if (path === '/personal/v1/workgroups' && method === 'GET' && ctx.workgroups) {
     return { status: 200, body: await ctx.workgroups.list(token) };

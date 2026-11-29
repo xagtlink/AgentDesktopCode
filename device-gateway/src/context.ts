@@ -520,6 +520,7 @@ export interface GatewayContext {
   memberRelay?: import('./member-relay.js').MemberRelay;
   localSchedules?: import('./local-schedules.js').LocalSchedules;
   workgroups?: import('./xagt/workgroup.js').Workgroups;
+  botTasks?: import('./xagt/bot-tasks.js').BotTasks;
   scheduleOwnership?: (ruleId: string, request: JsonObject) => Promise<JsonObject>;
   scheduleOwnershipDirectory?: () => Promise<JsonObject>;
   auth: GatewayAuth;

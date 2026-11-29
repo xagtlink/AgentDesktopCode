@@ -739,6 +739,7 @@ export class LocalTaskAccess {
     const messagesPage = method === 'GET' && p.length === 4 && p[1] === 'tasks' && p[3] === 'messages';
     const historyPage = method === 'GET' && p[1] === 'history' && p.length === 2;
     const historyTranscript = method === 'GET' && p[1] === 'history' && p[2] === 'sessions' && p.length === 4;
+    const historyQuestions = method === 'GET' && p[1] === 'history' && p[2] === 'questions' && p.length === 3;
     if (query !== null && query !== '') {
       if (historyPage || historyTranscript) LocalTaskAccess.validateHistoryQuery(query, historyTranscript);
       else if (method === 'GET' && p.length === 8 && p[3] === 'collaborations' && p[7] === 'messages') {
@@ -751,7 +752,7 @@ export class LocalTaskAccess {
           if (name !== 'since' || !/^\d{1,18}$/.test(value ?? '')) fail('INVALID_REQUEST', 400);
         }
       }
-      else LocalTaskAccess.validateQuery(query);
+      else if (!historyQuestions) LocalTaskAccess.validateQuery(query);
     }
 
     if ((p.length === 5 || p.length === 6) && p[1] === 'workspaces' && p[3] === 'uploads') {
@@ -1586,7 +1587,15 @@ export class LocalTaskAccess {
     }
   }
 
-  private async launch(token: string, backend: string, body: unknown, key: string | null): Promise<LocalResult> {
+  recoverBotLaunch(token: string, backend: string, key: string): Promise<LocalResult> {
+    return this.recoverLaunch(token, backend, key);
+  }
+
+  async launchBot(token: string, backend: string, body: unknown, key: string, botMcp: Json): Promise<LocalResult> {
+    return this.launch(token, backend, body, key, botMcp);
+  }
+
+  private async launch(token: string, backend: string, body: unknown, key: string | null, botMcp?: Json): Promise<LocalResult> {
     const office = isRecord(body) && 'nativeWorkSpec' in body;
     // model/effort are optional per-task selections; exact() is strict both
     // ways, so they ride alongside the required envelope and forward verbatim
@@ -1716,7 +1725,8 @@ export class LocalTaskAccess {
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
     let device = await this.auth.authorizeLaunch(token, backend, project, engine);
-    const fingerprint = LocalTaskAccess.digest(attachment ? { ...parsed, linkFile: attachment } : parsed);
+    const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
+      ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
 
     if (parsed.sharedSession === true && this.find(LAUNCH, device.id, key!) === undefined) {
       const feed = this.ok(await this.source(backend, 'GET', '/engines'));
@@ -1782,6 +1792,7 @@ export class LocalTaskAccess {
         this.historyLimit(LAUNCH, device.id);
         const wire = deepCopy(parsed);
         wire.requestKey = sourceKey;
+        if (botMcp) wire.botMcp = botMcp;
         if (binding) {
           wire.mcpServers = [binding];
           wire.instruction = 'This task has one phone file. Use the Sage Link MCP list and receive tools to obtain it. '

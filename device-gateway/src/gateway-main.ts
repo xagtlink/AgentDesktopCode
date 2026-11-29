@@ -51,7 +51,9 @@ import { randomBytes, randomUUID, createHmac } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { isIP, type Socket } from 'node:net';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BotTasks } from './xagt/bot-tasks.js';
 import type { GatewayContext, GatewayConfig, JsonObject } from './context.js';
 import { createGatewayListener, createHooksListener, createOwnerListener, createRelayListener } from './http.js';
 import { certificateInfo, fingerprintOfCertPem, provisionTlsMaterial, type TlsMaterial } from './tls.js';
@@ -1093,6 +1095,10 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (localTasks && (opts.localCliOnly || ctx.acsHandoffBridge)) {
     ctx.localSchedules = new LocalSchedules(store, host.id, localTasks, ctx.updatePreparation, Date.now, devices);
     ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation, ctx.usage);
+    if (opts.localCliOnly && opts.ownerBind === '127.0.0.1') {
+      ctx.botTasks = new BotTasks(store, localTasks, devices, approvals, { node: process.execPath,
+        script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort });
+    }
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
     ? 'store' : process.platform === 'win32' && env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION') ? 'file' : undefined;
@@ -1223,6 +1229,7 @@ export async function main(): Promise<void> {
     built.cloudLaunch?.stop();
     built.ctx.localSchedules?.stop();
     built.ctx.workgroups?.stop();
+    void built.ctx.botTasks?.stop();
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
@@ -1350,6 +1357,7 @@ export async function main(): Promise<void> {
   built.cloudLaunch?.start();
   built.ctx.localSchedules?.start();
   built.ctx.workgroups?.start();
+  built.ctx.botTasks?.start();
   built.xagtOfflineOrigin?.start();
   built.xagtOfflineTarget?.start();
   built.memberCluster?.start();
@@ -1426,6 +1434,7 @@ export async function main(): Promise<void> {
     built.cloudLaunch?.stop();
     built.ctx.localSchedules?.stop();
     built.ctx.workgroups?.stop();
+    void built.ctx.botTasks?.stop();
     built.xagtOfflineOrigin?.stop();
     built.xagtOfflineTarget?.stop();
     built.memberCluster?.stop();
