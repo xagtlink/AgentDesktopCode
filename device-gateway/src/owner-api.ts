@@ -627,6 +627,7 @@ export async function handleOwnerRoute(
     if (parts.length === 6 && parts[4] === 'devices' && method === 'DELETE') {
       await ctx.auth.revoke(parts[5]);
       await releaseBinding(ctx, parts[5]);
+      ctx.notices?.revokeDevice(parts[5]);
       return { status: 204, body: null };
     }
 

@@ -30,6 +30,23 @@ import {
 } from './protocol';
 import type { GatewayInbox, GatewayStoreView, JsonObject, MaybePromise, OrderedRow } from './context';
 
+/**
+ * Java NoticeSink.ItemChange — locator facts of one committed inbox change;
+ * no task content. Reported for newly inserted items and business-revision
+ * bumps only, never for deletions or uncommitted work.
+ */
+export interface InboxItemChange {
+  itemId: string;
+  kind: string;
+  sourceRevision: string;
+  sourceKey: string;
+  eventKey?: string;
+  expiresAt: number;
+}
+
+/** Java NoticeSink — invoked after a scan transaction commits changes. */
+export type InboxNoticeSink = (deviceId: string, items: InboxItemChange[]) => void;
+
 export const ITEM_KIND = 'INBOX_ITEM';
 const SOURCE_KIND = 'INBOX_SOURCE_CURSOR';
 const LIST_KIND = 'INBOX_LIST_REVISION';
@@ -77,6 +94,7 @@ export interface PersonalInboxOptions {
 export class PersonalInbox implements GatewayInbox {
   private reader: InboxSourceReader;
   private refresher: InboxRefresher | undefined;
+  private noticeSink: InboxNoticeSink | undefined;
   private readonly inflight = new Set<string>();
 
   private readonly storeId: string;
@@ -114,6 +132,12 @@ export class PersonalInbox implements GatewayInbox {
   /** Java `refresher(Executor)`. */
   setRefresher(value: InboxRefresher | undefined): this {
     this.refresher = value;
+    return this;
+  }
+
+  /** Java `noticeSink(NoticeSink)` — null clears the hook. */
+  setNoticeSink(value: InboxNoticeSink | undefined): this {
+    this.noticeSink = value;
     return this;
   }
 
@@ -247,6 +271,9 @@ export class PersonalInbox implements GatewayInbox {
     const current = signals;
     const verifiedKinds = verified;
     const sourceKey = resourceKey(resource);
+    // Committed item changes reported to the notice sink after the
+    // transaction closes (inserts + revision bumps only, like Java).
+    const committed: InboxItemChange[] = [];
     this.store.transaction(() => {
       // Re-check the live grant: revoked or re-scoped devices drop the just-read result.
       let fresh: Device;
@@ -348,6 +375,7 @@ export class PersonalInbox implements GatewayInbox {
             item.sourceRevision = revision;
             this.store.deleteOrdered(ITEM_KIND, item.itemId);
             this.store.putOrdered(ITEM_KIND, item.itemId, item);
+            committed.push(PersonalInbox.itemChange(item));
             listChanged = true;
           } else {
             this.store.put(ITEM_KIND, item.itemId, item);
@@ -371,6 +399,7 @@ export class PersonalInbox implements GatewayInbox {
             coverage: signal.coverage ?? sourceCoverage,
           };
           this.store.putOrdered(ITEM_KIND, item.itemId, item);
+          committed.push(PersonalInbox.itemChange(item));
           listChanged = true;
         }
       }
@@ -389,6 +418,25 @@ export class PersonalInbox implements GatewayInbox {
       this.cleanup(fresh, observed, changedRef);
       if (changedRef.value) this.bumpList(fresh.id);
     });
+    const sink = this.noticeSink;
+    if (sink !== undefined && committed.length > 0) {
+      try {
+        sink(device.id, committed);
+      } catch {
+        // Sink failures never break the scan round.
+      }
+    }
+  }
+
+  private static itemChange(item: InboxItem): InboxItemChange {
+    return {
+      itemId: item.itemId,
+      kind: item.kind,
+      sourceRevision: item.sourceRevision,
+      sourceKey: item.sourceKey,
+      eventKey: item.eventKey,
+      expiresAt: item.expiresAt,
+    };
   }
 
   private backoff(device: Device, resource: Resource): boolean {

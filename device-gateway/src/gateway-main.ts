@@ -57,8 +57,8 @@ import { createGatewayListener, createHooksListener, createOwnerListener, create
 import { certificateInfo, fingerprintOfCertPem, provisionTlsMaterial, type TlsMaterial } from './tls.js';
 import { startMdns } from './mdns.js';
 import { tailscaleNames } from './tailscale.js';
-import { fail, GatewayError, id, text } from './protocol.js';
-import type { Device, Resource } from './protocol.js';
+import { fail, GatewayError, id, resourceKey, text } from './protocol.js';
+import type { Device, InboxItem, Resource } from './protocol.js';
 import { GatewayStore } from './store.js';
 import { Devices } from './devices.js';
 import { GatewayApprovals } from './approvals.js';
@@ -71,7 +71,19 @@ import { MemberEnrollment, adoptLegacyConnectorSession } from './member-enrollme
 import { DeviceKeys, FileDeviceKeyStore } from './device-keys.js';
 import { MemberRelay } from './member-relay.js';
 import { UpdatePreparation } from './update-preparation.js';
-import { PersonalInbox, type InboxSourceReader } from './inbox.js';
+import { ITEM_KIND, PersonalInbox, type InboxSourceReader } from './inbox.js';
+import {
+  envCredentialProvider,
+  NOTICE_PUBLISHABLE,
+  NOTICE_RESOLVED,
+  NOTICE_UNAUTHORIZED,
+  noticeSettingsFromEnv,
+  NtfyNoticePublisher,
+  PersonalNotices,
+  subscriptionAuth,
+  TEST_ITEM_PREFIX,
+  type NoticeProbe,
+} from './notices.js';
 import { LocalTransport, type ConnectionRowLite } from './local-transport.js';
 import { createAcsClient } from './acs.js';
 import { createClientAccess } from './client-access.js';
@@ -825,6 +837,144 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     { storeId: host.storeId, refresher: (task) => queueMicrotask(task) },
   );
   ctx.inbox = inbox;
+
+  // Q7 background notices — Java PersonalAccessServer.notices(service): an
+  // owner-configured ntfy channel. A disabled or invalid configuration must
+  // never stop the personal endpoint (Java warns and leaves
+  // capabilities.notifications=false).
+  let noticeService: PersonalNotices | undefined;
+  const noticeSettings = noticeSettingsFromEnv(env);
+  if (noticeSettings.enabled && noticeSettings.server !== undefined) {
+    try {
+      noticeService = new PersonalNotices(
+        noticeSettings, store,
+        new NtfyNoticePublisher(noticeSettings, envCredentialProvider),
+        () => subscriptionAuth(noticeSettings, envCredentialProvider),
+      );
+    } catch {
+      noticeService = undefined;
+    }
+  }
+  if (noticeService !== undefined) {
+    const svc = noticeService;
+    const visibleKeys = (device: Device): Set<string> =>
+      new Set((device.resources ?? []).map(resourceKey));
+    // Java pendingInboxItem(): the current grant-scoped pending item, or
+    // undefined when resolved/expired/out of scope. Throws when the device
+    // is gone.
+    const pendingItem = (device: Device, itemId: string): InboxItem | undefined =>
+      store.transaction(() => {
+        const fresh = devices.activeDevice(device.id);
+        const item = store.get<InboxItem>(ITEM_KIND, itemId);
+        if (item === undefined || item.deviceId !== fresh.id
+            || item.grantRevision !== fresh.revision) return undefined;
+        if (item.expiresAt > 0 && item.expiresAt < Date.now()) return undefined;
+        if (!visibleKeys(fresh).has(item.sourceKey)) return undefined;
+        return item;
+      });
+    // Java offerNotices(): committed inbox changes feed the idempotent queue.
+    inbox.setNoticeSink((deviceId, items) => {
+      for (const item of items) {
+        try {
+          svc.enqueue(deviceId, {
+            itemId: item.itemId,
+            sourceRevision: item.sourceRevision,
+            kind: item.kind,
+            sourceKey: item.sourceKey,
+            ...(item.eventKey !== undefined ? { eventKey: item.eventKey } : {}),
+            expiresAt: item.expiresAt,
+          });
+        } catch {
+          // One bad target never blocks the rest of the commit batch.
+        }
+      }
+    });
+    // Java probeNotice(): test items stay publishable while the device lives;
+    // real items publish only while still pending under the live grant.
+    const probeNotice: NoticeProbe = (deviceId, itemId) => {
+      try {
+        if (itemId.startsWith(TEST_ITEM_PREFIX)) {
+          devices.activeDevice(deviceId);
+          return NOTICE_PUBLISHABLE;
+        }
+        const device = devices.activeDevice(deviceId);
+        return pendingItem(device, itemId) === undefined
+          ? NOTICE_RESOLVED : NOTICE_PUBLISHABLE;
+      } catch {
+        return NOTICE_UNAUTHORIZED;
+      }
+    };
+    // Java reconcileNotices(): rebind routes on grant revision bumps, locally
+    // revoke vanished devices, re-feed pending items for enabled routes.
+    const reconcileNotices = (): void => {
+      for (const route of svc.routes(64)) {
+        let device: Device;
+        try {
+          device = devices.activeDevice(route.deviceId);
+        } catch {
+          svc.revokeDevice(route.deviceId);
+          continue;
+        }
+        const revision = String(device.revision);
+        if (revision !== route.grantRevision) svc.rebindRouteGrant(device.id, revision);
+        if (!route.enabled || route.paused) continue;
+        let pending: InboxItem[];
+        try {
+          pending = store.transaction(() => {
+            const visible = visibleKeys(device);
+            const now = Date.now();
+            return store.listOrderedForDevice<InboxItem>(ITEM_KIND, device.id, 500)
+              .map((row) => row.value)
+              .filter((value) => value.grantRevision === device.revision
+                && visible.has(value.sourceKey)
+                && (value.expiresAt <= 0 || value.expiresAt > now));
+          });
+        } catch {
+          continue;
+        }
+        for (const item of pending) {
+          try {
+            svc.enqueue(device.id, {
+              itemId: item.itemId,
+              sourceRevision: item.sourceRevision,
+              kind: item.kind,
+              sourceKey: item.sourceKey,
+              ...(item.eventKey !== undefined ? { eventKey: item.eventKey } : {}),
+              expiresAt: item.expiresAt,
+            });
+          } catch {
+            // Idempotent re-feed tolerates per-item failures.
+          }
+        }
+      }
+    };
+    ctx.notices = {
+      subscription: (deviceId, grantRevision, personalHostId) =>
+        svc.subscription(deviceId, grantRevision, personalHostId),
+      preferencesView: (deviceId) => svc.preferencesView(deviceId) as JsonObject,
+      updatePreferences: (deviceId, requestId, enabled, quietStart, quietEnd) => {
+        svc.updatePreferences(deviceId, requestId, enabled, quietStart, quietEnd);
+      },
+      enqueue: (deviceId, target) => svc.enqueue(deviceId, target),
+      ref: (deviceId, refValue) => svc.ref(deviceId, refValue),
+      pendingItem,
+      revokeDevice: (deviceId) => svc.revokeDevice(deviceId),
+    };
+    // Java noticeScheduler.scheduleWithFixedDelay(5,5,SECONDS): each pass
+    // reconciles routes, publishes due deliveries.
+    const scheduleNoticePass = (delay: number): void => {
+      const timer = setTimeout(() => {
+        void (async () => {
+          try { reconcileNotices(); } catch { /* one bad route never blocks the pass */ }
+          try { await svc.processDue(32, probeNotice); } catch { /* next round retries */ }
+          scheduleNoticePass(5_000);
+        })();
+      }, delay);
+      timer.unref();
+    };
+    scheduleNoticePass(5_000);
+  }
+
   const approvals = new GatewayApprovals(store, opts.localCliOnly ? {
     activeDevices: () => devices.activeDevices().filter((device) => device.actions?.includes('APPROVE')),
   } : devices);

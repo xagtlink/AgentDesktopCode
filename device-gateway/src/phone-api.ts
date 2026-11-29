@@ -586,7 +586,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     capabilities.sessionModelSelection = ctx.agentSessions !== undefined
       && (actions.has('CREATE') || (device.sessions ?? []).length > 0);
     capabilities.inbox = true;
-    capabilities.notifications = false;
+    capabilities.notifications = ctx.notices !== undefined;
     if (ctx.usage !== undefined) capabilities.usageReports = true;
     const acsHandoff = ctx.acsHandoffBridge ? await acsHandoffCapabilities(ctx, device, req.relayIngress === true) : undefined;
     capabilities.handoff = ctx.acsHandoffBridge
@@ -618,6 +618,69 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     const item = await ctx.inbox.detail(device, path.substring('/personal/v1/inbox/'.length));
     if ((await ctx.auth.authenticate(token)).revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
     return { status: 200, body: item };
+  }
+
+  // Q7 background notices (Java PersonalAccessServer): device-scoped
+  // subscription, preferences, test and opaque ref resolution. The Java
+  // notices==null branch maps to every route failing before doing work.
+  if (path === '/personal/v1/notifications/subscription' && method === 'GET') {
+    if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    return {
+      status: 200,
+      body: ctx.notices.subscription(device.id, String(device.revision),
+        asText(ctx.config.personalHostId)),
+    };
+  }
+
+  if (path === '/personal/v1/notifications/preferences') {
+    if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    if (method === 'GET') {
+      return { status: 200, body: ctx.notices.preferencesView(device.id) };
+    }
+    if (method === 'PUT') {
+      const b = exact(jsonBody(req), 'requestId', 'enabled', 'quietStart', 'quietEnd');
+      if (typeof b.enabled !== 'boolean') fail('INVALID_REQUEST', 400);
+      const quietStart = b.quietStart === undefined || b.quietStart === null
+        ? undefined : asText(b.quietStart);
+      const quietEnd = b.quietEnd === undefined || b.quietEnd === null
+        ? undefined : asText(b.quietEnd);
+      ctx.notices.updatePreferences(device.id, text(b, 'requestId'), b.enabled, quietStart, quietEnd);
+      return { status: 200, body: ctx.notices.preferencesView(device.id) };
+    }
+    fail('OPERATION_NOT_ALLOWED', 403);
+  }
+
+  if (path === '/personal/v1/notifications/test' && method === 'POST') {
+    if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    const b = exact(jsonBody(req), 'requestId');
+    const requestId = text(b, 'requestId');
+    if (requestId.length > 200) fail('INVALID_REQUEST', 400);
+    const delivery = ctx.notices.enqueue(device.id, {
+      itemId: `test:${requestId}`,
+      sourceRevision: '',
+    });
+    if (delivery === undefined) fail('NOTICE_ROUTE_NOT_ENABLED', 409);
+    const out: JsonObject = { deliveryId: delivery.deliveryId, state: delivery.state };
+    if (delivery.acceptedAt > 0) out.acceptedAt = delivery.acceptedAt;
+    return { status: 200, body: out };
+  }
+
+  if (/^\/personal\/v1\/notifications\/refs\/[A-Za-z0-9_-]{16,64}$/.test(path) && method === 'GET') {
+    if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    const ref = path.substring('/personal/v1/notifications/refs/'.length);
+    const record = ctx.notices.ref(device.id, ref);
+    if (record === undefined) fail('NOT_FOUND', 404);
+    if (record.expiresAt > 0 && record.expiresAt < Date.now()) {
+      return { status: 200, body: { state: 'EXPIRED' } };
+    }
+    const item = ctx.notices.pendingItem(device, record.itemId);
+    if (item === undefined) {
+      return { status: 200, body: { state: 'RESOLVED' } };
+    }
+    return {
+      status: 200,
+      body: { state: 'OPEN', itemId: item.itemId, kind: item.kind, sourceKey: item.sourceKey },
+    };
   }
 
   if (path === '/personal/v1/approvals' && method === 'GET') {
@@ -740,6 +803,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   if (path === '/personal/v1/device' && method === 'DELETE') {
     await ctx.auth.revoke(device.id);
     await releaseBinding(ctx, device.id);
+    ctx.notices?.revokeDevice(device.id);
     return { status: 204, body: null };
   }
 

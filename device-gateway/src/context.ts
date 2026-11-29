@@ -8,7 +8,7 @@
  * ClientAccessService): service methods return the Java view objects verbatim
  * as plain JSON, so handlers forward them without field-level adaptation.
  */
-import type { Device, LaunchScope, Resource, ScopeRecord, SourceRead } from './protocol';
+import type { Device, InboxItem, LaunchScope, Resource, ScopeRecord, SourceRead } from './protocol';
 import type { OfflineOrigin } from './xagt/offline-origin.js';
 import type { OfflineTargetService } from './xagt/offline-target.js';
 import type { ImportedOrigin, OriginGrants } from './xagt/origin-grants.js';
@@ -213,6 +213,40 @@ export interface GatewayInbox {
   list(device: Device, cursor: string | undefined, limit: number): MaybePromise<JsonObject>;
   /** Single item + live source re-check — Java detail() shape. */
   detail(device: Device, itemId: string): MaybePromise<JsonObject>;
+}
+
+// ---------------------------------------------------------------------------
+// PersonalNotices — PersonalNoticeService port (src/notices.ts).
+// /personal/v1/notifications/* device routes; undefined → the Java null-branch
+// equivalent: capabilities.notifications=false and every route 409s.
+// ---------------------------------------------------------------------------
+
+export interface GatewayNotices {
+  /** GET .../notifications/subscription — provision/rebind + device view. */
+  subscription(
+    deviceId: string,
+    grantRevision: string,
+    personalHostId: string,
+  ): import('./notices.js').NoticeSubscriptionView;
+  /** GET|PUT .../notifications/preferences — noticePreferencesView shape. */
+  preferencesView(deviceId: string): JsonObject;
+  updatePreferences(
+    deviceId: string,
+    requestId: string,
+    enabled: boolean,
+    quietStart?: string,
+    quietEnd?: string,
+  ): void;
+  /** POST .../notifications/test — enqueue the synthetic test item. */
+  enqueue(
+    deviceId: string,
+    target: import('./notices.js').NoticeTarget,
+  ): import('./notices.js').NoticeDelivery | undefined;
+  /** GET .../notifications/refs/{ref} — owning-device resolution record. */
+  ref(deviceId: string, refValue: string): import('./notices.js').NoticeRef | undefined;
+  /** Current grant-scoped pending inbox item — refs OPEN check + publish probe. */
+  pendingItem(device: Device, itemId: string): InboxItem | undefined;
+  revokeDevice(deviceId: string): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +530,8 @@ export interface GatewayContext {
   /** Undefined when no worker-local source is registered (Java localTasks==null). */
   localTasks?: GatewayLocalTasks;
   inbox: GatewayInbox;
+  /** Undefined when no notice channel is configured (Java notices==null). */
+  notices?: GatewayNotices;
   /** Undefined when the ACS loopback upstream is not configured. */
   acs?: GatewayAcs;
   /** Windows delegates LAN ACS handoffs to its configured Java ACS. */
