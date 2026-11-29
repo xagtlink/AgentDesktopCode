@@ -722,6 +722,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: out };
   }
 
+  if (path === '/personal/v1/bot-workspace-request' && ctx.botTasks) {
+    if (method === 'GET') return { status: 200, body: ctx.botTasks.workspaceRequest(token) };
+    if (method === 'POST') return { status: 202, body: ctx.botTasks.workspaceRequest(token, jsonBody(req)) };
+  }
   const botRoot = '/personal/v1/bot-tasks';
   if (path === botRoot && ctx.botTasks) {
     if (method === 'GET') return { status: 200, body: await ctx.botTasks.list(token) };

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -369,6 +370,49 @@ def mark_session_auto(agent: str, session_id: str, desktop: bool = False) -> Non
         pass
 
 
+def bot_workspace_decision(payload: dict, event: str, tool: str, inputs: dict) -> int:
+    """Use only this Bot's gateway and its originating phone's one-shot answer."""
+    if not isinstance(inputs, dict):
+        inputs = {}
+    details = dict(inputs)
+    if "cmd" in details and "command" not in details:
+        details["command"] = details["cmd"]
+    if event == "PreToolUse":
+        if tool in ("mcp__link_bot__xagt_bot_spawn", "xagt_bot_spawn", "mcp__files__ask_user", "request_permissions"):
+            return 0  # the gateway or native tool asks once for this operation
+        if os.environ.get("AGENT_LINK_MODE") != "phone" and workspace_ok(details, payload.get("cwd", "")):
+            return 0
+        # Explicit escalations get their card at PermissionRequest.
+        if details.get("sandbox_permissions") == "require_escalated":
+            return 0
+    elif event != "PermissionRequest":
+        return 0
+    for key in SAFE_INPUT_KEYS:
+        if key in payload and key not in details:
+            details[key] = payload[key]
+    origin = os.environ.get("AGENT_LINK_BOT_GATEWAY", "")
+    from urllib.parse import urlparse
+    url = urlparse(origin)
+    state = "UNAVAILABLE"
+    if url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "":
+        question = permission_question(payload, details, question_for(tool, details))
+        args = {"requestKey": secrets.token_hex(16), "tool": tool,
+                "question": ("工作区权限 · " + question)[:1000], "details": safe_input(details)}
+        body = {"operation": "workspace_approval", "arguments": args,
+                "threadId": payload.get("session_id") or payload.get("conversation_id")}
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            reply = call({"port": url.port}, os.environ.get("XAGT_BOT_TOKEN", ""),
+                         "POST", "/api/xagt/v1/bot-tasks", body)
+            state = ((reply or {}).get("result") or {}).get("state", "UNAVAILABLE")
+            if state != "PENDING":
+                break
+            time.sleep(POLL_INTERVAL_S)
+    print(approve_out("codex", event) if state == "APPROVED" else
+          block_out("codex", event, "本次操作未获得手机授权：" + state))
+    return 0
+
+
 def main() -> int:
     agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
     try:
@@ -376,7 +420,6 @@ def main() -> int:
     except ValueError:
         return 0  # not a payload we understand — desktop flow
 
-    prune_markers()
     event = payload.get("hook_event_name") or payload.get("hookEventName") or ""
     tool = payload.get("tool_name") or payload.get("toolName") or ""
     tool_input = payload.get("tool_input") or payload.get("toolInput") or {}
@@ -385,6 +428,15 @@ def main() -> int:
     tool_use_id = (payload.get("tool_use_id") or payload.get("toolUseId")
                    or payload.get("tool_call_id") or "")
 
+    # A spawned Claude executor uses the CLI's native permission prompt. Its
+    # registered Link hook must defer so one operation produces one decision.
+    if agent in ("claude", "claude-desktop") and os.environ.get("AGENT_LINK_TASK") and os.environ.get("AGENT_LINK_NATIVE_PROMPT") == "1":
+        return 0
+
+    if sys.argv[2:] == ["--bot-workspace"]:
+        return bot_workspace_decision(payload, event, tool, tool_input)
+
+    prune_markers()
     log(f"DEBUG event={event!r} tool={tool!r} session={session_id[:12]!r} keys={sorted(payload.keys())}")
 
     # Master switch: Agent Link's "手机协同" toggle writes link.state; off

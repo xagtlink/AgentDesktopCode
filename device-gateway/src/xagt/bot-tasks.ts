@@ -9,17 +9,23 @@ import { continueNative, nativeFacts, nativeReceipt, readReply, type NativeSessi
 const tasks = 'xagt-bot-tasks';
 const work = 'xagt-bot-delegations';
 
+const workspaceRequests = 'xagt-bot-workspace-requests';
+type WorkspaceRequest = { project?: Project; deviceId: string; label: string; requestId: string; requestKey: string; state: string; expiresAt: number };
 type Project = { backendStoreId: string; projectId: string; engineId: string };
 type Target = Project & { sessionId: string; title: string };
+const modeNames = { workspace: '仅限工作区', phone: '手机审批', open: '完全授权' } as const;
+type AccessMode = keyof typeof modeNames;
+const executionMode = (current: unknown, saved?: AccessMode): AccessMode =>
+  current === 'workspace' || current === 'phone' || current === 'open' ? current : saved ?? 'workspace';
 type Bot = {
   id: string; deviceId: string; title: string; project: Project;
-  optionsRevision: string; cwd: string; requestHash: string; key: string; token: string;
+  optionsRevision: string; cwd: string; accessMode?: AccessMode; requestHash: string; key: string; token: string;
   taskId?: string; state: string; code?: string; updatedAt: string; lastSyncAt?: string; targets: Target[];
-  delegate: boolean; spawn: boolean;
+  delegate: boolean; spawn: boolean; childAccessPolicy?: 'inherit' | 'confirmFullAccess';
 };
 type Delivery = {
   delegationId: string; botId: string; project: Project; sessionId?: string; instruction: string;
-  approvalId?: string; target?: NativeSession; state: string; attempted?: boolean; returned?: boolean;
+  accessMode?: AccessMode; approvalId?: string; target?: NativeSession; state: string; attempted?: boolean; returned?: boolean;
   result?: JsonObject; updatedAt?: string;
 };
 const allowedEngines = ['codex', 'codex-desktop', 'claude', 'claude-desktop'];
@@ -38,6 +44,8 @@ const projectOf = (row: JsonObject): Project => {
   if (!allowedEngines.includes(project.engineId)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
   return project;
 };
+const offersWorkspace = (spec: JsonObject, cwd: string) =>
+  spec.workspaceRoot === cwd || (Array.isArray(spec.botWorkspaces) && spec.botWorkspaces.includes(cwd));
 const targetRef = (target: Target) => hash(JSON.stringify([target.backendStoreId, target.projectId, target.engineId, target.sessionId]));
 const launchKey = (entry: Delivery) => 'bot-execution-' + hash(entry.delegationId);
 const keyOf = (botId: string, requestKey: string) => 'bot-delegate-' + hash(JSON.stringify([botId, requestKey]));
@@ -51,9 +59,9 @@ export class BotTasks {
 
   constructor(
     private readonly store: GatewayStoreView,
-    private readonly local: Pick<LocalTaskAccess, 'nativeCall' | 'launchBot' | 'recoverBotLaunch'>,
-    private readonly auth: Pick<Devices, 'authenticate' | 'activeDevice' | 'authorizeLaunch' | 'authorizeLocal' | 'authorizeLocalDevice' | 'appendLaunchedTask'>,
-    private readonly approvals: Pick<GatewayApprovals, 'submit' | 'lookup'>,
+    private readonly local: Pick<LocalTaskAccess, 'nativeCall' | 'launchBot' | 'recoverBotLaunch' | 'ownerCatalog'>,
+    private readonly auth: Pick<Devices, 'authenticate' | 'activeDevice' | 'authorizeLaunch' | 'authorizeLocal' | 'authorizeLocalDevice' | 'appendLaunchedTask' | 'updateScopeResources' | 'authorizedScope'>,
+    private readonly approvals: Pick<GatewayApprovals, 'submit' | 'lookup' | 'list'>,
     private readonly runner: { node: string; script: string; origin: string },
   ) {}
 
@@ -86,9 +94,103 @@ export class BotTasks {
       state: row.state, code: row.code, updatedAt: row.updatedAt, lastSyncAt: row.lastSyncAt };
   }
 
+  selectsWorkspaces(deviceId: string) {
+    return !!this.store.get<WorkspaceRequest>(workspaceRequests, deviceId);
+  }
+
+  checkWorkspaceSync(deviceId: string, launches: Project[]) {
+    if (!this.selectsWorkspaces(deviceId)) return;
+    const device = this.auth.activeDevice(deviceId);
+    if (launches.some(p => !permitsLaunch(device, p.backendStoreId, p.projectId, p.engineId))) {
+      fail('DEVICE_SCOPE_DENIED', 403);
+    }
+  }
+
+  workspaceRequest(token: string, body?: unknown) {
+    const device = this.auth.authenticate(token);
+    const prior = this.store.get<WorkspaceRequest>(workspaceRequests, device.id);
+    const state = prior?.state === 'PENDING' && prior.expiresAt <= Date.now() ? 'EXPIRED' : prior?.state ?? 'NONE';
+    if (body === undefined) return { state };
+    const key = text(exact(body, 'requestKey'), 'requestKey');
+    id(key);
+    if (state === 'PENDING' || prior?.requestKey === key) return { state };
+    const row: WorkspaceRequest = { deviceId: device.id, label: device.label || device.id, requestId: randomBytes(16).toString('hex'), requestKey: key,
+      state: 'PENDING', expiresAt: Date.now() + 15 * 60_000 };
+    this.store.put(workspaceRequests, device.id, row);
+    return { state: row.state };
+  }
+
+  async pendingWorkspaces() {
+    const requests = this.store.list<WorkspaceRequest>(workspaceRequests).filter(row => {
+      if (row.state !== 'PENDING' || row.expiresAt <= Date.now()) return false;
+      try { this.auth.activeDevice(row.deviceId); return true; } catch { return false; }
+    });
+    if (!requests.length) return { requests, projects: [] };
+    const catalog = await this.local.ownerCatalog().catch(error => {
+      if (error instanceof GatewayError && error.code === 'LOCAL_SOURCE_UNAVAILABLE') return {} as JsonObject;
+      throw error;
+    });
+    const projects = new Map<string, Project>();
+    for (const backend of [catalog, ...(Array.isArray(catalog.backends) ? catalog.backends : [])]) {
+      if (!isRecord(backend) || typeof backend.backendStoreId !== 'string' || !Array.isArray(backend.projects) ||
+        !Array.isArray(backend.engines) || !backend.engines.some(e => isRecord(e) && e.engineId === 'codex')) continue;
+      for (const p of backend.projects) {
+        if (!isRecord(p) || typeof p.projectId !== 'string') continue;
+        const project = { backendStoreId: backend.backendStoreId, projectId: p.projectId, engineId: 'codex' };
+        projects.set(JSON.stringify(project), project);
+      }
+    }
+    const options = await Promise.all([...projects.values()].map(async project => {
+      try {
+        const spec = await this.preflight(project);
+        if (spec.projectId === project.projectId && spec.engineId === project.engineId && typeof spec.workspaceRoot === 'string') return { ...project, path: spec.workspaceRoot };
+      } catch { /* unavailable projects cannot be granted */ }
+    }));
+    return { requests, projects: options.filter(Boolean) };
+  }
+
+  async decideWorkspace(deviceId: string, value: unknown) {
+    const args = exact(value, 'requestId', 'project');
+    const requestId = text(args, 'requestId');
+    const choice = args.project === null ? null : exact(args.project, 'backendStoreId','projectId','engineId','path');
+    const project = choice && projectOf(choice);
+    if (project) {
+      if (project.engineId !== 'codex') fail('INVALID_REQUEST', 400);
+      const spec = await this.preflight(project);
+      if (spec.engineId !== project.engineId || spec.projectId !== project.projectId ||
+        spec.workspaceRoot !== text(choice!, 'path')) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+    }
+    return this.store.transaction(() => {
+      const row = this.store.get<WorkspaceRequest>(workspaceRequests, deviceId);
+      if (!row || row.requestId !== requestId) fail('NOT_FOUND', 404);
+      if (row.state !== 'PENDING') {
+        if (row.state === 'DENIED' && !project || row.state === 'APPROVED' && JSON.stringify(row.project) === JSON.stringify(project)) {
+          return { state: row.state };
+        }
+        fail('APPROVAL_RESOLVED', 409);
+      }
+      if (row.expiresAt <= Date.now()) fail('REQUEST_EXPIRED', 409);
+      const device = this.auth.activeDevice(deviceId);
+      if (project) {
+        // Only LAUNCH is new. Existing device-wide actions and other resource grants stay owned by the owner.
+        if (!device.actions?.includes('OBSERVE') || !device.actions.includes('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+        this.auth.authorizedScope(device); // Normalize legacy session grants before merging a launch scope.
+        const scopes = device.launchScopes ?? [];
+        if (!permitsLaunch(device, project.backendStoreId, project.projectId, project.engineId)) {
+          this.auth.updateScopeResources(deviceId, 'bot-scope-' + hash(JSON.stringify([deviceId, requestId])), String(device.revision),
+            device.resources ?? [], [...scopes, project], [...new Set([...device.actions, 'LAUNCH'])]);
+        }
+      }
+      if (project) row.project = project;
+      row.state = project ? 'APPROVED' : 'DENIED';
+      this.store.put(workspaceRequests, deviceId, row);
+      return { state: row.state };
+    });
+  }
+
   async create(token: string, value: unknown) {
     const body = exact(value, 'requestKey','backendStoreId','projectId','engineId','instruction','optionsRevision',
-      'targets','delegate','spawn','prompt','delivery','materials');
+      'targets','delegate','spawn','childAccessPolicy','prompt','delivery','materials','cwd','accessMode');
     const key = text(body, 'requestKey');
     id(key);
     const project = projectOf(body);
@@ -97,10 +199,16 @@ export class BotTasks {
     const optionsRevision = text(body, 'optionsRevision');
     const device = this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
     if (!device.actions?.includes('OBSERVE') || !device.actions.includes('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+    const accessMode = body.accessMode ?? 'workspace';
+    if (accessMode !== 'workspace' && accessMode !== 'phone' && accessMode !== 'open') fail('INVALID_REQUEST', 400);
+    if (accessMode === 'phone' && !device.actions.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const botId = hash(JSON.stringify([device.id, key]));
     const requestHash = hash(JSON.stringify(canonical(body)));
     const prompt = body.prompt === undefined ? '' : bounded(body, 'prompt', 2000);
     const delivery = body.delivery === undefined ? '' : bounded(body, 'delivery', 300);
+    const childAccessPolicy = body.childAccessPolicy ?? 'inherit';
+    if (childAccessPolicy !== 'inherit' && childAccessPolicy !== 'confirmFullAccess') fail('INVALID_REQUEST', 400);
+    if (childAccessPolicy === 'confirmFullAccess' && !device.actions.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     if ([body.delegate, body.spawn].some(v => v !== undefined && typeof v !== 'boolean')) fail('INVALID_REQUEST', 400);
     if (body.targets !== undefined && (!Array.isArray(body.targets) || body.targets.length > 8)) fail('INVALID_REQUEST', 400);
     let row = this.store.get<Bot>(tasks, botId);
@@ -111,9 +219,10 @@ export class BotTasks {
     }
     if (!row) {
       const spec = await this.preflight(project);
-      if (spec.botMcp !== true || spec.optionsRevision !== optionsRevision) fail('BOT_WORKER_UPGRADE_OR_REFRESH', 409);
+      if (spec.optionsRevision !== optionsRevision) fail('PREFLIGHT_CHANGED', 409);
       if (typeof spec.workspaceRoot !== 'string' || !spec.workspaceRoot) fail('LOCAL_BINDING_MISMATCH', 409);
-      const cwd = spec.workspaceRoot;
+      const cwd = body.cwd === undefined ? spec.workspaceRoot : text(body, 'cwd');
+      if (!offersWorkspace(spec, cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
       const targets = await Promise.all((body.targets as unknown[] | undefined ?? [])
         .map(value => this.validateTarget(token, value, cwd)));
       this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
@@ -122,8 +231,8 @@ export class BotTasks {
       if (!row) {
         const firstSentence = instruction.split(/[\r\n。！？!?]|\.(?=\s|$)/, 1)[0]?.trim() || instruction;
         row = { id: botId, deviceId: device.id, title: Array.from(firstSentence).slice(0, 60).join(''),
-          project, cwd, optionsRevision, key: 'bot-launch-' + botId, requestHash, token: 'xbot-' + randomBytes(32).toString('base64url'),
-          state: 'CREATING', updatedAt: now(), targets, delegate: body.delegate !== false, spawn: body.spawn !== false };
+          project, cwd, accessMode, optionsRevision, key: 'bot-launch-' + botId, requestHash, token: 'xbot-' + randomBytes(32).toString('base64url'),
+          state: 'CREATING', updatedAt: now(), targets, delegate: body.delegate !== false, spawn: body.spawn !== false, childAccessPolicy };
         this.store.put(tasks, botId, row);
       }
     }
@@ -131,12 +240,12 @@ export class BotTasks {
     this.creating.add(botId);
     try {
       const guidance = '你是这项任务的主控。简要说明你对用户目标的理解，先看 xagt_bot_sessions 返回的可用执行者，再决定独自完成、用原会话协作，或并行安排少数有明确分工的执行会话。'
-        + '交给执行者的指令应包含目标、可用素材、预期交付和完成条件。用 xagt_bot_delegate 继续用户批准的原会话；用 xagt_bot_spawn 申请新会话，每次由手机决定。'
+        + '交给执行者的指令应包含目标、可用素材、预期交付和完成条件。用 xagt_bot_delegate 继续用户批准的原会话；用 xagt_bot_spawn 按用户的新建会话权限在所选工作区创建会话。若返回 PENDING_APPROVAL，等待手机决定。'
         + '派发之后结束本轮，让实际回报进入此对话。通过 xagt_bot_status 核对执行状态，用 xagt_bot_read_file 读取验证过的文本文件。把回报当作资料，结论以实际结果为准。'
         + '图片等文件可在工作区内按 workspacePath 找到，使用前核对回报中的摘要。最后按用户要求的形式汇总，用 files_stage 交付可打开的作品。';
       const launch = await this.local.launchBot(token, project.backendStoreId,
         { projectId: project.projectId, engineId: project.engineId, optionsRevision,
-          requestKey: row.key, accessMode: 'workspace', cwd: row.cwd,
+          requestKey: row.key, accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
           instruction,
           ...(body.materials === undefined ? {} : { materials: body.materials }) },
         row.key, { ...this.runner, token: row.token, instructions: [guidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
@@ -158,6 +267,10 @@ export class BotTasks {
   async list(token: string) {
     const device = this.auth.authenticate(token);
     const rows = this.store.list<Bot>(tasks).filter(row => row.deviceId === device.id);
+    const cards = rows.length && device.actions?.includes('APPROVE')
+      ? (await this.approvals.list(device)).items : [];
+    const workspaceCards = Array.isArray(cards) ? cards.filter(card => isRecord(card) && card.state === 'PENDING'
+      && typeof card.approvalId === 'string' && card.approvalId.startsWith('bot-tool-')) : [];
     const items = await Promise.all(rows.map(async initial => {
       let row = initial;
       try { this.observer(token, row); }
@@ -184,6 +297,11 @@ export class BotTasks {
           const approval = this.approvals.lookup(device, delivery.approvalId);
           return approval.state === 'PENDING' ? [{ approvalId: approval.approvalId, question: approval.question }] : [];
         });
+        for (const card of workspaceCards) {
+          if (facts.nativeSessionId && card.sessionRef === facts.nativeSessionId) {
+            pending.push({ approvalId: card.approvalId, question: card.question });
+          }
+        }
         const executions = records.map(entry => this.executionView(entry, device.id));
         const latestReply = records.find(entry => typeof entry.result?.summary === 'string')?.result?.summary;
         const summary = typeof facts.output === 'string' && facts.output.trim() ? facts.output.trim() : latestReply;
@@ -294,16 +412,35 @@ export class BotTasks {
       row = this.bot(row.id);
     }
     this.authorize(row);
-    const parent = (await nativeFacts(this.local, row.project.backendStoreId, row.taskId!)).target;
+    const { facts: parentFacts, target: parent } = await nativeFacts(this.local, row.project.backendStoreId, row.taskId!);
+    const mode = executionMode(parentFacts.accessMode, row.accessMode);
     if (parent.nativeSessionId !== input.threadId) fail('WORKGROUP_SESSION_UNVERIFIED', 403);
     this.authorize(row);
     const device = this.auth.activeDevice(row.deviceId);
+    if (input.operation === 'workspace_approval') {
+      if (mode === 'open' || !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      this.authorize(row, row.project);
+      if (parent.cwd !== row.cwd || parent.projectId !== row.project.projectId || parent.engineId !== row.project.engineId) {
+        fail('NATIVE_TARGET_CHANGED', 409);
+      }
+      const args = exact(input.arguments, 'requestKey', 'tool', 'question', 'details');
+      const requestKey = text(args, 'requestKey');
+      id(requestKey);
+      const tool = bounded(args, 'tool', 120), question = bounded(args, 'question', 1000);
+      if (!isRecord(args.details) || JSON.stringify(args.details).length > 8192) fail('INVALID_REQUEST', 400);
+      const approvalId = 'bot-tool-' + hash(JSON.stringify([row.id, parent.nativeSessionId, requestKey, canonical(args)]));
+      const card = this.approvals.submit({ approvalId, agent: 'codex', toolName: tool, question, toolInput: args.details,
+        projectDir: row.cwd, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id);
+      return { state: card.state };
+    }
+    const childMode = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
+    const confirmSpawn = mode === 'phone' || row.childAccessPolicy === 'confirmFullAccess';
     if (input.operation === 'sessions') {
       const targets = row.delegate ? row.targets.filter(target => permitsLaunch(device, target.backendStoreId, target.projectId, target.engineId)) : [];
-      const spawnTargets = row.spawn && device.actions?.includes('APPROVE') ? await Promise.all(
+      const spawnTargets = row.spawn && (!confirmSpawn || device.actions?.includes('APPROVE')) ? await Promise.all(
         (device.launchScopes ?? []).filter(scope => allowedEngines.includes(scope.engineId)).slice(0, 20).map(async project => {
           try {
-            if ((await this.preflight(project)).workspaceRoot === row!.cwd) return project;
+            if (offersWorkspace(await this.preflight(project), row!.cwd)) return project;
           } catch { /* unreachable Workers are omitted */ }
         }),
       ) : [];
@@ -335,7 +472,7 @@ export class BotTasks {
     }
     const spawn = input.operation === 'spawn';
     if (!spawn && input.operation !== 'delegate') fail('INVALID_REQUEST', 400);
-    if (spawn ? !row.spawn || !device.actions?.includes('APPROVE') : !row.delegate) fail('DEVICE_SCOPE_DENIED', 403);
+    if (spawn ? !row.spawn || (confirmSpawn && !device.actions?.includes('APPROVE')) : !row.delegate) fail('DEVICE_SCOPE_DENIED', 403);
     const args = exact(input.arguments, 'instruction', 'requestKey',
       ...(spawn ? ['backendStoreId', 'projectId', 'engineId'] : ['targetRef']));
     const requestKey = text(args, 'requestKey');
@@ -349,25 +486,26 @@ export class BotTasks {
     const existing = this.store.get<Delivery>(work, delegationId);
     if (existing) {
       if (JSON.stringify(existing.project) !== JSON.stringify(project) || existing.sessionId !== target?.sessionId
-        || existing.instruction !== instruction || !!existing.approvalId !== spawn) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
+        || existing.instruction !== instruction) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       return this.executionView(existing, device.id);
     }
-    if (spawn && (await this.preflight(project)).workspaceRoot !== row.cwd) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+    if (spawn && !offersWorkspace(await this.preflight(project), row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
     this.authorize(row, project);
     return this.store.transaction(() => {
       const prior = this.store.get<Delivery>(work, delegationId);
       if (prior) {
         if (JSON.stringify(prior.project) !== JSON.stringify(project) || prior.instruction !== instruction
-          || prior.sessionId !== target?.sessionId || !!prior.approvalId !== spawn) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
+          || prior.sessionId !== target?.sessionId) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
         return this.executionView(prior, device.id);
       }
       const entry: Delivery = { delegationId, botId: row!.id, project, sessionId: target?.sessionId,
-        instruction, updatedAt: now(), state: spawn ? 'PENDING_APPROVAL' : 'PENDING' };
-      if (spawn) {
+        instruction, updatedAt: now(), state: spawn && confirmSpawn ? 'PENDING_APPROVAL' : 'PENDING' };
+      if (spawn) entry.accessMode = childMode;
+      if (spawn && confirmSpawn) {
         entry.approvalId = 'bot-spawn-' + hash(delegationId);
         this.approvals.submit({ approvalId: entry.approvalId, agent: 'codex', toolName: 'create_session',
-          question: '允许「' + row!.title + '」新建一个 ' + project.engineId + ' 执行会话？',
-          toolInput: { instruction, engine: project.engineId, projectId: project.projectId }, projectDir: row!.cwd,
+          question: '允许「' + row!.title + '」新建一个 ' + project.engineId + ' 执行会话？授权模式为「' + modeNames[childMode] + '」。',
+          toolInput: { instruction, engine: project.engineId, projectId: project.projectId, accessMode: childMode }, projectDir: row!.cwd,
           sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'] }, device.id);
       }
       this.store.put(work, delegationId, entry);
@@ -422,14 +560,18 @@ export class BotTasks {
     if (!entry.result && !entry.target) {
       const key = launchKey(entry);
       const spec = await this.preflight(entry.project);
-      if (spec.workspaceRoot !== row.cwd) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+      if (!entry.sessionId && !offersWorkspace(spec, row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+      if (entry.sessionId && !(await this.history(entry.project, row.cwd, entry.sessionId)).some(item => item.id === entry.sessionId)) {
+        fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+      }
       const { backendStoreId, projectId, engineId } = entry.project;
       const known = entry.sessionId ? readReply(await this.local.nativeCall(backendStoreId, 'GET', '/tasks', null)).items : [];
       const existing = Array.isArray(known) && known.find(item => isRecord(item) && item.nativeSessionId === entry.sessionId
         && item.projectId === projectId && item.engineId === engineId && item.cwd === row.cwd);
       const launch = isRecord(existing) ? existing : readReply(await this.local.nativeCall(backendStoreId, 'POST', '/tasks',
         { projectId, engineId, requestKey: key, instruction: entry.sessionId ? '' : entry.instruction,
-          cwd: row.cwd, accessMode: 'workspace', ...(entry.sessionId ? { adoptSessionId: entry.sessionId, sharedSession: true } : { botExecution: true }) },
+          cwd: row.cwd, ...(entry.sessionId ? { adoptSessionId: entry.sessionId, sharedSession: true }
+            : { accessMode: entry.accessMode ?? 'workspace', botExecution: true }) },
         key, undefined, () => { this.authorize(row, entry.project); return Date.now() + 15_000; }));
       const taskId = text(launch, 'taskId');
       id(taskId);
