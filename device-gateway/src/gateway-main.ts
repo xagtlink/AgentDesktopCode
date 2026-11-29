@@ -66,6 +66,7 @@ import { Devices } from './devices.js';
 import { GatewayApprovals } from './approvals.js';
 import { GatewayUsage } from './usage.js';
 import { LocalTaskAccess } from './local-tasks.js';
+import { hostedPiModel } from './hosted-pi-model.js';
 import { clearCloudOwnerGrant, WindowsCloudLaunch } from './windows-cloud-launch.js';
 import { LocalSchedules } from './local-schedules.js';
 import { CloudAcs } from './cloud-acs.js';
@@ -521,6 +522,7 @@ export interface BuiltGateway {
   cloudLaunch?: WindowsCloudLaunch;
   memberCluster?: MemberCluster;
   memberRelay?: MemberRelay;
+  hostedModel?: { server: ReturnType<typeof hostedPiModel>; port: number };
   xagtOfflineOrigin?: OfflineOrigin;
   xagtOfflineTarget?: OfflineTargetService;
 }
@@ -995,6 +997,9 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   // In-process member enrollment (spec §10.1) — one identity feeds the
   // cluster, the cloud-launch ledger and the relay connector; the
   // PAC_RELAY_* env file stays only as the externally-injected fallback.
+  const hostedPi = process.platform === 'linux' && opts.localCliOnly && env('DEVICE_GATEWAY_HOSTED_PI') === '1';
+  const modelKey = hostedPi ? requiredEnv('DEVICE_GATEWAY_HOSTED_MODEL_KEY') : undefined;
+  const modelPort = hostedPi ? requiredPort('DEVICE_GATEWAY_HOSTED_MODEL_PORT') : undefined;
   const memberDisabled = env('DEVICE_GATEWAY_MEMBER') === '0' || env('DEVICE_GATEWAY_MEMBER') === 'off';
   // Mac still uses its Swift dispatch loop. Only enrollment and the relay
   // lane run here; the gateway remains recovery-only for cloud dispatch.
@@ -1021,8 +1026,11 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
           personalHostId: host.id, storeId: host.storeId,
           certificateSha256: config.certificateSha256!,
         },
-      } : undefined)
+      } : undefined, hostedPi)
     : undefined;
+  if (hostedPi && !member) configError('CONFIG_INVALID', 'Hosted Pi requires member enrollment');
+  const hostedModel = member && modelKey && modelPort !== undefined
+    ? { server: hostedPiModel(member, modelKey), port: modelPort } : undefined;
   const memberRelay = member !== undefined && deviceKeys !== undefined && opts.relayPort !== undefined
     ? new MemberRelay({
       member, deviceKeys, relayOrigin: `https://127.0.0.1:${opts.relayPort}`,
@@ -1106,7 +1114,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const cloudLaunch = hasCloudSession && (localTasks || cloudAcs)
     ? new WindowsCloudLaunch(store, localTasks, transport, host.id, cloudOrigin ?? '', cloudSession ?? '',
       join(opts.dataDir, 'windows-cloud-launch.json'), fetch, cloudRecoveryOnly,
-      ctx.updatePreparation, ownerGrantStorage, member, cloudAcs, fileBinding) : undefined;
+      ctx.updatePreparation, ownerGrantStorage, member, cloudAcs, fileBinding,
+      hostedPi) : undefined;
   if (ownerGrantStorage && cloudLaunch && !cloudRecoveryOnly) {
     ctx.cloudLaunchGrant = request => cloudLaunch.ownerGrant(request);
   }
@@ -1138,7 +1147,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     }
   }
   return { ctx, store, devices, localTasks, inbox, config, cliSupervisor, cloudLaunch, memberCluster,
-    memberRelay,
+    memberRelay, hostedModel,
     xagtOfflineOrigin: ctx.xagtOfflineOrigin, xagtOfflineTarget: ctx.xagtOfflineTarget };
 }
 
@@ -1206,6 +1215,7 @@ export async function main(): Promise<void> {
   const listeners = [
     { server: phoneServer, port: opts.port, bind: opts.bind },
     { server: ownerServer, port: opts.ownerPort, bind: opts.ownerBind },
+    ...(built.hostedModel ? [{ ...built.hostedModel, bind: '127.0.0.1' }] : []),
     ...(relayServer ? [{ server: relayServer, port: opts.relayPort!, bind: '127.0.0.1' }] : []),
     ...(hooksServer ? [{ server: hooksServer, port: opts.hooksPort!, bind: '127.0.0.1' }] : []),
   ];
