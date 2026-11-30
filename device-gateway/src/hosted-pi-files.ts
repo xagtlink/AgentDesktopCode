@@ -37,8 +37,8 @@ const fixed = (a: string, b: string) =>
 // loopback dispatch with the per-task capability token as the request key.
 const MCP_SOURCE = `import { createInterface } from 'node:readline';
 
-const [, , flag, origin, token] = process.argv;
-if (flag !== '--bridge' || !origin || !token) process.exit(2);
+const [, , flag, origin, dispatchToken, capability] = process.argv;
+if (flag !== '--bridge' || !origin || !dispatchToken || !capability) process.exit(2);
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
 const toolText = (id, text, isError) =>
@@ -47,8 +47,8 @@ const toolText = (id, text, isError) =>
 async function ask(method, args) {
   const response = await fetch(origin, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
-    body: JSON.stringify({ method, key: token, arguments: args ?? {} }),
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + dispatchToken },
+    body: JSON.stringify({ method, key: capability, arguments: args ?? {} }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? 'link file dispatch failed');
@@ -341,7 +341,8 @@ export function hostedPiFiles(opts: {
     const address = server.address() as AddressInfo | null;
     if (!address?.port) fail('LINK_FILE_UNAVAILABLE', 503);
     return { id: 'sage-link', command: process.execPath,
-      args: [mcpEntry, '--bridge', `http://127.0.0.1:${address.port}`, scope.capability] };
+      args: [mcpEntry, '--bridge', `http://127.0.0.1:${address.port}`,
+        opts.dispatchToken, scope.capability] };
   };
   bind.deviceId = async () => {
     const reply = await callWorker({ operation: 'device' }).catch(() => undefined);

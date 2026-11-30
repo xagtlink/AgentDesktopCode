@@ -105,6 +105,7 @@ interface Delivery {
   hasAttachment?: boolean;
   pendingFilePublication?: boolean;
   cloudSession?: boolean;
+  cloudFilesUpTo?: number;
   transcriptNext?: number;
   acs?: {
     content: string;
@@ -895,6 +896,19 @@ export class WindowsCloudLaunch {
       if (row.target.sourceKind === 'ACS') await this.observeAcs(session, row, row.taskId);
       else await this.observe(session, row, rootPath, row.taskId);
     }
+    // Cloud sessions never leave 'tracking' — each completed turn still owes
+    // its staged deliverables to the phone lane. Publish once per observation
+    // event; a pending publication leaves the marker behind so the sweep
+    // retries until the send queue drains.
+    if (row.phase === 'tracking' && row.taskId && row.cloudSession &&
+        row.observedState === 'succeeded' && this.taskFiles?.results &&
+        (row.eventNumber ?? 0) > (row.cloudFilesUpTo ?? -1)) {
+      const publication = await this.local(session, row, access =>
+        access.taskFileResults(row.id, backend, row.taskId!, row.nativeKey));
+      await this.publishFileResults(session, row, publication);
+      if (publication.pending === 0) row.cloudFilesUpTo = row.eventNumber;
+      this.save(row);
+    }
     if (row.phase === 'result' && row.taskId) {
       await this.hosted(session, 'PUT', `/tasks/${row.workId}/results/primary`, {
         operationId: `win-result-${row.id}`, expectedVersion: 1,
@@ -907,36 +921,48 @@ export class WindowsCloudLaunch {
       if ((row.hasAttachment || row.cloudSession) && this.taskFiles?.results) {
         const publication = await this.local(session, row, access =>
           access.taskFileResults(row.id, backend, row.taskId!, row.nativeKey));
-        for (const artifact of publication.files) {
-          const { transferId, sizeBytes, sha256 } = artifact;
-          if (!identifier(transferId) || !Number.isSafeInteger(sizeBytes) ||
-              typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
-            fail('LINK_FILE_RESULTS_UNAVAILABLE', 503);
-          }
-          await this.hosted(session, 'PUT', `/tasks/${row.workId}/results/file-${transferId}`, {
-            operationId: `win-file-${transferId}`, expectedVersion: 1,
-            refs: [{ ref: `link-file://${transferId}`, sizeBytes, sha256,
-              mediaType: 'application/octet-stream' }],
-            availability: 'available', observedAt: row.resultObservedAt,
-            ...(row.activeRunId ? { sourceRevision: row.activeRunId } : {}),
-          });
-        }
-        if (publication.pending > 0 || row.pendingFilePublication) {
-          await this.hosted(session, 'PUT', `/tasks/${row.workId}/results/encrypted-publication`, {
-            operationId: `win-publish-${row.id}`, expectedVersion: 1, refs: [],
-            availability: publication.pending > 0 ? 'pending' : 'available',
-            observedAt: row.resultObservedAt,
-          });
-          if (publication.pending > 0) {
-            row.pendingFilePublication = true;
-            this.save(row);
-            return;
-          }
+        await this.publishFileResults(session, row, publication);
+        if (publication.pending > 0) {
+          row.pendingFilePublication = true;
+          this.save(row);
+          return;
         }
       }
       row.phase = 'closed';
       this.save(row);
     }
+  }
+
+  /** Publish translated link-file transfers plus the publication-availability
+   *  marker. Shared by the terminal 'result' sweep and the per-turn cloud
+   *  session flush — identical ref shapes so members cannot tell which lane
+   *  produced them. */
+  private async publishFileResults(session: Session, row: Delivery,
+      publication: { files: Record<string, unknown>[]; pending: number }): Promise<void> {
+    for (const artifact of publication.files) {
+      const { transferId, sizeBytes, sha256 } = artifact as {
+        transferId?: unknown; sizeBytes?: unknown; sha256?: unknown };
+      if (typeof transferId !== 'string' || !identifier(transferId) ||
+          !Number.isSafeInteger(sizeBytes) ||
+          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+        fail('LINK_FILE_RESULTS_UNAVAILABLE', 503);
+      }
+      await this.hosted(session, 'PUT', `/tasks/${row.workId}/results/file-${transferId}`, {
+        operationId: `win-file-${transferId}`, expectedVersion: 1,
+        refs: [{ ref: `link-file://${transferId}`, sizeBytes: sizeBytes as number, sha256,
+          mediaType: 'application/octet-stream' }],
+        availability: 'available', observedAt: row.resultObservedAt,
+        ...(row.activeRunId ? { sourceRevision: row.activeRunId } : {}),
+      });
+    }
+    if (publication.pending > 0 || row.pendingFilePublication) {
+      await this.hosted(session, 'PUT', `/tasks/${row.workId}/results/encrypted-publication`, {
+        operationId: `win-publish-${row.id}`, expectedVersion: 1, refs: [],
+        availability: publication.pending > 0 ? 'pending' : 'available',
+        observedAt: row.resultObservedAt,
+      });
+    }
+    if (publication.pending === 0) delete row.pendingFilePublication;
   }
 
   private async observeAcs(session: Session, row: Delivery, sid: string): Promise<void> {
