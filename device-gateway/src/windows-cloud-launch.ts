@@ -904,7 +904,7 @@ export class WindowsCloudLaunch {
         availability: 'available',
         observedAt: row.resultObservedAt,
       });
-      if (row.hasAttachment && this.taskFiles?.results) {
+      if ((row.hasAttachment || row.cloudSession) && this.taskFiles?.results) {
         const publication = await this.local(session, row, access =>
           access.taskFileResults(row.id, backend, row.taskId!, row.nativeKey));
         for (const artifact of publication.files) {
