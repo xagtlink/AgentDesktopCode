@@ -120,6 +120,8 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   const facts = new Map<string, Record<string, unknown>>();
   const launchWork = new Map<string, Record<string, unknown>>();
   const messages = new Map<string, Record<string, unknown>>();
+  let reviewInput: Record<string, unknown> | undefined;
+  const decisions: Record<string, unknown>[] = [];
   const tokens: string[] = [];
   const launched: unknown[] = [];
   const children: Record<string, unknown>[] = [];
@@ -167,12 +169,20 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
         const receipt = { taskId, operation: 'LAUNCH', requestKey, result: { round: {
           nativeSessionId: sid, nativeTurnId: 'turn-new', executionState: 'SUCCEEDED', summary: '试玩完成',
         } } };
-        launchWork.set(requestKey!, receipt);
+        launchWork.set(requestKey!, reviewInput?.generation === taskId ? { ...receipt, result: {} } : receipt);
         return { status: 200, body: receipt };
       }
       const parts = path.split('/');
       if (parts[1] === 'task-requests') return { status: 200, body: launchWork.get(parts[2]!)! };
       const taskId = parts[2]!;
+      if (parts[3] === 'input-requests') {
+        if (method === 'GET') return { status: 200, body: { items: reviewInput?.generation === taskId ? [reviewInput] : [] } };
+        const body = input as Record<string, unknown>;
+        if (!reviewInput || reviewInput.state !== 'PENDING') return { status: 409, body: { code: 'NATIVE_INPUT_EXPIRED' } };
+        decisions.push(body);
+        Object.assign(reviewInput, { state: 'RESPONDED', answer: body.response });
+        return { status: 200, body: { state: 'ACKNOWLEDGED', inputRequestId: parts[4] } };
+      }
       if (parts[3] === 'interaction-requests') {
         const receipt = messages.get(parts[4]!);
         return { status: receipt ? 200 : 404, body: receipt ?? { code: 'REQUEST_NOT_FOUND' } };
@@ -193,7 +203,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   };
   const approvals = new GatewayApprovals(store, { activeDevices: () => [owner, other] });
   const bots = new BotTasks(store, port, auth, approvals, { origin: 'http://127.0.0.1:1', node: '/node', script: '/xagt-mcp.mjs' });
-  const first = { ...launchScopes[0], requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
+  const first = { ...launchScopes[0], childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
     targets: [{ ...launchScopes[1], sessionId: 'claude-original' }] };
   const rpc = (operation: string, args: object, bot = 1, threadId = 'codex-thread-' + bot) =>
     bots.rpc(tokens[bot - 1], { operation, arguments: args, threadId });
@@ -238,11 +248,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
       .resolves.toMatchObject({ text: bytes.toString() });
     await expect(rpc('status', { delegationId: sent.delegationId }, 2)).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    const spawn = await rpc('spawn', { ...launchScopes[1], instruction: '独立试玩', requestKey: 'tester' });
-    expect(spawn).toMatchObject({ state: 'PENDING_APPROVAL', approvalState: 'PENDING', approvalId: expect.any(String) });
-    expect((await bots.list('phone')).items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ botId: a.botId, pending: [expect.objectContaining({ approvalId: spawn.approvalId })] }),
-    ]));
+    const spawn = await rpc('spawn', { ...launchScopes[1], instruction: '独立试玩', requestKey: 'tester', accessMode: 'open' });
     await bots.tick();
     expect(nextNativeId).toBe(1);
     expect((await approvals.list(other)).items).toEqual([]);
@@ -259,8 +265,8 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(launched[0]).toMatchObject({ cwd: '/work', accessMode: 'workspace' });
     const request = { requestKey: 'one-tool-use', tool: 'exec_command', question: '允许写入指定文件？',
       details: { command: 'touch ../approved.txt' } };
-    await expect(rpc('workspace_approval', request)).resolves.toEqual({ state: 'PENDING' });
-    const adjustable = { ...first, targets: [], requestKey: 'request-adjustable', cwd: '/work/selected', accessMode: 'phone' };
+    expect(await rpc('workspace_approval', request)).toMatchObject({state: 'PENDING'});
+    const adjustable = { ...first, childAccessPolicy: 'inherit', targets: [], requestKey: 'request-adjustable', cwd: '/work/selected', accessMode: 'phone' };
     await expect(bots.create('phone', { ...adjustable, cwd: '/unlisted' })).rejects.toMatchObject({ code: 'BOT_TARGET_OUT_OF_SCOPE' });
     await expect(bots.create('phone', { ...adjustable, accessMode: 'unknown' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     await bots.create('phone', adjustable);
@@ -280,12 +286,18 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     await expect(rpc('workspace_approval', request, 3, 'codex-thread-1')).rejects.toMatchObject({ code: 'WORKGROUP_SESSION_UNVERIFIED' });
 
     expect(children.find(child => child.adoptSessionId)).not.toHaveProperty('accessMode');
-    expect(children.find(child => child.botExecution)).toMatchObject({ accessMode: 'workspace' });
+    expect(children.find(child => child.botExecution)).toMatchObject({ accessMode: 'open' });
     await bots.create('phone', { ...adjustable, requestKey: 'open-main', accessMode: 'open' });
     expect(launched.at(-1)).toMatchObject({ accessMode: 'open' });
-    await expect(rpc('workspace_approval', request, 4)).rejects.toMatchObject({ code: 'DEVICE_SCOPE_DENIED' });
     for (const [bot, accessMode] of [[3,'phone'], [4,'open']] as const) {
       const spawned = await rpc('spawn', { ...launchScopes[1], instruction: 'child', requestKey: 'new-child' }, bot);
+      if (accessMode === 'open') {
+        expect(spawned.approvalId).toBeUndefined();
+        await bots.tick();
+        expect(children.at(-1)).toMatchObject({ accessMode, botExecution: true });
+        facts.get('native-main-' + bot)!.accessMode = 'workspace';
+        continue;
+      }
       const approval = approvals.lookup(owner, String(spawned.approvalId));
       expect(approval.toolInput).toMatchObject({ accessMode });
       const previous = children.length;
@@ -300,26 +312,43 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     }
 
     const changed = await rpc('spawn', { ...launchScopes[1], instruction: 'follow current setting', requestKey: 'updated-parent' }, 4);
-    expect(approvals.lookup(owner, String(changed.approvalId)).toolInput).toMatchObject({ accessMode: 'workspace' });
-    const beforeDenial = children.length;
-    await approvals.decide(owner, String(changed.approvalId), { decision: 'DENIED' });
+    expect(changed.approvalId).toBeUndefined();
     await bots.tick();
-    expect(children).toHaveLength(beforeDenial);
-    expect(await rpc('status', { delegationId: changed.delegationId }, 4)).toMatchObject({ state: 'DENIED' });
-
-    const inherited = await rpc('spawn', { ...launchScopes[1], instruction: '继承主控授权', requestKey: 'inherit-child' }, 2);
-    expect(inherited.state).toBe('PENDING');
-    expect(inherited.approvalId).toBeUndefined();
-    await bots.tick();
-    expect(children).toHaveLength(beforeDenial + 1);
     expect(children.at(-1)).toMatchObject({ accessMode: 'workspace', botExecution: true });
 
-    await bots.create('phone', { ...first, requestKey: 'full-access-child', childAccessPolicy: 'confirmFullAccess' });
-    const fullAccess = await rpc('spawn', { ...launchScopes[1], instruction: '测试全权子会话', requestKey: 'full-access' }, 5);
-    expect(fullAccess.state).toBe('PENDING_APPROVAL');
-    expect(approvals.lookup(owner, String(fullAccess.approvalId)).toolInput).toMatchObject({ accessMode: 'open' });
+    const openMain = (await bots.list('phone')).items.find(item => item?.taskId === 'native-main-4')!;
+    const handoff = await rpc('spawn', { ...launchScopes[1], instruction: '核对草稿', requestKey: 'handoff' }, 4);
+    const childTask = 'native-execution-' + (nextNativeId + 1);
+    reviewInput = { generation: childTask, inputRequestId: 'original-card', state: 'PENDING',
+      nativeSessionId: 'new-native-session', nativeTurnId: 'turn-child', targetCommandId: 'cmd-child',
+      toolReview: { tool: 'Write', target: '/outside/sample.txt', withinWorkspace: false, complete: true, expiresAt: Date.now() + 60_000 } };
     await bots.tick();
-    expect(children).toHaveLength(beforeDenial + 1);
+    const listCard = async () => {
+      const item = (await bots.list('phone')).items.find(item => item?.botId === openMain.botId)!;
+      if (!('toolReviews' in item)) throw new Error('Expected an available Bot');
+      return (item.toolReviews as Record<string, unknown>[])[0]!;
+    };
+    const original = await listCard();
+    expect(original).toMatchObject({ reviewer: 'phone', delegationId: handoff.delegationId, requestId: 'original-card' });
+    await bots.setReviewer('phone', openMain.botId, { owner: 'controller', expectedRevision: 0 });
+    // Workspace coordinators cannot decide about an outside write.
+    expect((await listCard()).reviewer).toBe('phone');
+    facts.get('native-main-4')!.accessMode = 'open';
+    expect(await listCard()).toMatchObject({ ref: original.ref, reviewer: 'controller', revision: 1 });
+    const verdict = { ref: original.ref, revision: 1, decision: 'allow', reason: '指定的文件' };
+    await expect(bots.phoneReview('phone', openMain.botId, verdict)).rejects.toMatchObject({ code: 'REVIEW_OWNER_CHANGED' });
+    await expect(rpc('answer_approval', verdict, 1)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(bots.setReviewer('other', openMain.botId, { owner: 'phone', expectedRevision: 1 })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await bots.setReviewer('phone', openMain.botId, { owner: 'phone', expectedRevision: 1 });
+    await expect(rpc('answer_approval', verdict, 4)).rejects.toMatchObject({ code: 'REVIEW_OWNER_CHANGED' });
+    expect(decisions).toHaveLength(0);
+    expect(await listCard()).toMatchObject({ ref: original.ref, reviewer: 'phone', revision: 2 });
+    await bots.phoneReview('phone', openMain.botId, { ...verdict, revision: 2, decision: 'deny' });
+    await bots.phoneReview('phone', openMain.botId, { ...verdict, revision: 2, decision: 'deny', reason: 'retry' });
+    await expect(bots.phoneReview('phone', openMain.botId, { ...verdict, revision: 2 })).rejects.toMatchObject({ code: 'NATIVE_INPUT_EXPIRED' });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ nativeTurnId: 'turn-child', response: { decision: '拒绝' }, botReview: { actor: 'phone' } });
+    expect(await listCard()).toMatchObject({ ref: original.ref, state: 'RESPONDED', reviewedBy: 'phone' });
 
     other.launchScopes = []; other.actions = ['OBSERVE','INTERACT','APPROVE'];
     expect(bots.workspaceRequest('other')).toEqual({ state: 'NONE' });

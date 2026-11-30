@@ -220,6 +220,7 @@ function validateNativeWorkSpec(spec: unknown): void {
 // ---------------------------------------------------------------------------
 
 export class LocalTaskAccess {
+  controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
   private readonly flights = new Set<string>();
   private namespaceCache: string | undefined;
   /** Resolved storeId → connectionId routing table; rebuilt opportunistically. */
@@ -1188,6 +1189,10 @@ export class LocalTaskAccess {
         let publicView: Json = (p.length === 3 && result.recipeID === WORKFLOW_RECIPE
           ? this.graphicsTaskView(result)
           : this.visible(result));
+        if (p[3] === 'input-requests' && Array.isArray(publicView.items) && this.controllerHandlesInput) {
+          publicView.items = publicView.items.filter(item => !isRecord(item) || !isRecord(item.toolReview) || item.state !== 'PENDING'
+            || !this.controllerHandlesInput!(backend, task, asText(item.inputRequestId)));
+        }
         publicView.backendStoreId = backend;
         if (graphicsPublicRead && !graphicsArtifactRead) {
           publicView = LocalTaskAccess.graphicsPublicRead(p[3]!, result);
@@ -1503,6 +1508,7 @@ export class LocalTaskAccess {
         .sort((a, b) => (a.inputRequestId as string).localeCompare(b.inputRequestId as string));
       for (const item of pending) {
         const question = item.inputRequestId as string;
+        if (isRecord(item.toolReview) && this.controllerHandlesInput?.(backend, taskId, question)) continue;
         read.signals.push({
           kind: 'NEEDS_INPUT',
           eventKey: `input:${question}`,
@@ -2222,6 +2228,7 @@ export class LocalTaskAccess {
     const mappedBody = deepCopy(parsed);
     let materialProject: string | undefined;
     let materialRevision = device.revision;
+    let botToolResponse = false;
 
     // Guard/capability checks run only for a never-seen client key.
     if (this.find(INPUT, device.id, key!) === undefined) {
@@ -2292,8 +2299,10 @@ export class LocalTaskAccess {
         const requests = this.ok(await this.source(backend, 'GET', `/tasks/${task}/input-requests`));
         const pending = (Array.isArray(requests.items) ? requests.items : [])
           .filter(isRecord)
-          .some((q) => q.inputRequestId === p[4] && q.state === 'PENDING' && (!(isRecord(parsed.response) && 'text' in parsed.response) || ['input','editor'].includes(asText(q.method))));
+          .find((q) => q.inputRequestId === p[4] && q.state === 'PENDING' && (!(isRecord(parsed.response) && 'text' in parsed.response) || ['input','editor'].includes(asText(q.method))));
         if (!pending) fail('NATIVE_INPUT_EXPIRED', 409);
+        botToolResponse = isRecord(pending.toolReview);
+        if (botToolResponse && this.controllerHandlesInput?.(backend, task, p[4]!)) fail('REVIEW_OWNER_CHANGED', 409);
       }
     }
 
@@ -2334,7 +2343,11 @@ export class LocalTaskAccess {
     const tail = `/tasks/${task}${stop ? '/commands' : question ? '/questions' : response ? `/input-requests/${p[4]}/responses` : '/messages'}`;
     try {
       const deadline = this.launchDeadline?.();
-      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, this.launchDeadline);
+      const recheck = botToolResponse && this.controllerHandlesInput ? () => {
+        if (this.controllerHandlesInput!(backend, task, p[4]!)) fail('REVIEW_OWNER_CHANGED', 409);
+        return this.launchDeadline?.() ?? Date.now() + 15_000;
+      } : this.launchDeadline;
+      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, recheck);
       r.result = reply.data;
       r.state = reply.status >= 200 && reply.status < 300 ? 'OBSERVED'
         : REJECTED.has(reply.status) ? 'REJECTED' : 'UNKNOWN';

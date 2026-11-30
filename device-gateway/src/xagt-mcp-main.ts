@@ -682,7 +682,10 @@ if (botToken) {
   server.registerTool('xagt_bot_delegate', { description: 'Send work to an existing user-selected native session. End your turn after dispatch to let the result return.',
     inputSchema: { ...request, targetRef: z.string() } }, (args, extra) => call('delegate', args, extra._meta));
   server.registerTool('xagt_bot_spawn', { description: 'Create an execution session in the selected workspace with the child access policy selected by the user. End your turn after dispatch or while awaiting a requested phone approval.',
-    inputSchema: { ...request, backendStoreId: z.string(), projectId: z.string(), engineId: z.string() } }, (args, extra) => call('spawn', args, extra._meta));
+    inputSchema: { ...request, backendStoreId: z.string(), projectId: z.string(), engineId: z.string(), accessMode: z.enum(['workspace','phone','open']).optional().describe('With per-task selection choose workspace, phone or open. Omission defaults to workspace for per-task selection. With inheritance, omit this field.') } }, (args, extra) => call('spawn', args, extra._meta));
+  server.registerTool('xagt_bot_answer_approval', { description: 'Answer one pending tool approval delegated by the owner. Use the exact reference and revision in the review message.',
+    inputSchema: { ref: z.string(), revision: z.number().int(), decision: z.enum(['allow','deny']), reason: z.string() } },
+    (args, extra) => call('answer_approval', args, extra._meta));
   server.registerTool('xagt_bot_status', { description: 'Read original execution status and round-scoped delivered files.', inputSchema: { delegationId: z.string() } },
     (args, extra) => call('status', args, extra._meta));
   server.registerTool('xagt_bot_read_file', { description: 'Read the UTF-8 contents of a delivered file up to 256 KiB by its original digest.',

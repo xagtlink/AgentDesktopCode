@@ -378,7 +378,7 @@ def bot_workspace_decision(payload: dict, event: str, tool: str, inputs: dict) -
     if "cmd" in details and "command" not in details:
         details["command"] = details["cmd"]
     if event == "PreToolUse":
-        if tool in ("mcp__link_bot__xagt_bot_spawn", "xagt_bot_spawn", "mcp__files__ask_user", "request_permissions"):
+        if tool in ("mcp__link_bot__xagt_bot_spawn", "xagt_bot_spawn", "mcp__link_bot__xagt_bot_answer_approval", "xagt_bot_answer_approval", "mcp__files__ask_user", "request_permissions"):
             return 0  # the gateway or native tool asks once for this operation
         if os.environ.get("AGENT_LINK_MODE") != "phone" and workspace_ok(details, payload.get("cwd", "")):
             return 0
