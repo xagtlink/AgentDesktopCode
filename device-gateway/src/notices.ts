@@ -22,7 +22,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { fail, hash } from './protocol.js';
+import { fail, hash, isRecord } from './protocol.js';
 import type { GatewayStoreView } from './context.js';
 
 export const NOTICE_ROUTE_KIND = 'NOTICE_ROUTE';
@@ -290,6 +290,41 @@ export class NtfyNoticePublisher implements NoticePublisher {
 // Records — persisted via the shared store kinds; plain JSON only.
 // ---------------------------------------------------------------------------
 
+export interface PairedApnsBinding {
+  bindingId: string;
+  publishKey: string;
+}
+
+export class PairedApnsPublisher {
+  constructor(
+    private readonly publisherToken: () => string,
+    private readonly storeId: string,
+    private readonly request: typeof fetch = fetch,
+  ) {}
+
+  async publish(route: NoticeRoute, binding: PairedApnsBinding, ref: string, tag?: string): Promise<PublishResult> {
+    try {
+      const response = await this.request('https://api.steercrew.com/api/daily/v1/paired-notices/deliveries', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.publisherToken()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...binding, noticeRef: ref, kind: tag ?? 'update',
+          personalHostId: route.personalHostId, storeId: this.storeId, deviceGrantId: route.deviceId }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (response.ok) {
+        const receipt: unknown = await response.json();
+        return isRecord(receipt) && receipt.accepted === true
+          ? accepted(response.status, Date.now()) : publishFailed('APNS_RELAY_RECEIPT_INVALID');
+      }
+      await response.body?.cancel().catch(() => undefined);
+      return rejected(response.status, false, `APNS_RELAY_HTTP_${response.status}`);
+    } catch {
+      return publishFailed('APNS_RELAY_IO');
+    }
+  }
+}
+
 export interface NoticeRoute {
   deviceId: string;
   grantRevision: string;
@@ -297,6 +332,7 @@ export interface NoticeRoute {
   server: string;
   topicRef: string;
   subscriberUser?: string;
+  apns?: PairedApnsBinding;
   personalHostId: string;
   deepLink: string;
   enabled: boolean;
@@ -461,6 +497,7 @@ export class PersonalNotices {
     private readonly subscribeCredentials: () => SubscriptionAuth =
       () => ({ type: 'none' }),
     private readonly now: () => number = () => Date.now(),
+    private readonly apnsPublisher?: PairedApnsPublisher,
   ) {
     if (!settings.enabled || settings.server === undefined) {
       fail('PERSONAL_NOTICE_DISABLED', 409);
@@ -488,6 +525,7 @@ export class PersonalNotices {
         server: this.settings.server!,
         topicRef: existing?.topicRef ?? `pac-${randomBytes(24).toString('base64url')}`,
         ...(existing?.subscriberUser !== undefined ? { subscriberUser: existing.subscriberUser } : {}),
+        ...(existing?.apns !== undefined && !stale ? { apns: existing.apns } : {}),
         personalHostId,
         deepLink: deepLink(personalHostId),
         enabled: existing?.enabled === true && !stale,
@@ -503,6 +541,25 @@ export class PersonalNotices {
   subscription(deviceId: string, grantRevision: string, personalHostId: string): NoticeSubscriptionView {
     const route = this.provisionRoute(deviceId, grantRevision, personalHostId);
     return this.subscriptionView(route);
+  }
+
+  bindApns(deviceId: string, grantRevision: string, personalHostId: string,
+           binding: PairedApnsBinding, requestId: string): void {
+    if (this.apnsPublisher === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    if (requestId.length < 1 || requestId.length > 200 ||
+        ![binding.bindingId, binding.publishKey].every((value) => /^[a-f0-9]{64}$/.test(value))) {
+      fail('INVALID_REQUEST', 400);
+    }
+    this.store.transaction(() => {
+      const route = this.provisionRoute(deviceId, grantRevision, personalHostId);
+      if (route.apns?.bindingId !== binding.bindingId || route.apns?.publishKey !== binding.publishKey) {
+        this.store.put(NOTICE_ROUTE_KIND, deviceId, { ...route, apns: binding });
+      }
+      const prefs = this.preferences(deviceId);
+      if (!prefs.enabled || !route.enabled || route.paused) {
+        this.updatePreferences(deviceId, requestId, true, prefs.quietStart, prefs.quietEnd);
+      }
+    });
   }
 
   private subscriptionView(route: NoticeRoute): NoticeSubscriptionView {
@@ -765,10 +822,16 @@ export class PersonalNotices {
     let result: PublishResult;
     try {
       const click = admitted.delivery.clickUrl ?? admitted.route.deepLink;
-      result = await this.publisher.publish(
-        admitted.route.topicRef, click, noticeTag(admitted.delivery));
+      const tag = noticeTag(admitted.delivery);
+      if (admitted.route.apns === undefined) {
+        result = await this.publisher.publish(admitted.route.topicRef, click, tag);
+      } else if (this.apnsPublisher !== undefined && admitted.delivery.ref !== undefined) {
+        result = await this.apnsPublisher.publish(admitted.route, admitted.route.apns, admitted.delivery.ref, tag);
+      } else {
+        result = publishFailed('APNS_RELAY_UNAVAILABLE');
+      }
     } catch {
-      result = publishFailed('NTFY_PUBLISH_TRANSPORT');
+      result = publishFailed('NOTICE_PUBLISH_TRANSPORT');
     }
     this.store.transaction(() => {
       const current = this.store.get<NoticeDelivery>(NOTICE_DELIVERY_KIND, id);
@@ -778,6 +841,7 @@ export class PersonalNotices {
       if (currentRoute === undefined || !currentRoute.enabled || currentRoute.paused
           || currentRoute.topicRef !== admitted.route.topicRef
           || currentRoute.deepLink !== admitted.route.deepLink
+          || currentRoute.apns?.bindingId !== admitted.route.apns?.bindingId
           || currentRoute.grantRevision !== admitted.route.grantRevision) {
         if (!TERMINAL(current.state)) this.finish(current, 'SKIPPED_ROUTE_CHANGED');
         return;
@@ -822,6 +886,7 @@ export class PersonalNotices {
       route.enabled = false;
       route.paused = true;
       route.pausedReason = 'DEVICE_REVOKED';
+      delete route.apns;
       this.disableQueued(deviceId, 'DEVICE_REVOKED');
       this.store.put(NOTICE_ROUTE_KIND, deviceId, route);
     });

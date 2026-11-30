@@ -222,6 +222,8 @@ export interface GatewayInbox {
 // ---------------------------------------------------------------------------
 
 export interface GatewayNotices {
+  bindApns?(deviceId: string, grantRevision: string, personalHostId: string,
+            binding: import('./notices.js').PairedApnsBinding, requestId: string): void;
   /** GET .../notifications/subscription — provision/rebind + device view. */
   subscription(
     deviceId: string,

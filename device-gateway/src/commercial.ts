@@ -16,6 +16,7 @@ export function requiresMembershipIngress(req: Pick<HttpRequest,'method'|'path'>
 export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'body'|'rawBody'>, localCliOnly = false): boolean {
   if (req.method === 'GET' || req.method === 'HEAD') return false;
   if (req.method === 'DELETE' && req.path === '/personal/v1/device') return false;
+  if (req.method === 'PUT' && req.path === '/personal/v1/notifications/apns') return false;
   if (req.method === 'POST' && req.path.endsWith('/receipts/lookup')) return false;
   let body=req.body;
   if (body === undefined && req.rawBody && req.rawBody.length <= 65536) {

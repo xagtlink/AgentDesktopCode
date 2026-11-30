@@ -42,6 +42,7 @@ import {
   GatewayError,
   id,
   isRecord,
+  resourceKey,
   text,
 } from './protocol.js';
 import type { Device } from './protocol.js';
@@ -632,6 +633,17 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     };
   }
 
+  if (path === '/personal/v1/notifications/apns' && method === 'PUT') {
+    if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (ctx.notices?.bindApns === undefined) fail('NOTICE_UNAVAILABLE', 503);
+    const b = exact(jsonBody(req), 'bindingId', 'publishKey', 'requestId');
+    const fresh = await ctx.auth.authenticate(token);
+    if (fresh.revision !== device.revision || fresh.id !== device.id) fail('GRANT_REVISION_CHANGED', 409);
+    ctx.notices.bindApns(device.id, String(device.revision), asText(ctx.config.personalHostId),
+      { bindingId: text(b, 'bindingId'), publishKey: text(b, 'publishKey') }, text(b, 'requestId'));
+    return { status: 200, body: ctx.notices.preferencesView(device.id) };
+  }
+
   if (path === '/personal/v1/notifications/preferences') {
     if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
     if (method === 'GET') {
@@ -665,13 +677,23 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: out };
   }
 
-  if (/^\/personal\/v1\/notifications\/refs\/[A-Za-z0-9_-]{16,64}$/.test(path) && method === 'GET') {
+  const noticeRef = /^\/personal\/v1\/notifications\/refs\/([A-Za-z0-9_-]{16,64})(\/task)?$/.exec(path);
+  if (noticeRef && method === 'GET') {
     if (ctx.notices === undefined) fail('NOTICE_UNAVAILABLE', 503);
-    const ref = path.substring('/personal/v1/notifications/refs/'.length);
+    const ref = noticeRef[1]!;
     const record = ctx.notices.ref(device.id, ref);
     if (record === undefined) fail('NOT_FOUND', 404);
     if (record.expiresAt > 0 && record.expiresAt < Date.now()) {
       return { status: 200, body: { state: 'EXPIRED' } };
+    }
+    if (noticeRef[2]) {
+      if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      const fresh = await ctx.auth.authenticate(token);
+      if (fresh.id !== device.id || fresh.revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
+      const resource = fresh.resources?.find((r) => resourceKey(r) === record.sourceKey);
+      if (!resource) fail('NOT_FOUND', 404);
+      return { status: 200, body: { state: 'OPEN', sourceKey: record.sourceKey!,
+        grantRevision: String(fresh.revision), resource: resource as unknown as JsonObject } };
     }
     const item = ctx.notices.pendingItem(device, record.itemId);
     if (item === undefined) {

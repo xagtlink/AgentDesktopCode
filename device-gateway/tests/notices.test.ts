@@ -26,6 +26,7 @@ import {
   noticeCredentialProvider,
   noticeSettingsFromEnv,
   NtfyNoticePublisher,
+  PairedApnsPublisher,
   PersonalNotices,
   subscriptionAuth,
   TEST_ITEM_PREFIX,
@@ -597,6 +598,50 @@ describe('/personal/v1/notifications routes', () => {
     const d2 = s.enqueue('dev-1', { itemId: 'gone', sourceRevision: 'v1' })!;
     const resolved = await handlePhoneRoute(ctx, req('GET', `/personal/v1/notifications/refs/${d2.ref}`));
     expect(resolved.body).toMatchObject({ state: 'RESOLVED' });
+  });
+
+  it('publishes an iOS route and opens the original task after the inbox item is resolved', async () => {
+    const relayRequests: JsonObject[] = [];
+    const relay = new PairedApnsPublisher(() => 'fixture', 'store-1', async (_url, init) => {
+      relayRequests.push(JSON.parse(init!.body as string));
+      return Response.json({ accepted: true });
+    });
+    const ntfy = pub();
+    const server = new PersonalNotices(settings(), new FakeStore(), ntfy.publisher,
+      undefined, Date.now, relay);
+    let device = makeDevice();
+    const ctx = fakePhoneCtx({
+      bindApns: (d, r, h, b, k) => server.bindApns(d, r, h, b, k),
+      subscription: (d, r, h) => server.subscription(d, r, h),
+      preferencesView: (d) => server.preferencesView(d) as JsonObject,
+      updatePreferences: (d, r, e, qs, qe) => { server.updatePreferences(d, r, e, qs, qe); },
+      enqueue: (d, t) => server.enqueue(d, t),
+      ref: (d, ref) => server.ref(d, ref),
+      pendingItem: () => undefined,
+      revokeDevice: (d) => server.revokeDevice(d),
+    });
+    ctx.auth.authenticate = () => device;
+    const binding = { bindingId: 'a'.repeat(64), publishKey: 'b'.repeat(64) };
+    const bind = await handlePhoneRoute(ctx, req('PUT', '/personal/v1/notifications/apns',
+      { ...binding, requestId: 'opt-in' }));
+    expect(bind.body).toMatchObject({ enabled: true });
+    expect(JSON.stringify(bind.body)).not.toContain(binding.publishKey);
+    const sourceKey = 'WORKER_LOCAL:local-1:t1';
+    const task = { itemId: 'item-1', sourceRevision: 'turn-1', kind: 'RESULT_READY', sourceKey };
+    const delivery = server.enqueue(device.id, task)!;
+    await server.processDue(5, () => NOTICE_PUBLISHABLE);
+    await server.processDue(5, () => NOTICE_PUBLISHABLE);
+    expect(relayRequests).toEqual([{ ...binding, noticeRef: delivery.ref, kind: 'result_ready',
+      personalHostId: 'host-1', storeId: 'store-1', deviceGrantId: device.id }]);
+
+    const path = `/personal/v1/notifications/refs/${delivery.ref}`;
+    expect((await handlePhoneRoute(ctx, req('GET', path))).body).toEqual({ state: 'RESOLVED' });
+    expect((await handlePhoneRoute(ctx, req('GET', path + '/task'))).body)
+      .toMatchObject({ state: 'OPEN', sourceKey, resource: { taskId: 't1' } });
+    device = { ...device, resources: [] };
+    expect((await handlePhoneRoute(ctx, req('GET', path + '/task'))).status).toBe(404);
+    server.revokeDevice(device.id);
+    expect(server.enqueue(device.id, { ...task, sourceRevision: 'turn-2' })).toBeUndefined();
   });
 
   it('fails the routes when the seam is absent', async () => {

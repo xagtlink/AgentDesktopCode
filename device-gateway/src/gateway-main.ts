@@ -84,6 +84,7 @@ import {
   NOTICE_UNAUTHORIZED,
   noticeSettingsFromEnv,
   NtfyNoticePublisher,
+  PairedApnsPublisher,
   PersonalNotices,
   subscriptionAuth,
   TEST_ITEM_PREFIX,
@@ -875,6 +876,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         noticeSettings, store,
         new NtfyNoticePublisher(noticeSettings, credentials),
         () => subscriptionAuth(noticeSettings, credentials),
+        undefined, new PairedApnsPublisher(() => credentials(noticeSettings.publishCredentialEnv), host.storeId),
       );
     }
   } catch {
@@ -974,6 +976,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       }
     };
     ctx.notices = {
+      bindApns: (deviceId, revision, hostId, binding, requestId) =>
+        svc.bindApns(deviceId, revision, hostId, binding, requestId),
       subscription: (deviceId, grantRevision, personalHostId) =>
         svc.subscription(deviceId, grantRevision, personalHostId),
       preferencesView: (deviceId) => svc.preferencesView(deviceId) as JsonObject,
