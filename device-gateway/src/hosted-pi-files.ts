@@ -252,7 +252,18 @@ export function hostedPiFiles(opts: {
       }
       const destination = join(inboxDir, `receive-${scope.capability}.part`);
       return callWorker({ operation: 'receive', transferId: scope.transferId, destination })
-        .then(() => ({ path: destination }));
+        .then((reply) => {
+          // The decrypted manifest carries the sender's original name — land
+          // the inbox file under it so the agent sees a real filename.
+          const raw = typeof reply?.name === 'string' ? reply.name.trim() : '';
+          const base = raw && !/[/\\\x00-\x1f]/.test(raw) && raw !== '.' && raw !== '..'
+            ? raw.slice(0, 180) : '';
+          if (!base) return { path: destination };
+          let target = join(inboxDir, base);
+          for (let i = 1; existsSync(target); i += 1) target = join(inboxDir, `${i}-${base}`);
+          try { renameSync(destination, target); return { path: target, name: base }; }
+          catch { return { path: destination }; }
+        });
     }
     if (method !== 'send') fail('LINK_FILE_GRANT_UNAVAILABLE', 403);
     const name = typeof args.name === 'string' && args.name && args.name.length <= 180
