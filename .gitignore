@@ -18,3 +18,4 @@ service-config/model-providers.properties
 
 # gateway manual-verification data dirs
 .dg-*/
+agent-link-linux/docker/*.tar.gz
