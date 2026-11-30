@@ -731,6 +731,13 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (method === 'GET') return { status: 200, body: await ctx.botTasks.list(token) };
     if (method === 'POST') return { status: 202, body: await ctx.botTasks.create(token, jsonBody(req)) };
   }
+  const botReview = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})\/(review-owner|review-answer)$/.exec(path);
+  if (botReview && ctx.botTasks && ((method === 'PUT' && botReview[2] === 'review-owner') || (method === 'POST' && botReview[2] === 'review-answer'))) {
+    if (!actions.has('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    return { status: 200, body: botReview[2] === 'review-owner'
+      ? await ctx.botTasks.setReviewer(token, botReview[1]!, jsonBody(req))
+      : await ctx.botTasks.phoneReview(token, botReview[1]!, jsonBody(req)) };
+  }
   const renameBot = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})$/.exec(path);
   if (renameBot && method === 'PUT' && ctx.botTasks) {
     return { status: 200, body: ctx.botTasks.rename(token, renameBot[1]!, jsonBody(req)) };

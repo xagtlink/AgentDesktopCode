@@ -1128,6 +1128,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       ctx.botTasks = new BotTasks(store, localTasks, devices, approvals, { node: process.execPath,
         script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort },
         ctx.localSchedules);
+      localTasks.controllerHandlesInput = (backend, task, request) => ctx.botTasks!.controllerHandles(backend, task, request);
     }
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
