@@ -47,6 +47,7 @@ internal sealed class ManagedAgents : IDisposable
     private readonly string stateRoot;
     private readonly string nodeExe;
     private readonly string bridge;
+    private readonly string botHookPython;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
     private readonly HttpClient probe = new(new SocketsHttpHandler { UseProxy = false })
         { Timeout = TimeSpan.FromSeconds(2) };
@@ -73,6 +74,7 @@ internal sealed class ManagedAgents : IDisposable
         stateRoot = Path.Combine(LinkProtocol.Root, "agents");
         nodeExe = Path.Combine(installRoot, "runtime", "gateway-node.exe");
         bridge = Path.Combine(installRoot, "components", "cli-bridge", "cli-bridge.mjs");
+        botHookPython = Path.Combine(installRoot, "runtime", "python", "python.exe");
         try
         {
             if (File.Exists(file))
@@ -409,6 +411,10 @@ internal sealed class ManagedAgents : IDisposable
         launch.Environment["PATHEXT"] = Environment.GetEnvironmentVariable("PATHEXT") ?? "";
         launch.Environment["ComSpec"] = Environment.GetEnvironmentVariable("ComSpec") ?? "";
         launch.Environment["WORKER_LOCAL_TOKEN"] = child.Token;
+        if (File.Exists(botHookPython))
+            launch.Environment["AGENT_LINK_PYTHON"] = botHookPython;
+        else if (Environment.GetEnvironmentVariable("AGENT_LINK_PYTHON") is { Length: > 0 } configuredPython)
+            launch.Environment["AGENT_LINK_PYTHON"] = configuredPython;
         // Provider auth for spawned CLIs: file-based login (~/.claude,
         // ~/.codex) rides on the whitelisted profile vars above; API-key style
         // auth needs the actual env values through.

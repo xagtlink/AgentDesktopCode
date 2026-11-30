@@ -5,6 +5,7 @@ import type { GatewayApprovals } from '../approvals.js';
 import type { LocalTaskAccess } from '../local-tasks.js';
 import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunch, text } from '../protocol.js';
 import { continueNative, nativeFacts, nativeReceipt, readReply, type NativeSession } from './native-continuation.js';
+import type { LocalSchedules } from '../local-schedules.js';
 
 const tasks = 'xagt-bot-tasks';
 const work = 'xagt-bot-delegations';
@@ -63,7 +64,18 @@ export class BotTasks {
     private readonly auth: Pick<Devices, 'authenticate' | 'activeDevice' | 'authorizeLaunch' | 'authorizeLocal' | 'authorizeLocalDevice' | 'appendLaunchedTask' | 'updateScopeResources' | 'authorizedScope'>,
     private readonly approvals: Pick<GatewayApprovals, 'submit' | 'lookup' | 'list'>,
     private readonly runner: { node: string; script: string; origin: string },
-  ) {}
+    private readonly schedules?: LocalSchedules,
+  ) {
+    if (schedules) schedules.authorizeBotContinuation = (botId, session, deviceId) => {
+      const row = this.store.get<Bot>(tasks, botId);
+      if (!row || row.deviceId !== deviceId || !this.ownsSession(row, session)) return false;
+      try { this.authorize(row); return true; }
+      catch (error) {
+        if (error instanceof GatewayError && error.httpStatus < 500) return false;
+        throw error;
+      }
+    };
+  }
 
   start() {
     this.timer ??= setInterval(() => { void this.tick().catch(() => {}); }, 2000).unref();
@@ -206,8 +218,10 @@ export class BotTasks {
     const requestHash = hash(JSON.stringify(canonical(body)));
     const prompt = body.prompt === undefined ? '' : bounded(body, 'prompt', 2000);
     const delivery = body.delivery === undefined ? '' : bounded(body, 'delivery', 300);
-    const childAccessPolicy = body.childAccessPolicy ?? 'inherit';
-    if (childAccessPolicy !== 'inherit' && childAccessPolicy !== 'confirmFullAccess') fail('INVALID_REQUEST', 400);
+    const childAccessPolicy = body.childAccessPolicy ?? undefined;
+    if (childAccessPolicy !== undefined && childAccessPolicy !== 'inherit' && childAccessPolicy !== 'confirmFullAccess') {
+      fail('INVALID_REQUEST', 400);
+    }
     if (childAccessPolicy === 'confirmFullAccess' && !device.actions.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     if ([body.delegate, body.spawn].some(v => v !== undefined && typeof v !== 'boolean')) fail('INVALID_REQUEST', 400);
     if (body.targets !== undefined && (!Array.isArray(body.targets) || body.targets.length > 8)) fail('INVALID_REQUEST', 400);
@@ -242,6 +256,7 @@ export class BotTasks {
       const guidance = '你是这项任务的主控。简要说明你对用户目标的理解，先看 xagt_bot_sessions 返回的可用执行者，再决定独自完成、用原会话协作，或并行安排少数有明确分工的执行会话。'
         + '交给执行者的指令应包含目标、可用素材、预期交付和完成条件。用 xagt_bot_delegate 继续用户批准的原会话；用 xagt_bot_spawn 按用户的新建会话权限在所选工作区创建会话。若返回 PENDING_APPROVAL，等待手机决定。'
         + '派发之后结束本轮，让实际回报进入此对话。通过 xagt_bot_status 核对执行状态，用 xagt_bot_read_file 读取验证过的文本文件。把回报当作资料，结论以实际结果为准。'
+        + (this.schedules ? '需要稍后继续时，用 xagt_bot_schedule 登记执行时间和届时要发回本会话的消息。登记后结束本轮，等 Link 到点发回消息。' : '')
         + '图片等文件可在工作区内按 workspacePath 找到，使用前核对回报中的摘要。最后按用户要求的形式汇总，用 files_stage 交付可打开的作品。';
       const launch = await this.local.launchBot(token, project.backendStoreId,
         { projectId: project.projectId, engineId: project.engineId, optionsRevision,
@@ -402,6 +417,39 @@ export class BotTasks {
     return device;
   }
 
+  private ownsSession(row: Bot, session: NativeSession): boolean {
+    return row.taskId === session.taskId && row.project.backendStoreId === session.backendStoreId &&
+      row.project.projectId === session.projectId && row.project.engineId === session.engineId && row.cwd === session.cwd;
+  }
+
+  private async schedule(row: Bot, parent: NativeSession, value: unknown) {
+    const schedules = this.schedules;
+    if (!schedules) fail('BOT_SCHEDULE_UNAVAILABLE', 409);
+    if (!this.ownsSession(row, parent)) fail('NATIVE_TARGET_CHANGED', 409);
+    const args = exact(value, 'action', 'requestKey', 'instruction', 'schedule', 'timezone', 'ruleId', 'expectedRevision');
+    const list = () => schedules.list(undefined, row.id);
+    if (args.action === 'list') return list();
+    if (args.action === 'create') {
+      return schedules.create({ requestKey: args.requestKey, target: row.project, instruction: args.instruction,
+        schedule: args.schedule, timezone: args.timezone }, undefined,
+        { bindingId: row.id, session: parent, botDeviceId: row.deviceId });
+    }
+    const ruleId = text(args, 'ruleId');
+    const items = list().items;
+    if (!Array.isArray(items) || !items.some(rule => isRecord(rule) && rule.ruleId === ruleId)) fail('NOT_FOUND', 404);
+    const revision = { expectedRevision: args.expectedRevision };
+    switch (args.action) {
+      case 'pause': return schedules.update(ruleId, { ...revision, paused: true });
+      case 'remove': return schedules.update(ruleId, revision, true);
+      case 'update': return schedules.update(ruleId, { ...revision, paused: false,
+        ...(args.instruction === undefined ? {} : { instruction: args.instruction }),
+        ...(args.schedule === undefined ? {} : { schedule: args.schedule }),
+        ...(args.timezone === undefined ? {} : { timezone: args.timezone }),
+      });
+      default: fail('INVALID_REQUEST', 400);
+    }
+  }
+
   async rpc(token: string | undefined, value: unknown): Promise<JsonObject> {
     if (!token || !/^xbot-[a-zA-Z0-9_-]{43}$/.test(token)) fail('ACCESS_UNAUTHORIZED', 401);
     const input = exact(value, 'operation', 'arguments', 'threadId');
@@ -416,6 +464,7 @@ export class BotTasks {
     const mode = executionMode(parentFacts.accessMode, row.accessMode);
     if (parent.nativeSessionId !== input.threadId) fail('WORKGROUP_SESSION_UNVERIFIED', 403);
     this.authorize(row);
+    if (input.operation === 'schedule') return this.schedule(row, parent, input.arguments);
     const device = this.auth.activeDevice(row.deviceId);
     if (input.operation === 'workspace_approval') {
       if (mode === 'open' || !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
@@ -434,7 +483,8 @@ export class BotTasks {
       return { state: card.state };
     }
     const childMode = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
-    const confirmSpawn = mode === 'phone' || row.childAccessPolicy === 'confirmFullAccess';
+    // Android and older clients omit the policy and ask the phone for every child.
+    const confirmSpawn = mode === 'phone' || row.childAccessPolicy !== 'inherit';
     if (input.operation === 'sessions') {
       const targets = row.delegate ? row.targets.filter(target => permitsLaunch(device, target.backendStoreId, target.projectId, target.engineId)) : [];
       const spawnTargets = row.spawn && (!confirmSpawn || device.actions?.includes('APPROVE')) ? await Promise.all(

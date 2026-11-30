@@ -20,6 +20,8 @@ function fixture() {
   let receiptKey: string | undefined;
   let revealReceipt = false;
   let afterPreflight: (() => Promise<void>) | undefined;
+  let models: unknown[] = [];
+  let launch: Record<string, unknown> = {};
   const tasks: Pick<LocalTaskAccess, 'nativeCall' | 'linkTargets' | 'ownerCatalog'> = {
     ownerCatalog: async () => ({}),
     linkTargets: () => ({ targets: [{ sourceKind: 'NATIVE', backendId: target.backendStoreId,
@@ -29,14 +31,14 @@ function fixture() {
       if (tail === '/task-preflights') {
         expect(body).toEqual({ projectId: target.projectId, engineId: target.engineId });
         await afterPreflight?.();
-        return { status: 200, body: { optionsRevision: 'checked-options' } };
+        return { status: 200, body: { optionsRevision: 'checked-options', models } };
       }
       if (tail === '/tasks' && method === 'POST') {
         recheck?.();
         submissions++;
         receiptKey = key;
         expect(body).toEqual({ requestKey: key, projectId: target.projectId, engineId: target.engineId,
-          optionsRevision: 'checked-options', instruction: request.instruction });
+          optionsRevision: 'checked-options', instruction: request.instruction, ...launch });
         throw Error('the source accepted the original request before the response was interrupted');
       }
       if (tail === `/task-requests/${receiptKey}`) {
@@ -50,11 +52,60 @@ function fixture() {
   };
   const build = () => new LocalSchedules(store, 'linux-link', tasks, undefined, () => now);
   return { build, advance: (ms: number) => { now += ms; }, count: () => submissions,
+    models: (catalog: unknown[]) => { models = catalog; }, expectsLaunch: (options: Record<string, unknown>) => { launch = options; },
     reveal: () => { revealReceipt = true; }, onPreflight: (hook: () => Promise<void>) => { afterPreflight = hook; },
     stored: (kind: string, ruleId: string) => store.get<Record<string, unknown>>(kind, ruleId),
     restart: () => { store.close(); store = new GatewayStore(root); return build(); },
     close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
+
+it('fires a one-time task with its saved model and effort and refuses to substitute an unavailable effort', async () => {
+  const f = fixture();
+  try {
+    const launch = { model: 'vendor-alias', modelName: 'Model Original', effort: 'high' };
+    const model = { modelRef: launch.model, displayName: 'Alias → Model Original', efforts: ['low', 'high'] };
+    f.models([model]);
+    f.expectsLaunch({ model: launch.model, effort: launch.effort });
+    let scheduler = f.build();
+    const schedule = { kind: 'once', at: new Date(initial + 60_000).toISOString() };
+    const body = { ...request, schedule, launch };
+    const rule = await scheduler.create(body);
+    expect(rule).toMatchObject({ launch, nextFireAt: schedule.at });
+    expect(f.stored('local-schedule-rules', String(rule.ruleId))).toBeUndefined();
+    const blocked = await scheduler.create({ ...body, requestKey: 'incompatible-effort',
+      schedule: { kind: 'once', at: new Date(initial + 120_000).toISOString() } });
+    const remapped = await scheduler.create({ ...body, requestKey: 'remapped-alias',
+      schedule: { kind: 'once', at: new Date(initial + 180_000).toISOString() } });
+    await scheduler.tick();
+    expect(f.count()).toBe(0);
+
+    f.advance(60_000);
+    await scheduler.tick();
+    expect(f.count()).toBe(1);
+    f.reveal();
+    scheduler = f.restart();
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(await scheduler.create(body)).toMatchObject({ nextFireAt: null });
+    expect(scheduler.occurrences(String(rule.ruleId)).items).toMatchObject([{ state: 'succeeded' }]);
+
+    f.models([{ ...model, efforts: ['low'] }]);
+    f.advance(60_000);
+    await scheduler.tick();
+    expect(f.count()).toBe(1);
+    expect(scheduler.occurrences(String(blocked.ruleId)).items).toMatchObject([
+      { state: 'rejected', code: 'SCHEDULE_EFFORT_UNAVAILABLE' },
+    ]);
+
+    f.models([{ ...model, displayName: 'Alias → Model Replacement' }]);
+    f.advance(60_000);
+    await scheduler.tick();
+    expect(f.count()).toBe(1);
+    expect(scheduler.occurrences(String(remapped.ruleId)).items).toMatchObject([
+      { state: 'rejected', code: 'SCHEDULE_MODEL_UNAVAILABLE' },
+    ]);
+  } finally { f.close(); }
+});
 
 it('fences the old store kind, recovers an ownership transfer and never reuses a trigger sequence', async () => {
   const f = fixture();

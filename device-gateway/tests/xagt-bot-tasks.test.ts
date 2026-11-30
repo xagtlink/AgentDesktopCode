@@ -6,8 +6,82 @@ import { expect, it } from 'vitest';
 import { GatewayStore } from '../src/store.js';
 import { GatewayApprovals } from '../src/approvals.js';
 import { BotTasks } from '../src/xagt/bot-tasks.js';
+import { LocalSchedules } from '../src/local-schedules.js';
 import { fail, type Device } from '../src/protocol.js';
 import type { LocalTaskAccess } from '../src/local-tasks.js';
+
+it('delivers a scheduled Bot message once to the verified original session after it becomes idle', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'xagt-bot-schedule-'));
+  const store = new GatewayStore(directory);
+  try {
+    const target = { backendStoreId: 'codex-store', projectId: 'workspace', engineId: 'codex' };
+    const owner = { id: 'phone', revision: 1, actions: ['OBSERVE', 'INTERACT', 'LAUNCH'],
+      launchScopes: [target], localScheduleGrant: { deviceRevision: 1, revision: 1, launchScopes: [target] } } as Device;
+    const token = 'xbot-' + 'a'.repeat(43);
+    const botId = 'a'.repeat(64);
+    const taskId = 'original-task';
+    const threadId = 'original-thread';
+    store.put('xagt-bot-tasks', botId, { id: botId, token, taskId, deviceId: owner.id, project: target, cwd: '/work' });
+    let authorized = true;
+    let busy = true;
+    let now = Date.parse('2026-11-30T00:00:00Z');
+    let sent = 0;
+    let receipt: Record<string, unknown> | undefined;
+    const unexpected = () => { throw new Error('Unexpected native operation'); };
+    const port = {
+      ownerCatalog: unexpected, linkTargets: unexpected, launchBot: unexpected, recoverBotLaunch: unexpected,
+      nativeCall: (async (_backend, method, path, input, requestKey, _deadline, recheck) => {
+        if (method === 'GET' && path === '/tasks/' + taskId) return { status: 200, body: { taskId,
+          projectId: target.projectId, storeId: target.backendStoreId, engineId: target.engineId, cwd: '/work',
+          generation: 'original-generation', nativeSessionId: threadId, quiescent: !busy, capabilities: { followUp: true } } };
+        if (method === 'GET' && path.includes('/interaction-requests/')) {
+          return { status: receipt ? 200 : 404, body: receipt ?? null };
+        }
+        expect(method).toBe('POST');
+        expect(path).toBe('/tasks/' + taskId + '/messages');
+        expect(input).toMatchObject({ nativeSessionId: threadId, content: expect.stringContaining('再查一下构建') });
+        recheck?.();
+        sent++;
+        receipt = { taskId, requestKey, operation: 'NATIVE_FOLLOW_UP', result: { executionState: 'SUCCEEDED' } };
+        throw new Error('Native accepted the message but the response was lost');
+      }) satisfies LocalTaskAccess['nativeCall'],
+    };
+    const auth = {
+      authenticate: unexpected, authorizeLocal: unexpected, authorizeLaunch: unexpected, updateScopeResources: unexpected,
+      authorizedScope: unexpected, appendLaunchedTask: unexpected, activeDevice: () => owner,
+      authorizeLocalDevice: () => { if (!authorized) fail('DEVICE_SCOPE_DENIED', 403); return owner; },
+    };
+    const approvals = new GatewayApprovals(store, { activeDevices: () => [owner] });
+    const schedules = new LocalSchedules(store, 'host', port, undefined, () => now, auth);
+    const bots = new BotTasks(store, port, auth, approvals, { origin: '', node: '', script: '' }, schedules);
+    const args = { action: 'create', requestKey: 'wake-up', instruction: '再查一下构建', timezone: 'UTC',
+      schedule: { kind: 'once', at: new Date(now + 30_000).toISOString() } };
+    const rpc = (args: object, thread = threadId) => bots.rpc(token, { operation: 'schedule', arguments: args, threadId: thread });
+    await expect(rpc(args, 'another-thread')).rejects.toMatchObject({ code: 'WORKGROUP_SESSION_UNVERIFIED' });
+    const rule = await rpc(args);
+    expect(schedules.list(owner.id).items).toMatchObject([{ ruleId: rule.ruleId, delivery: 'session' }]);
+    await schedules.tick();
+    expect(sent).toBe(0);
+
+    now += 30_000;
+    authorized = false;
+    await schedules.tick();
+    expect(schedules.occurrences(String(rule.ruleId)).items).toEqual([]);
+    authorized = true;
+    await schedules.tick();
+    expect(sent).toBe(0);
+    busy = false;
+    await schedules.tick();
+    await schedules.tick();
+    await schedules.tick();
+    expect(sent).toBe(1);
+    expect((await rpc(args)).nextFireAt).toBeNull();
+    expect(schedules.occurrences(String(rule.ruleId)).items).toMatchObject([{ state: 'succeeded', taskId }]);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it('keeps two Bot tasks separate, delegates to the selected Claude round, and gates spawning on the original phone', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'xagt-bot-'));
@@ -132,7 +206,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     unblockLaunch!();
     pauseLaunch = undefined;
     const a = await creating;
-    const b = await bots.create('phone', { ...first, requestKey: 'request-b', instruction: '另做一件事' });
+    const b = await bots.create('phone', { ...first, requestKey: 'request-b', instruction: '另做一件事', childAccessPolicy: 'inherit' });
     expect(a.taskId).not.toBe(b.taskId);
     expect(await bots.create('phone', { ...first, engineId: first.engineId })).toEqual(a);
     expect(count).toBe(2);
@@ -165,10 +239,16 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     await expect(rpc('status', { delegationId: sent.delegationId }, 2)).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     const spawn = await rpc('spawn', { ...launchScopes[1], instruction: '独立试玩', requestKey: 'tester' });
+    expect(spawn).toMatchObject({ state: 'PENDING_APPROVAL', approvalState: 'PENDING', approvalId: expect.any(String) });
+    expect((await bots.list('phone')).items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ botId: a.botId, pending: [expect.objectContaining({ approvalId: spawn.approvalId })] }),
+    ]));
     await bots.tick();
     expect(nextNativeId).toBe(1);
     expect((await approvals.list(other)).items).toEqual([]);
     await expect(approvals.decide(other, String(spawn.approvalId), { decision: 'APPROVED' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(approvals.decide(owner, String(spawn.approvalId), { decision: 'APPROVED_SESSION' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     await approvals.decide(owner, String(spawn.approvalId), { decision: 'APPROVED' });
     await bots.tick();
     await bots.tick();
@@ -179,7 +259,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(launched[0]).toMatchObject({ cwd: '/work', accessMode: 'workspace' });
     const request = { requestKey: 'one-tool-use', tool: 'exec_command', question: '允许写入指定文件？',
       details: { command: 'touch ../approved.txt' } };
-    await expect(rpc('workspace_approval', request)).rejects.toMatchObject({ code: 'DEVICE_SCOPE_DENIED' });
+    await expect(rpc('workspace_approval', request)).resolves.toEqual({ state: 'PENDING' });
     const adjustable = { ...first, targets: [], requestKey: 'request-adjustable', cwd: '/work/selected', accessMode: 'phone' };
     await expect(bots.create('phone', { ...adjustable, cwd: '/unlisted' })).rejects.toMatchObject({ code: 'BOT_TARGET_OUT_OF_SCOPE' });
     await expect(bots.create('phone', { ...adjustable, accessMode: 'unknown' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
@@ -203,6 +283,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(children.find(child => child.botExecution)).toMatchObject({ accessMode: 'workspace' });
     await bots.create('phone', { ...adjustable, requestKey: 'open-main', accessMode: 'open' });
     expect(launched.at(-1)).toMatchObject({ accessMode: 'open' });
+    await expect(rpc('workspace_approval', request, 4)).rejects.toMatchObject({ code: 'DEVICE_SCOPE_DENIED' });
     for (const [bot, accessMode] of [[3,'phone'], [4,'open']] as const) {
       const spawned = await rpc('spawn', { ...launchScopes[1], instruction: 'child', requestKey: 'new-child' }, bot);
       const approval = approvals.lookup(owner, String(spawned.approvalId));
@@ -220,7 +301,25 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
 
     const changed = await rpc('spawn', { ...launchScopes[1], instruction: 'follow current setting', requestKey: 'updated-parent' }, 4);
     expect(approvals.lookup(owner, String(changed.approvalId)).toolInput).toMatchObject({ accessMode: 'workspace' });
+    const beforeDenial = children.length;
     await approvals.decide(owner, String(changed.approvalId), { decision: 'DENIED' });
+    await bots.tick();
+    expect(children).toHaveLength(beforeDenial);
+    expect(await rpc('status', { delegationId: changed.delegationId }, 4)).toMatchObject({ state: 'DENIED' });
+
+    const inherited = await rpc('spawn', { ...launchScopes[1], instruction: '继承主控授权', requestKey: 'inherit-child' }, 2);
+    expect(inherited.state).toBe('PENDING');
+    expect(inherited.approvalId).toBeUndefined();
+    await bots.tick();
+    expect(children).toHaveLength(beforeDenial + 1);
+    expect(children.at(-1)).toMatchObject({ accessMode: 'workspace', botExecution: true });
+
+    await bots.create('phone', { ...first, requestKey: 'full-access-child', childAccessPolicy: 'confirmFullAccess' });
+    const fullAccess = await rpc('spawn', { ...launchScopes[1], instruction: '测试全权子会话', requestKey: 'full-access' }, 5);
+    expect(fullAccess.state).toBe('PENDING_APPROVAL');
+    expect(approvals.lookup(owner, String(fullAccess.approvalId)).toolInput).toMatchObject({ accessMode: 'open' });
+    await bots.tick();
+    expect(children).toHaveLength(beforeDenial + 1);
 
     other.launchScopes = []; other.actions = ['OBSERVE','INTERACT','APPROVE'];
     expect(bots.workspaceRequest('other')).toEqual({ state: 'NONE' });

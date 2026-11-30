@@ -43,10 +43,12 @@ sign-in. ACS sessions use the existing ACS execution flow.
 Install gateway build dependencies with `npm --prefix device-gateway ci` at the repository root. Use the .NET 10 SDK, WiX 6, and the official [Node.js 26.13.1 Windows x64 ZIP](https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip). Extract `node.exe` and `LICENSE` to the same directory. The packaging script verifies the binary against the pinned SHA-256 before copying it into the gateway and versioned update bootstrap.
 
 ```powershell
-.\agent-link-windows\packaging\build.ps1 -Dotnet <dotnet.exe> -Wix <wix.exe> -Node <node.exe> [-ConnectorPackage <dir>] [-CliBridge <host.mjs>] [-LinkFilesWorker <exe>]
+.\agent-link-windows\packaging\build.ps1 -Dotnet <dotnet.exe> -Wix <wix.exe> -Node <node.exe> [-ConnectorPackage <dir>] [-CliBridge <host.mjs>] [-LinkFilesWorker <exe>] [-BotHookPythonArchive <zip>]
 ```
 
 The build uses `cli-bridge/host.mjs` from the sibling `AgentWorkersCode` checkout, which includes Windows session history. Use `-CliBridge` to select another checkout explicitly. The bridge installs under `components/cli-bridge` and must support the `--skip-permissions` switch.
+
+For a self-contained build with Bot approvals, pass the official `python-3.13.17-embed-amd64.zip` to `-BotHookPythonArchive`. The packaging script verifies its SHA-256 and bundles Python under `runtime/python` for the Bot approval hook.
 
 **Transcript page:** the session window embeds the same self-contained page the Mac transcript window renders (`src/AgentLink.App/Transcript/`, built by `WebTranscript/` in the agent-link repo). `tools/sync-transcript.ps1` refreshes that copy from a sibling `AgentMobileCode` checkout and stamps `Transcript/source.json` with the source commit and file hashes. The App build runs it before compiling: with the checkout present it re-copies any drifted file; without it, it verifies the embedded copy against its `resource-manifest.json` SHA-256 table and fails on corruption. `-p:LinkTranscriptSync=check` turns drift into a build error instead of a sync (CI gate); `-p:LinkTranscriptSync=false` disables the step.
 

@@ -5,6 +5,7 @@ param(
     [string]$ConnectorPackage,
     [string]$LinkFilesWorker,
     [string]$CliBridge,
+    [string]$BotHookPythonArchive,
     [switch]$VersionedPayload,
     [string]$SignTool,
     [string]$CertificateThumbprint,
@@ -105,6 +106,19 @@ Copy-Item -LiteralPath (Join-Path $product 'runtime/await-parent.mjs') -Destinat
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/device-gateway.mjs') -Destination $gatewayOutput
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/xagt-mcp.mjs') -Destination $gatewayOutput
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/mcp-probe.mjs') -Destination $gatewayOutput
+$gatewayHooks = (New-Item -ItemType Directory -Path (Join-Path $gatewayOutput 'hooks')).FullName
+Copy-Item -LiteralPath (Join-Path $gateway 'hooks/agent_pre_tool.py') -Destination $gatewayHooks
+
+if ($BotHookPythonArchive) {
+    $pythonSha256 = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
+    if ((Get-FileHash -LiteralPath $BotHookPythonArchive -Algorithm SHA256).Hash -ne $pythonSha256) {
+        throw 'Use the official Python 3.13.17 Windows x64 embeddable archive.'
+    }
+    $hookPython = Join-Path $runtime 'python'
+    Expand-Archive -LiteralPath $BotHookPythonArchive -DestinationPath $hookPython
+    & (Join-Path $hookPython 'python.exe') -I -c 'import json, subprocess, urllib.request'
+    if ($LASTEXITCODE) { throw 'Bot approval hook Python runtime failed to start.' }
+}
 
 # Managed cli-bridge: the Host spawns gateway-node.exe components/cli-bridge/
 # cli-bridge.mjs per registered workspace. Windows history support is in

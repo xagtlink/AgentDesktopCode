@@ -1,4 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill';
+import { isAbsolute } from 'node:path';
 import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunchTarget, text, type LaunchScope } from './protocol.js';
 import type { GatewayStoreView } from './context.js';
 import type { Devices } from './devices.js';
@@ -7,8 +8,9 @@ import type { UpdatePreparation } from './update-preparation.js';
 import { continueNative, nativeReceipt, type NativeSession } from './xagt/native-continuation.js';
 
 type Json = Record<string, unknown>;
-type Schedule = { kind: 'interval'; everySeconds: number }
+type Schedule = { kind: 'once'; at: string } | { kind: 'interval'; everySeconds: number }
   | { kind: 'daily'; timeOfDay: string } | { kind: 'weekly'; timeOfDay: string; dayOfWeek: number };
+type LaunchOptions = { model?: string; modelName?: string; effort?: string; context?: number; cwd?: string };
 type Configuration = {
   target: LaunchScope;
   instruction: string;
@@ -17,8 +19,9 @@ type Configuration = {
   dstPolicy: 'fire' | 'skip';
   offlinePolicy: 'queue' | 'skip';
   catchUpSeconds: number;
+  launch?: LaunchOptions;
 };
-type Continuation = { bindingId: string; session: NativeSession };
+type Continuation = { bindingId: string; session: NativeSession; botDeviceId?: string };
 type PhoneBinding = { deviceId: string; grantRevision: number };
 type Ownership = {
   scope: string;
@@ -34,8 +37,9 @@ type Rule = Configuration & {
   revision: number;
   paused: boolean;
   removed: boolean;
-  nextFire: number;
+  nextFire: number | null;
   sequence: number;
+  extended?: true;
   phone?: PhoneBinding;
   ownership?: Ownership;
   continuation?: Continuation;
@@ -49,7 +53,9 @@ type Occurrence = {
   revision: number;
   target: LaunchScope;
   instruction: string;
+  launch?: LaunchOptions;
   requestKey: string;
+  extended?: true;
   phone?: PhoneBinding;
   ownershipEpoch?: number;
   state: 'pending' | 'submitting' | 'accepted' | 'succeeded' | 'failed' | 'cancelled'
@@ -72,20 +78,53 @@ const transferredRules = 'local-schedule-transferred-rules';
 const transferredActive = 'local-schedule-transferred-active';
 const continuationRules = 'local-schedule-continuation-rules';
 const continuationActive = 'local-schedule-continuation-active';
-const activeKind = (occurrence: Occurrence) => occurrence.continuation ? continuationActive : occurrence.ownershipEpoch !== undefined
+// An older scheduler must not run a new rule while ignoring its model choice.
+const extendedRules = 'local-schedule-extended-rules';
+const extendedActive = 'local-schedule-extended-active';
+const activeKind = (occurrence: Occurrence) => occurrence.extended ? extendedActive
+  : occurrence.continuation ? continuationActive : occurrence.ownershipEpoch !== undefined
   ? transferredActive : occurrence.phone ? pairedActive : active;
 const history = (ruleId: string) => `local-schedule-history:${ruleId}`;
 const live = new Set<Occurrence['state']>(['pending', 'submitting', 'accepted']);
 const intervalMillis = 5_000;
 const maxRulesPerTick = 50;
 const hoursAndMinutes = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const configFields = ['target', 'instruction', 'schedule', 'timezone', 'dstPolicy', 'offlinePolicy', 'catchUpSeconds'];
+const configFields = ['target', 'instruction', 'schedule', 'timezone', 'dstPolicy', 'offlinePolicy', 'catchUpSeconds', 'launch'];
+const nonConcreteModelNames = new Set(['default', 'default model', '默认', '默认模型', '沿用原模型', 'vendor-cli',
+  'opus', 'sonnet', 'haiku', 'fable']);
+
+function concreteModelName(model: Json): string | undefined {
+  for (const raw of [model.resolvedModel, model.displayName, model.modelRef]) {
+    if (typeof raw !== 'string') continue;
+    const separator = raw.indexOf('→');
+    const name = raw.slice(separator + 1).trim();
+    if (name && !nonConcreteModelNames.has(name.toLowerCase())) return name;
+  }
+  return undefined;
+}
 
 function integer(value: unknown, minimum: number, maximum: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
     fail('INVALID_SCHEDULE', 400);
   }
   return value;
+}
+
+function launchOptions(value: unknown): LaunchOptions | undefined {
+  if (value === undefined || value === null) return undefined;
+  const body = exact(value, 'model', 'modelName', 'effort', 'context', 'cwd');
+  const options: LaunchOptions = {};
+  for (const [key, limit] of [['model', 300], ['modelName', 512], ['effort', 30], ['cwd', 1024]] as const) {
+    if (body[key] === undefined) continue;
+    const selected = text(body, key);
+    if (!selected.trim() || Buffer.byteLength(selected) > limit) fail('INVALID_SCHEDULE', 400);
+    options[key] = selected;
+  }
+  if (body.context !== undefined) options.context = integer(body.context, 1, 4_000_000);
+  if (((options.modelName || options.effort || options.context) && !options.model) || (options.cwd && !isAbsolute(options.cwd))) {
+    fail('INVALID_SCHEDULE', 400);
+  }
+  return Object.keys(options).length ? options : undefined;
 }
 
 function configuration(value: Json, prior?: Configuration): Configuration {
@@ -112,7 +151,12 @@ function configuration(value: Json, prior?: Configuration): Configuration {
   const raw = body.schedule;
   if (!isRecord(raw)) fail('INVALID_SCHEDULE', 400);
   let schedule: Schedule;
-  if (raw.kind === 'interval') {
+  if (raw.kind === 'once') {
+    exact(raw, 'kind', 'at');
+    try {
+      schedule = { kind: 'once', at: Temporal.Instant.from(text(raw, 'at')).toString() };
+    } catch { fail('INVALID_SCHEDULE', 400); }
+  } else if (raw.kind === 'interval') {
     exact(raw, 'kind', 'everySeconds');
     schedule = { kind: 'interval', everySeconds: integer(raw.everySeconds, 300, 2_592_000) };
   } else {
@@ -126,10 +170,14 @@ function configuration(value: Json, prior?: Configuration): Configuration {
       schedule = { kind: 'weekly', timeOfDay, dayOfWeek: integer(raw.dayOfWeek, 0, 6) };
     } else fail('INVALID_SCHEDULE', 400);
   }
-  return { target, instruction, schedule, timezone, dstPolicy, offlinePolicy, catchUpSeconds };
+  return { target, instruction, schedule, timezone, dstPolicy, offlinePolicy, catchUpSeconds, launch: launchOptions(body.launch) };
 }
 
-export function nextLocalFire(rule: Pick<Configuration, 'schedule' | 'timezone' | 'dstPolicy'>, after: number): number {
+export function nextLocalFire(rule: Pick<Configuration, 'schedule' | 'timezone' | 'dstPolicy'>, after: number): number | null {
+  if (rule.schedule.kind === 'once') {
+    const at = Date.parse(rule.schedule.at);
+    return at > after ? at : null;
+  }
   if (rule.schedule.kind === 'interval') return after + rule.schedule.everySeconds * 1000;
 
   const { schedule, timezone, dstPolicy } = rule;
@@ -154,6 +202,7 @@ const terminal = new Map<string, Occurrence['state']>([
 
 export class LocalSchedules {
   authorizeContinuation?: (bindingId: string) => boolean;
+  authorizeBotContinuation?: (bindingId: string, session: NativeSession, deviceId: string) => boolean;
   private timer?: ReturnType<typeof setTimeout>;
   private stopping = false;
   private ticking = false;
@@ -209,44 +258,57 @@ export class LocalSchedules {
   }
 
   private canRun(rule: Rule): boolean {
+    if (rule.continuation?.botDeviceId) {
+      const { bindingId, session, botDeviceId } = rule.continuation;
+      return this.authorizeBotContinuation?.(bindingId, session, botDeviceId) === true;
+    }
     if (rule.continuation) return this.authorizeContinuation?.(rule.continuation.bindingId) === true;
     return !rule.phone || this.authorizedPhone(rule.phone, rule.target) !== undefined;
   }
 
   private view(rule: Rule): Json {
-    const { requestDigest: _digest, nextFire, phone, ownership, ...publicRule } = rule;
+    const { requestDigest: _digest, nextFire, phone, ownership, continuation, extended: _extended, ...publicRule } = rule;
     const authorizationRequired = !this.canRun(rule);
     return { ...publicRule,
       ...(phone && { deviceGrantId: phone.deviceId, authorizationRequired }),
+      ...(continuation?.botDeviceId && { deviceGrantId: continuation.botDeviceId, authorizationRequired, delivery: 'session' }),
+      ...(continuation && !continuation.botDeviceId && { continuation }),
       ...(ownership && { epoch: ownership.epoch, ...(ownership.release && { transferred: true }) }),
-      nextFireAt: rule.removed || authorizationRequired ? null : new Date(nextFire).toISOString() };
+      nextFireAt: rule.removed || authorizationRequired || nextFire === null ? null : new Date(nextFire).toISOString() };
   }
 
   list(deviceId?: string, continuationId?: string): Json {
     const grant = deviceId ? this.requirePhoneGrant(deviceId) : undefined;
-    const items = this.allRules().filter(rule => !rule.removed && rule.continuation?.bindingId === continuationId &&
-      (!grant || (rule.phone?.deviceId === deviceId && permitsLaunchTarget(grant, rule.target))));
+    const items = this.allRules().filter(rule => {
+      if (rule.removed) return false;
+      if (deviceId && rule.continuation?.botDeviceId === deviceId) return true;
+      return rule.continuation?.bindingId === continuationId &&
+        (!grant || (rule.phone?.deviceId === deviceId && permitsLaunchTarget(grant, rule.target)));
+    });
     return { schemaVersion: 'link-local-schedule-list/1',
       items: items.map(rule => this.view(rule)), ...(grant && { targets: grant.launchScopes }) };
   }
 
   private allRules(): Rule[] {
     const transferred = this.store.list<Rule>(transferredRules);
-    const replaced = new Set(transferred.map(rule => rule.ruleId));
-    return [...this.store.list<Rule>(rules), ...this.store.list<Rule>(pairedRules)]
-      .filter(rule => !replaced.has(rule.ruleId)).concat(transferred, this.store.list<Rule>(continuationRules));
+    const extended = this.store.list<Rule>(extendedRules);
+    const replaced = new Set([...transferred, ...extended].map(rule => rule.ruleId));
+    return [rules, pairedRules, continuationRules].flatMap(kind => this.store.list<Rule>(kind))
+      .filter(rule => !replaced.has(rule.ruleId)).concat(transferred, extended);
   }
 
   private saveRule(rule: Rule): void {
-    this.store.put(rule.continuation ? continuationRules : rule.ownership ? transferredRules : rule.phone ? pairedRules : rules, rule.ruleId, rule);
+    const kind = rule.extended ? extendedRules : rule.continuation ? continuationRules
+      : rule.ownership ? transferredRules : rule.phone ? pairedRules : rules;
+    this.store.put(kind, rule.ruleId, rule);
   }
 
   private requireRule(ruleId: string, deviceId?: string): Rule {
     id(ruleId);
-    const value = this.store.get<Rule>(transferredRules, ruleId) ?? this.store.get<Rule>(pairedRules, ruleId)
-      ?? (!deviceId ? this.store.get<Rule>(rules, ruleId) ?? this.store.get<Rule>(continuationRules, ruleId) : undefined);
-    if (!value || (deviceId && value.phone?.deviceId !== deviceId)) fail('NOT_FOUND', 404);
-    if (deviceId) this.requirePhoneGrant(deviceId, value.target);
+    const value = this.store.get<Rule>(extendedRules, ruleId) ?? this.store.get<Rule>(transferredRules, ruleId) ?? this.store.get<Rule>(pairedRules, ruleId)
+      ?? this.store.get<Rule>(continuationRules, ruleId) ?? (!deviceId ? this.store.get<Rule>(rules, ruleId) : undefined);
+    if (!value || (deviceId && value.phone?.deviceId !== deviceId && value.continuation?.botDeviceId !== deviceId)) fail('NOT_FOUND', 404);
+    if (deviceId) this.requirePhoneGrant(deviceId, value.continuation ? undefined : value.target);
     return value;
   }
 
@@ -258,10 +320,12 @@ export class LocalSchedules {
     this.requireRule(ruleId, deviceId);
     const grant = deviceId ? this.requirePhoneGrant(deviceId) : undefined;
     const items = this.store.listOrdered<Occurrence>(history(ruleId), 0, 100)
-      .filter(({ value }) => !grant || permitsLaunchTarget(grant, value.target))
+      .filter(({ value }) => !grant || value.continuation?.botDeviceId === deviceId || permitsLaunchTarget(grant, value.target))
       .map(({ value }) => {
-        const { instruction: _instruction, validUntil: _validUntil, phone: _phone, fireAt, ...record } = value;
-        return { ...record, fireAt: new Date(fireAt).toISOString() };
+        const { instruction: _instruction, validUntil: _validUntil, phone: _phone,
+          continuation: _continuation, extended: _extended, fireAt, ...record } = value;
+        return { ...record, ...(_continuation && !_continuation.botDeviceId && { continuation: _continuation }),
+          fireAt: new Date(fireAt).toISOString() };
       });
     return { schemaVersion: 'link-local-schedule-occurrences/1', items };
   }
@@ -274,17 +338,42 @@ export class LocalSchedules {
     }
   }
 
+  private async preflight(target: LaunchScope, options?: LaunchOptions): Promise<string> {
+    const result = await this.tasks.nativeCall(target.backendStoreId, 'POST', '/task-preflights', compact(target));
+    if (result.status >= 500) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
+    const spec = result.body;
+    if (result.status !== 200 || !isRecord(spec) || typeof spec.optionsRevision !== 'string' || !spec.optionsRevision) {
+      fail('SCHEDULE_TARGET_UNAVAILABLE', 409);
+    }
+    if (options?.model) {
+      const model = Array.isArray(spec.models) && spec.models.find(item => isRecord(item) && item.modelRef === options.model);
+      if (!isRecord(model)) fail('SCHEDULE_MODEL_UNAVAILABLE', 409);
+      if (options.modelName && concreteModelName(model) !== options.modelName) fail('SCHEDULE_MODEL_UNAVAILABLE', 409);
+      if (options.effort && (!Array.isArray(model.efforts) || !model.efforts.includes(options.effort))) {
+        fail('SCHEDULE_EFFORT_UNAVAILABLE', 409);
+      }
+      if (options.context && (!Array.isArray(model.contexts) || !model.contexts.includes(options.context))) {
+        fail('SCHEDULE_MODEL_UNAVAILABLE', 409);
+      }
+    }
+    if (options?.cwd && options.cwd !== spec.workspaceRoot &&
+        (!Array.isArray(spec.workspaces) || !spec.workspaces.includes(options.cwd))) fail('SCHEDULE_WORKSPACE_UNAVAILABLE', 409);
+    return spec.optionsRevision;
+  }
+
   async create(value: Json, deviceId?: string, continuation?: Continuation): Promise<Json> {
     const body = exact(value, 'requestKey', ...configFields);
     const key = text(body, 'requestKey');
     id(key);
     const config = configuration(body);
+    if (continuation && config.launch) fail('INVALID_SCHEDULE', 400);
     const requestDigest = hash(JSON.stringify(config));
     const keyScope = continuation ? JSON.stringify([this.hostId, continuation.bindingId, key])
       : deviceId ? JSON.stringify([this.hostId, deviceId, key]) : `${this.hostId}:${key}`;
     const ruleId = `local-sched-${hash(keyScope)}`;
     const replay = (): Rule | undefined => {
-      const prior = this.store.get<Rule>(continuation ? continuationRules : deviceId ? pairedRules : rules, ruleId);
+      const prior = this.store.get<Rule>(extendedRules, ruleId)
+        ?? this.store.get<Rule>(continuation ? continuationRules : deviceId ? pairedRules : rules, ruleId);
       if (prior && prior.requestDigest !== requestDigest) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       return prior && (this.store.get<Rule>(transferredRules, ruleId) ?? prior);
     };
@@ -292,13 +381,17 @@ export class LocalSchedules {
     const prior = replay();
     if (prior) return this.view(prior);
     if (!continuation) await this.requireTarget(config.target);
+    if (config.launch) await this.preflight(config.target, config.launch);
     return this.store.transaction(() => {
       const phone = deviceId
         ? { deviceId, grantRevision: this.requirePhoneGrant(deviceId, config.target).revision } : undefined;
       const raced = replay();
       if (raced) return this.view(raced);
+      const nextFire = nextLocalFire(config, this.now());
+      if (nextFire === null) fail('SCHEDULE_TIME_PASSED', 409);
+      const extended = config.schedule.kind === 'once' || config.launch || continuation?.botDeviceId ? true : undefined;
       const rule: Rule = { ...config, ruleId, requestDigest, owner: 'local', revision: 1,
-        paused: false, removed: false, nextFire: nextLocalFire(config, this.now()), sequence: 0, phone, continuation };
+        paused: false, removed: false, nextFire, sequence: 0, phone, continuation, extended };
       if (continuation && !this.canRun(rule)) fail('SCHEDULE_GRANT_REQUIRED', 403);
       this.saveRule(rule);
       return this.view(rule);
@@ -314,8 +407,11 @@ export class LocalSchedules {
     if (body.paused !== undefined && typeof body.paused !== 'boolean') fail('INVALID_SCHEDULE', 400);
     const config = configuration(body, prior);
     const targetChanged = JSON.stringify(prior.target) !== JSON.stringify(config.target);
+    if (prior.continuation && (targetChanged || config.launch)) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
+    if (prior.ownership && (config.launch || config.schedule.kind === 'once')) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
     if (deviceId && targetChanged) this.requirePhoneGrant(deviceId, config.target);
     if (targetChanged) await this.requireTarget(config.target);
+    if (config.launch && (targetChanged || 'launch' in body)) await this.preflight(config.target, config.launch);
     return this.store.transaction(() => {
       const current = this.requireRule(ruleId, deviceId);
       if (current.revision !== revision || current.removed) fail('REVISION_CONFLICT', 409);
@@ -327,10 +423,15 @@ export class LocalSchedules {
           phone = { ...phone, grantRevision: grant.revision };
         }
       }
-      const recompute = ['schedule', 'timezone', 'dstPolicy'].some(field => field in body)
-        || (current.paused && !paused) || phone !== current.phone;
+      const scheduleChanged = JSON.stringify(config.schedule) !== JSON.stringify(current.schedule);
+      const recompute = scheduleChanged || config.schedule.kind !== 'once' &&
+        (['schedule', 'timezone', 'dstPolicy'].some(field => field in body) || (current.paused && !paused) || phone !== current.phone);
+      const nextFire = recompute ? nextLocalFire(config, this.now()) : current.nextFire;
+      if (recompute && nextFire === null) fail('SCHEDULE_TIME_PASSED', 409);
+      const extended = current.extended || config.schedule.kind === 'once' || config.launch ? true : undefined;
+      if (extended && !current.extended) this.saveRule({ ...current, removed: true, paused: true, revision: revision + 1 });
       const fresh: Rule = { ...current, ...config, phone, paused, removed: remove,
-        revision: revision + 1, nextFire: recompute ? nextLocalFire(config, this.now()) : current.nextFire };
+        revision: revision + 1, nextFire, extended };
       this.saveRule(fresh);
       return this.view(fresh);
     });
@@ -345,10 +446,11 @@ export class LocalSchedules {
   }
 
   private activeOccurrences(): Occurrence[] {
-    return [active, pairedActive, transferredActive, continuationActive].flatMap(kind => this.store.list<Occurrence>(kind));
+    return [active, pairedActive, transferredActive, continuationActive, extendedActive].flatMap(kind => this.store.list<Occurrence>(kind));
   }
 
   private handoffConfiguration(rule: Rule): Json {
+    if (rule.extended || rule.nextFire === null) fail('SCHEDULE_TRANSFER_UNSUPPORTED', 409);
     return {
       ...Object.fromEntries(configFields.map(field => [field, rule[field as keyof Configuration]])),
       sequence: rule.sequence, paused: rule.paused, nextFireAt: new Date(rule.nextFire).toISOString(),
@@ -393,6 +495,7 @@ export class LocalSchedules {
   private incoming(value: Json): { config: Configuration; nextFire: number; sequence: number; paused: boolean; cloud: Json } {
     const body = exact(value, ...configFields, 'sequence', 'paused', 'nextFireAt', 'cloud');
     const config = configuration(body);
+    if (config.schedule.kind === 'once' || config.launch) fail('SCHEDULE_TRANSFER_UNSUPPORTED', 409);
     const nextFire = typeof body.nextFireAt === 'string' ? Date.parse(body.nextFireAt) : NaN;
     if (!Number.isFinite(nextFire) || typeof body.paused !== 'boolean') fail('INVALID_SCHEDULE', 400);
     const cloud = exact(body.cloud ?? {}, 'title', 'queueForSeconds');
@@ -443,7 +546,7 @@ export class LocalSchedules {
     this.store.transaction(() => {
       const rule = this.requireRule(ruleId);
       const now = this.now();
-      if (rule.paused || rule.removed || rule.nextFire > now || !this.canRun(rule)) return;
+      if (rule.paused || rule.removed || rule.nextFire === null || rule.nextFire > now || !this.canRun(rule)) return;
       const fireAt = rule.nextFire;
       const sequence = rule.sequence + 1;
       const id = `${rule.ruleId}:${sequence}`;
@@ -458,8 +561,8 @@ export class LocalSchedules {
         } else advanceFrom = Math.max(fireAt, windowStart - 1);
       }
       this.save({ id, ruleId, sequence, fireAt, validUntil: fireAt + rule.catchUpSeconds * 1000,
-        revision: rule.revision, target: rule.target, instruction: rule.instruction, phone: rule.phone,
-        continuation: rule.continuation,
+        revision: rule.revision, target: rule.target, instruction: rule.instruction, launch: rule.launch, phone: rule.phone,
+        continuation: rule.continuation, extended: rule.extended,
         ownershipEpoch: rule.ownership?.epoch,
         requestKey: `local-schedule-${hash(id)}`,
         state: fireAt < windowStart ? 'missed'
@@ -500,14 +603,10 @@ export class LocalSchedules {
     try {
       canStart();
       const selection = compact(row.target);
-      const preflight = await this.tasks.nativeCall(backend, 'POST', '/task-preflights', selection);
-      if (preflight.status >= 500) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
-      if (preflight.status !== 200 || !isRecord(preflight.body) ||
-          typeof preflight.body.optionsRevision !== 'string' || !preflight.body.optionsRevision) {
-        fail('SCHEDULE_TARGET_UNAVAILABLE', 409);
-      }
+      const optionsRevision = await this.preflight(row.target, row.launch);
+      const { modelName: _modelName, ...workerOptions } = row.launch ?? {};
       const submit = { ...selection, requestKey: row.requestKey, instruction: row.instruction,
-        optionsRevision: preflight.body.optionsRevision };
+        optionsRevision, ...workerOptions };
       const begin = (): number => this.store.transaction(() => {
         if (this.stopping) fail('SCHEDULE_STOPPING', 503);
         canStart();
@@ -605,7 +704,8 @@ export class LocalSchedules {
     this.ticking = true;
     try {
       const candidates = this.allRules()
-        .filter(rule => !rule.paused && !rule.removed && rule.nextFire <= this.now() && this.canRun(rule))
+        .filter((rule): rule is Rule & { nextFire: number } =>
+          !rule.paused && !rule.removed && rule.nextFire !== null && rule.nextFire <= this.now() && this.canRun(rule))
         .sort((a, b) => a.nextFire - b.nextFire).slice(0, maxRulesPerTick);
       for (const rule of candidates) this.reserve(rule.ruleId);
       for (const row of this.activeOccurrences()) {
