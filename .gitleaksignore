@@ -79,3 +79,7 @@ dfe953708bb35e40806a0f9b936ff76c0fe15bc2:control-plane-web/verification/native-w
 dfe953708bb35e40806a0f9b936ff76c0fe15bc2:control-plane-web/verification/native-worker/README.md:internal-paths:8
 dfe953708bb35e40806a0f9b936ff76c0fe15bc2:control-plane-web/verification/personal-web/README.md:internal-paths:14
 dfe953708bb35e40806a0f9b936ff76c0fe15bc2:control-plane-web/verification/personal-web/README.md:private-repo-names:10
+
+# Windows notification configuration file locator in the historical ntfy commit.
+# This hit contains a path only. New occurrences remain subject to internal-paths.
+b9506e9e10d780fc63c4c76f43b39eae990bddbc:agent-link-windows/src/AgentLink.Host/Program.cs:internal-paths:217
