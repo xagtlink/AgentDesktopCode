@@ -7,6 +7,16 @@
 #     -e MODEL_BASE_URL=... -e MODEL_API_KEY=... -e MODEL_DEFAULT_MODEL=... \
 #     sage-pi-link:latest
 #
+# File-transfer worker: pure-Dart port compiled ahead of time. Sources are
+# staged from agent-control-mobile (link_file_client + cipher) so the
+# container ships the same E2E implementation the phones run.
+FROM dart:stable AS files-worker
+WORKDIR /files
+COPY agent-link-files/pubspec.yaml /files/
+COPY agent-link-files/bin /files/bin
+COPY agent-link-files/lib /files/lib
+RUN dart pub get && dart compile exe bin/agent_link_files.dart -o /files/agent-link-files
+
 # Node is pinned to the worker's qualified range (>=24.16 <25).
 FROM node:24-bookworm-slim
 
@@ -15,6 +25,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+
+COPY --from=files-worker /files/agent-link-files /app/agent-link-files
 
 # Self-contained esbuild bundle of the device gateway.
 COPY device-gateway.mjs /app/device-gateway.mjs

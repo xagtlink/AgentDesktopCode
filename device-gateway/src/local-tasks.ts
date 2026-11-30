@@ -1,4 +1,4 @@
-import type { FileAttachment, TaskFileBinding } from './sage-link-files.js';
+import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 /**
@@ -685,7 +685,41 @@ export class LocalTaskAccess {
       fail('LOCAL_BINDING_MISMATCH', 409);
     }
     if (!this.taskFileBinding?.results) fail('LINK_FILE_RESULTS_UNAVAILABLE', 503);
-    return this.taskFileBinding.results(launch.sourceKey);
+    const staged = await this.stagedFiles(backend, taskId);
+    return this.taskFileBinding.results(launch.sourceKey, staged);
+  }
+
+  /** Worker-pool staged deliverables (worker-local-file/1). Each read()
+   *  walks the chunk route with the same integrity checks the phone-side
+   *  proxy applies, so a swapped listing cannot redirect the download. */
+  private async stagedFiles(backend: string, taskId: string): Promise<StagedFile[]> {
+    const listing = this.ok(await this.source(backend, 'GET', `/tasks/${taskId}/files`));
+    const items = (Array.isArray(listing.items) ? listing.items : [])
+      .filter(isRecord)
+      .filter(item => item.state === 'staged' && /^file-[a-f0-9]{64}$/.test(String(item.fileId))
+        && typeof item.name === 'string' && /^[a-f0-9]{64}$/.test(String(item.sha256))
+        && Number.isSafeInteger(Number(item.size)) && Number(item.size) >= 1
+        && Number(item.size) <= 32 * 1024 * 1024);
+    return items.map(item => {
+      const fileId = String(item.fileId);
+      const sha256 = String(item.sha256);
+      const size = Number(item.size);
+      return {
+        name: item.name as string,
+        sizeBytes: size,
+        sha256,
+        read: async () => {
+          const parts: Buffer[] = [];
+          for (let offset = 0; offset < size; offset += 262144) {
+            const chunk = this.ok(await this.source(backend, 'GET',
+              `/tasks/${taskId}/files/${fileId}/chunks/${sha256}/${offset}`));
+            await this.verifyFileChunk(backend, taskId, fileId, sha256, String(offset), chunk);
+            parts.push(Buffer.from(chunk.bytes as string, 'base64'));
+          }
+          return Buffer.concat(parts);
+        },
+      };
+    });
   }
 
   async validateOwnerResources(resources: Resource[], launches: LaunchScope[]): Promise<void> {

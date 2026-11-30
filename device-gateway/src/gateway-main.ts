@@ -67,6 +67,7 @@ import { GatewayApprovals } from './approvals.js';
 import { GatewayUsage } from './usage.js';
 import { LocalTaskAccess } from './local-tasks.js';
 import { hostedPiModel } from './hosted-pi-model.js';
+import { hostedPiFiles } from './hosted-pi-files.js';
 import { clearCloudOwnerGrant, WindowsCloudLaunch } from './windows-cloud-launch.js';
 import { LocalSchedules } from './local-schedules.js';
 import { CloudAcs } from './cloud-acs.js';
@@ -524,6 +525,7 @@ export interface BuiltGateway {
   memberCluster?: MemberCluster;
   memberRelay?: MemberRelay;
   hostedModel?: { server: ReturnType<typeof hostedPiModel>; port: number };
+  hostedFiles?: { server: ReturnType<typeof hostedPiFiles>['server']; port: number };
   xagtOfflineOrigin?: OfflineOrigin;
   xagtOfflineTarget?: OfflineTargetService;
 }
@@ -672,9 +674,25 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   const socket = env('SAGE_LINK_FILE_SOCKET');
   const fileKey = env('SAGE_LINK_FILE_GATEWAY_KEY');
   const fileMcp = env('SAGE_LINK_FILE_MCP');
+  // Hosted containers carry no Windows pipe lane: the file worker is a
+  // sibling binary, the MCP bridge reaches its dispatch over loopback, and
+  // the member credential resolves lazily after enrollment loads.
+  const hostedFileWorker = env('SAGE_LINK_FILE_WORKER');
+  const hostedFileKey = env('SAGE_LINK_FILE_DISPATCH_KEY');
+  const hostedFilePort = Number(env('SAGE_LINK_FILE_PORT') ?? '');
+  const hostedWorkspace = env('SAGE_LINK_FILE_WORKSPACE_ROOT');
+  const hostedFiles = !socket && hostedFileWorker && isAbsolute(hostedFileWorker)
+    && typeof hostedFileKey === 'string' && /^[a-f0-9]{64}$/.test(hostedFileKey)
+    && Number.isSafeInteger(hostedFilePort) && hostedFilePort > 0 && hostedFilePort < 65536
+    && hostedWorkspace && isAbsolute(hostedWorkspace)
+    ? hostedPiFiles({ member: () => member, worker: hostedFileWorker,
+        stateDir: join(opts.dataDir, 'link-files'), dispatchToken: hostedFileKey,
+        workspaceRoot: hostedWorkspace })
+    : undefined;
   const fileBinding = socket && fileKey && /^[a-f0-9]{64}$/.test(fileKey) && fileMcp
     && (socket.startsWith('/') || /^\\\\\.\\pipe\\[a-zA-Z0-9_.-]+$/.test(socket))
-    && isAbsolute(fileMcp) ? taskFileBinding(socket, fileKey, fileMcp) : undefined;
+    && isAbsolute(fileMcp) ? taskFileBinding(socket, fileKey, fileMcp)
+    : hostedFiles?.binding;
   let localTasks: LocalTaskAccess | undefined;
   if (opts.workerLocal !== undefined || (opts.extraWorkerLocals?.length ?? 0) > 0
       || opts.cliBridge !== undefined || workers !== undefined) {
@@ -1108,7 +1126,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation, ctx.usage);
     if (opts.localCliOnly && opts.ownerBind === '127.0.0.1') {
       ctx.botTasks = new BotTasks(store, localTasks, devices, approvals, { node: process.execPath,
-        script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort });
+        script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort },
+        ctx.localSchedules);
     }
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
@@ -1151,6 +1170,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   }
   return { ctx, store, devices, localTasks, inbox, config, cliSupervisor, cloudLaunch, memberCluster,
     memberRelay, hostedModel,
+    ...(hostedFiles ? { hostedFiles: { server: hostedFiles.server, port: hostedFilePort } } : {}),
     xagtOfflineOrigin: ctx.xagtOfflineOrigin, xagtOfflineTarget: ctx.xagtOfflineTarget };
 }
 
@@ -1219,6 +1239,7 @@ export async function main(): Promise<void> {
     { server: phoneServer, port: opts.port, bind: opts.bind },
     { server: ownerServer, port: opts.ownerPort, bind: opts.ownerBind },
     ...(built.hostedModel ? [{ ...built.hostedModel, bind: '127.0.0.1' }] : []),
+    ...(built.hostedFiles ? [{ ...built.hostedFiles, bind: '127.0.0.1' }] : []),
     ...(relayServer ? [{ server: relayServer, port: opts.relayPort!, bind: '127.0.0.1' }] : []),
     ...(hooksServer ? [{ server: hooksServer, port: opts.hooksPort!, bind: '127.0.0.1' }] : []),
   ];

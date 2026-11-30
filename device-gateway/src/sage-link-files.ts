@@ -9,6 +9,16 @@ export type FileAttachment = {
   signature: string;
 };
 
+/** A staged worker-pool file offered for delivery — read() assembles the
+ *  bytes from the worker's chunk route. Callers re-verify sha256 before
+ *  publish so a swapped listing cannot redirect the transfer. */
+export type StagedFile = {
+  name: string;
+  sizeBytes: number;
+  sha256: string;
+  read(): Promise<Buffer>;
+};
+
 export type TaskFileBinding = {
   (attachment: FileAttachment, sourceKey: string): Promise<{
     id: string;
@@ -16,7 +26,7 @@ export type TaskFileBinding = {
     args: string[];
   }>;
   deviceId?(): Promise<string | undefined>;
-  results?(sourceKey: string): Promise<{ files: Record<string, unknown>[]; pending: number }>;
+  results?(sourceKey: string, staged?: StagedFile[]): Promise<{ files: Record<string, unknown>[]; pending: number }>;
 };
 
 export function taskFileBinding(socket: string, key: string, command: string): TaskFileBinding {

@@ -52,6 +52,7 @@ const inviteRefreshMs = Number(process.env.INVITE_REFRESH_HOURS ?? 23) * 3600_00
 const fixtureModel = process.env.FIXTURE_MODEL === '1';
 const hostedPi = process.env.DEVICE_GATEWAY_HOSTED_PI === '1';
 const hostedModelPort = Number(process.env.DEVICE_GATEWAY_HOSTED_MODEL_PORT ?? 18098);
+const hostedFilePort = Number(process.env.SAGE_LINK_FILE_PORT ?? 18097);
 const log = line => console.log(`[supervisor] ${line}`);
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
@@ -232,6 +233,15 @@ const gateway = spawnLogged('gateway', 'node', ['/app/device-gateway.mjs'], {
     DEVICE_GATEWAY_HOSTED_PI: '1',
     DEVICE_GATEWAY_HOSTED_MODEL_KEY: modelKey,
     DEVICE_GATEWAY_HOSTED_MODEL_PORT: String(hostedModelPort),
+    // Loopback file lane: the compiled Dart worker does member-side E2E,
+    // the gateway dispatches capability-keyed list/receive/send for the
+    // embedded sage-link MCP bridge.
+    SAGE_LINK_FILE_WORKER: '/app/agent-link-files',
+    SAGE_LINK_FILE_DISPATCH_KEY: loadOrMint('link-file-dispatch'),
+    SAGE_LINK_FILE_PORT: String(hostedFilePort),
+    SAGE_LINK_FILE_WORKSPACE_ROOT: join(piState, 'workspaces'),
+    AGENT_LINK_FILES_STATE: join(dataDir, 'link-files'),
+    AGENT_LINK_FILES_NAME: 'Sage Pi',
     ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
   } : { DEVICE_GATEWAY_ALLOW_UNLICENSED_DEVELOPMENT: '1' }),
   WORKER_LOCAL_URL: piOrigin,

@@ -28,5 +28,19 @@ cp "$WORKERS/pi/package.json" "$WORKERS/pi/package-lock.json" "$CONTEXT/pi/"
 cp -R "$WORKERS/pi/dist" "$CONTEXT/pi/dist"
 cp "$HERE/supervisor.mjs" "$HERE/mint-invite.mjs" "$HERE/Dockerfile" "$CONTEXT/"
 
+# File-transfer worker — pure-Dart sources staged from the mobile repo so the
+# compiled binary carries the same E2E implementation the phones run.
+MOBILE=${MOBILE_ROOT:-"$DESKTOP/../AgentMobileCode/agent-control-mobile"}
+[ -f "$MOBILE/bin/agent_link_files.dart" ] || {
+  echo "missing agent_link_files.dart (mobile repo at $MOBILE)" >&2
+  exit 1
+}
+mkdir -p "$CONTEXT/agent-link-files/bin" "$CONTEXT/agent-link-files/lib/member"
+cp "$MOBILE/lib/member/link_file_client.dart" "$MOBILE/lib/member/link_file_cipher.dart" \
+  "$CONTEXT/agent-link-files/lib/member/"
+sed 's|package:agent_control_mobile/|package:agent_link_files/|' \
+  "$MOBILE/bin/agent_link_files.dart" > "$CONTEXT/agent-link-files/bin/agent_link_files.dart"
+cp "$HERE/agent-link-files/pubspec.yaml" "$CONTEXT/agent-link-files/"
+
 docker build -t "$IMAGE" "$CONTEXT"
 echo "built $IMAGE"
