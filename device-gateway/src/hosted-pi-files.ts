@@ -129,7 +129,13 @@ export function hostedPiFiles(opts: {
     }
   } catch { /* rewritten on next boot */ }
   let workspaceRoot = '';
-  try { workspaceRoot = realpathSync(opts.workspaceRoot); } catch { /* send disabled */ }
+  // mkdir before realpath: on a fresh volume the workspaces dir does not
+  // exist at gateway boot yet, and a failed realpath would permanently
+  // disable send (INVALID_REQUEST) for the container's lifetime.
+  try {
+    mkdirSync(opts.workspaceRoot, { recursive: true });
+    workspaceRoot = realpathSync(opts.workspaceRoot);
+  } catch { /* send disabled */ }
 
   const scopeFile = (capability: string) => join(scopesDir, `scope-${capability}.json`);
   const indexFile = (sourceKey: string) => join(scopesDir, `source-${hash(sourceKey)}.json`);
