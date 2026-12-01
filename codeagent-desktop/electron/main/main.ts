@@ -8,7 +8,10 @@ import { PersonalAccessSession } from './personal-access/session';
 import { LinkHost } from './link/pipe';
 import { TerminalWindows } from './link/terminalWindows';
 import { readAccountQuotas } from './link/usage';
+import { readUsageTrend } from './link/usageTrend';
 import { LinkOperations, linkResult } from './link/operations';
+import { WorkbenchGit } from './link/workbenchGit';
+import type { GitTarget, GitDiffRequest, GitWriteRequest } from '../shared/workbenchGit';
 /**
  * Electron main entry (EW2): secure shell + service supervisor wiring.
  * Thin assembly only — every security decision lives in tested modules
@@ -2985,7 +2988,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
-    minWidth: 900,
+    minWidth: linkMode ? 640 : 900,
     minHeight: 560,
     frame: linkMode,
     webPreferences: buildWebPreferences(preloadPath())
@@ -3088,13 +3091,25 @@ void app.whenReady().then(() => {
   if (linkMode) {
     const ops = new LinkOperations(new LinkHost());
     const terminals = new TerminalWindows(ops);
+    app.once('before-quit',()=>terminals.dispose());
+    const workbenchGit = new WorkbenchGit(() => ops.catalog());
     const routes = {
+      'link/git-status': (value: unknown) => workbenchGit.status(value as GitTarget),
+      'link/git-refs': (value: unknown) => workbenchGit.refs(value as GitTarget),
+      'link/git-diff': (value: unknown) => workbenchGit.diff(value as GitDiffRequest),
+      'link/git-write': (value: unknown) => workbenchGit.write(value as GitWriteRequest),
+      'link/git-open-pr': async (value: unknown) => {
+        await shell.openExternal(await workbenchGit.pr(value as GitTarget));
+        return true;
+      },
       'link/usage': (days: unknown) => ops.usage(days),
+      'link/usage-trend': () => readUsageTrend(),
       'link/quota': () => readAccountQuotas(),
       'link/open-tui': (value: unknown) => terminals.open(value),
       'link/tui-windows': () => terminals.list(),
       'link/tile-tui': () => terminals.tile(mainWindow),
       'link/focus-tui': (id: unknown) => terminals.focus(id),
+      'link/dock-tui': (value: unknown) => terminals.dock(value,mainWindow),
       'link/catalog': () => ops.catalog(),
       'link/capabilities': (value: unknown) => ops.capabilities(value),
       'link/run': (value: unknown) => ops.run(value),

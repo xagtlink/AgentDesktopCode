@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LinkOperations, linkResult } from '../../electron/main/link/operations';
 import { linkInstance, type HostRequest } from '../../electron/main/link/pipe';
-import { mergePage } from '../../src/renderer/link/state';
+import { applyTranscriptPage, emptyTranscript } from '../../src/renderer/link/transcript';
 import { accountQuotas } from '../../electron/main/link/usage';
 
 function fixture(reply: unknown) {
@@ -65,9 +65,10 @@ describe('Agent Link desktop contract', () => {
 
   it('deduplicates pages and replaces the transient tail when its message lands', () => {
     const row = (id:string,text:string) => ({id,text,role:'assistant',kind:'',error:false,truncated:false});
-    const first = [row('2','two'),row('live','partial')];
-    const older = mergePage(first,{items:[row('1','one'),row('2','two')],live:false},true);
-    expect(older.map(r => r.id)).toEqual(['1','2','live']);
-    expect(mergePage(older,{items:[row('3','done'),row('live','done')],live:true},false).map(r => r.id)).toEqual(['1','2','3']);
+    const first = applyTranscriptPage(emptyTranscript,{items:[row('2','two'),row('live','partial')],live:true},'initial');
+    const older = applyTranscriptPage(first,{items:[row('1','one'),row('2','two')],live:false},'earlier');
+    expect(older.rows.map(r => r.id)).toEqual(['1','2','live']);
+    const next = applyTranscriptPage(older,{items:[row('3','done'),row('live','done')],live:true},'forward');
+    expect(next.rows.map(r => r.id)).toEqual(['1','2','3']);
   });
 });

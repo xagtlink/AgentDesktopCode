@@ -1,6 +1,7 @@
 import type { LinkAgent, LinkCapabilities, LinkCatalog, LinkMessage, LinkPage, LinkResult, LinkReview, LinkRun, LinkSession } from '../../shared/link';
 import type { LinkHost } from './pipe';
 import type { LinkUsage } from '../../shared/linkWindows';
+import { GitError } from './gitProcess';
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown): RecordValue {
@@ -42,7 +43,7 @@ export async function linkResult<T>(work: () => Promise<T>): Promise<LinkResult<
   try { return {ok:true, data:await work()}; }
   catch (error) {
     const message = error instanceof Error ? error.message : '';
-    return {ok:false, error:publicErrors.has(message) ? message : 'LINK_UNAVAILABLE'};
+    return {ok:false, error:error instanceof GitError || publicErrors.has(message) ? message : 'LINK_UNAVAILABLE'};
   }
 }
 
@@ -111,7 +112,8 @@ export class LinkOperations {
       if (!(cursor(m.id) || m.id === 'live') || typeof m.text !== 'string' || typeof m.role !== 'string') protocol();
       return {id:m.id, role:m.role, kind:typeof m.kind === 'string' ? m.kind : '', text:m.text,
         tool:typeof m.tool === 'string' ? m.tool : undefined, truncated:m.truncated === true, error:m.error === true,
-        seq:typeof m.seq === 'number' ? m.seq : undefined};
+        seq:typeof m.seq === 'number' ? m.seq : undefined,
+        done:m.id === 'live' && typeof m.done === 'boolean' ? m.done : undefined};
     });
     return {items, before:cursor(p.before) ? p.before : undefined, live:p.live === true,
       actualModel:bounded(p.actualModel) ? p.actualModel : undefined, actualEffort:bounded(p.actualEffort) ? p.actualEffort : undefined};

@@ -1,0 +1,13 @@
+.attention-queue {margin:4px 0 9px;padding:4px 2px;border-block:1px solid var(--line)}
+.attention-toggle,.attention-item {display:flex;align-items:center;gap:7px;min-width:0;width:100%;text-align:left}
+.attention-toggle {font-size:12px;font-weight:600;padding:6px;color:var(--warning)}
+.attention-toggle strong {font-weight:600;font-variant-numeric:tabular-nums}
+.attention-toggle svg:last-child {margin-left:auto}
+.attention-toggle[aria-expanded=true] svg:last-child {transform:rotate(90deg)}
+.attention-groups {max-height:25vh;overflow:auto;scrollbar-width:thin}
+.attention-group {margin:4px 1px 7px}
+.attention-group>small {display:block;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.attention-group>small span {opacity:.6}
+.attention-item {justify-content:space-between;padding:4px 6px;font-size:12px}
+.attention-item span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.attention-item small {font-size:11px;white-space:nowrap;color:var(--warning)}

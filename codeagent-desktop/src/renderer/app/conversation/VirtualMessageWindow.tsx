@@ -28,6 +28,9 @@ export function VirtualMessageWindow<T extends VirtualMessageRow>(props: {
   /** App-owned scrolling element that this body renders inside. */
   containerRef: RefObject<HTMLDivElement | null>;
   renderRow: (message: T, index: number) => ReactNode;
+  /** An owner with an explicit reading mode can suppress automatic tail following. */
+  followEnd?: RefObject<boolean>;
+  rowKey?: (message: T) => string;
   estimate?: number;
   overscan?: number;
   maxMounted?: number;
@@ -67,7 +70,7 @@ export function VirtualMessageWindow<T extends VirtualMessageRow>(props: {
       const container = props.containerRef.current;
       if (!container) return;
       const containerTop = container.getBoundingClientRect().top;
-      const bottomPinned = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+      const bottomPinned = props.followEnd?.current ?? (container.scrollHeight - container.scrollTop - container.clientHeight < 80);
       let changed = false;
       for (const entry of entries) {
         const node = entry.target as HTMLElement;
@@ -75,7 +78,7 @@ export function VirtualMessageWindow<T extends VirtualMessageRow>(props: {
         if (!messageId) continue;
         const height = node.getBoundingClientRect().height;
         const prior = cache.current.get(messageId);
-        if (prior !== null && Math.abs(prior - height) > 0.5
+        if (!props.followEnd && prior !== null && Math.abs(prior - height) > 0.5
           && node.getBoundingClientRect().top < containerTop) {
           // The row sits above the viewport: keep the reading position stable.
           container.scrollTop += height - prior;
@@ -115,7 +118,7 @@ export function VirtualMessageWindow<T extends VirtualMessageRow>(props: {
   for (let index = start; index < end; index += 1) {
     const message = props.messages[index]!;
     rows.push(
-      <div key={message.id} data-vrow-id={message.id}>
+      <div key={props.rowKey?.(message) ?? message.id} data-vrow-id={message.id}>
         {props.renderRow(message, index)}
       </div>
     );

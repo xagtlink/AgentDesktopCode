@@ -9,8 +9,9 @@ namespace AgentLink;
 /// <summary>Shared-session transcript in the terminal — the same feed the
 /// phone and the old webview window consumed, rendered by Spectre.Console.
 /// Usage: AgentLink.Tui --agent &lt;key&gt; [--session &lt;id&gt;]. Missing
-/// values open pickers. Keys: i or / compose, e earlier page, q quit.</summary>
-internal static class Program
+/// values open pickers. Interactive terminals use a full-screen editor;</summary>
+/// <remarks>F8 submits the draft, F1 shows commands, F9 exits.</remarks>
+internal static partial class Program
 {
     private static readonly ConcurrentQueue<Action> Renders = new();
     private static readonly List<JsonObject> Messages = new();
@@ -28,7 +29,10 @@ internal static class Program
     private static long lastId;
     private static int liveSeq;
     private static bool live;
-    private static int liveSeqSeen;
+    private static StudioScreen? studio;
+    private static int version;
+    private static JsonObject? tail;
+    private static string model = "";
     private static bool quit;
     private static int epoch;
 
@@ -55,12 +59,26 @@ internal static class Program
             if (picked is null) return await OfferNativeAsync();
             (sessionId, sessionTitle) = picked.Value;
         }
-        sessionTitle = Clean(sessionTitle);
+        sessionTitle = Clean(sessionTitle.Length > 0 ? sessionTitle : Arg(args,"--title"));
+        if (!Console.IsInputRedirected && !Console.IsOutputRedirected)
+        {
+            studio = new StudioScreen();
+            if (sessionTitle.Length == 0)
+            {
+                try
+                {
+                    var list = await CallAsync(new("agentSessionList", agentKey));
+                    sessionTitle = Clean((list.Data?["items"] as JsonArray)?.OfType<JsonObject>()
+                        .FirstOrDefault(s => s["id"]?.ToString()==sessionId)?["title"]?.ToString());
+                }
+                catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException) { }
+            }
+        }
 
         if (!await OpenSessionAsync()) return await OfferNativeAsync();
 
         var poll = Task.Run(PollLoopAsync);
-        if (Console.IsInputRedirected)
+        if (studio is null)
         {
             // No console attached (piped output / smoke runs): just keep
             // draining renders until killed.
@@ -209,6 +227,7 @@ internal static class Program
     private static async Task<bool> OpenSessionAsync()
     {
         if (!await FirstPageAsync()) return false;
+        if (studio != null) { studio.Invalidate(); return true; }
         if (!Console.IsOutputRedirected) AnsiConsole.Clear();
         Header();
         RenderAll();
@@ -261,7 +280,16 @@ internal static class Program
                         ["liveSeq"] = liveSeq,
                     }));
                 if (e != epoch) continue; // session switched mid-flight — drop the stale page
-                if (reply.Ok) Renders.Enqueue(() => { if (e == epoch) ApplyPage(reply.Data); });
+                if (reply.Ok) Renders.Enqueue(() =>
+                {
+                    if (e != epoch) return;
+                    if (studio?.Notice.StartsWith("同步中断") == true)
+                    {
+                        studio.Notice = "";
+                        studio.Dirty = true;
+                    }
+                    ApplyPage(reply.Data);
+                });
                 else if (reply.Error is "SESSION_NOT_FOUND" or "INVALID_REQUEST")
                 {
                     StatusLine($"会话已失效（{reply.Error}）");
@@ -282,7 +310,16 @@ internal static class Program
     private static void ApplyPage(JsonNode? data, bool initial = false)
     {
         if (data is not JsonObject page) return;
-        live = page["live"]?.GetValue<bool>() == true;
+        var running = page["live"]?.GetValue<bool>() == true;
+        if (live != running && studio != null) studio.Dirty = true;
+        live = running;
+        if (page["actualModel"]?.ToString() is { Length: > 0 } actual)
+        {
+            var label = actual + (page["actualEffort"]?.ToString() is { Length: > 0 } effort ? " · "+effort : "");
+            if (model != label && studio != null) studio.Dirty = true;
+            model = label;
+        }
+        if (!live && tail != null) { tail=null; version++; }
         if (initial) earlierCursor = page["before"]?.GetValue<string>();
         if (page["items"] is not JsonArray items) { UpdateTitle(); return; }
         foreach (var node in items)
@@ -292,15 +329,18 @@ internal static class Program
             if (id == "live")
             {
                 var seq = item["seq"]?.GetValue<int>() ?? liveSeq;
-                liveSeq = Math.Max(liveSeq, seq);
-                if (item["done"]?.GetValue<bool>() != true && seq != liveSeqSeen)
-                    liveSeqSeen = seq;
+                if (seq < liveSeq) continue;
+                liveSeq = seq;
+                var next = item["done"]?.GetValue<bool>() == true || !live ? null : item;
+                if (!JsonNode.DeepEquals(tail,next)) { tail=next;version++; }
                 continue;
             }
             if (!long.TryParse(id, out var numeric) || numeric <= lastId) continue;
             lastId = numeric;
             Messages.Add(item);
-            if (!initial) Render(item);
+            version++;
+            if (tail != null && tail["text"]?.ToString()==item["text"]?.ToString()) tail=null;
+            if (!initial && studio == null) Render(item);
         }
         UpdateTitle();
     }
@@ -313,7 +353,10 @@ internal static class Program
 
     private static void StatusLine(string text)
     {
-        Renders.Enqueue(() => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(text)}[/]"));
+        Renders.Enqueue(() => {
+            if (studio != null) { studio.Notice = Clean(text);studio.Dirty = true; }
+            else AnsiConsole.MarkupLine($"[grey]{Markup.Escape(text)}[/]");
+        });
     }
 
     // MARK: - Rendering
@@ -326,7 +369,7 @@ internal static class Program
             Justification = Justify.Left,
         };
         AnsiConsole.Write(rule);
-        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(agentLabel)}   i 输入 · n 新建 · e 更早 · s 切换 · r 原生 CLI · q 退出[/]");
+        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(agentLabel)}[/]");
         AnsiConsole.WriteLine();
     }
 
@@ -496,38 +539,6 @@ internal static class Program
 
     // MARK: - Input & paging
 
-    private static void InputLoop()
-    {
-        while (!quit)
-        {
-            while (!inputActive && Renders.TryDequeue(out var render)) render();
-            if (!Console.KeyAvailable) { Thread.Sleep(50); continue; }
-            var key = Console.ReadKey(true);
-            switch (key.Key)
-            {
-                case ConsoleKey.Q:
-                case ConsoleKey.Escape:
-                    quit = true;
-                    return;
-                case ConsoleKey.E:
-                    LoadEarlierAsync().GetAwaiter().GetResult();
-                    break;
-                case ConsoleKey.R:
-                    if (OpenNativeAsync().GetAwaiter().GetResult()) { quit = true; return; }
-                    break;
-                case ConsoleKey.S:
-                    SwitchSession();
-                    break;
-                case ConsoleKey.N:
-                    NewSession();
-                    break;
-                case ConsoleKey.I:
-                case ConsoleKey.Oem2:
-                    Compose();
-                    break;
-            }
-        }
-    }
 
     /// Session switch runs on the input thread like Compose: bump the epoch
     /// so in-flight poll/earlier replies are dropped, reset the transcript
@@ -540,12 +551,13 @@ internal static class Program
             var picked = PickSessionAsync().GetAwaiter().GetResult();
             if (picked is null) return;
             epoch++;
+            studio?.Select(sessionId,picked.Value.Id);
             (sessionId, sessionTitle) = (picked.Value.Id, Clean(picked.Value.Title));
             Messages.Clear();
             while (Renders.TryDequeue(out _)) { }
             lastId = 0;
             earlierCursor = null;
-            liveSeq = liveSeqSeen = 0;
+            liveSeq = 0; tail=null; model=""; version++;
             OpenSessionAsync().GetAwaiter().GetResult();
         }
         finally { inputActive = false; }
@@ -570,13 +582,13 @@ internal static class Program
                 })).GetAwaiter().GetResult();
             if (!reply.Ok)
             {
-                AnsiConsole.MarkupLine($"[red]创建失败：{Markup.Escape(reply.Error ?? "")}[/]");
+                StatusLine("创建失败 · "+Clean(reply.Error));
                 return;
             }
             var taskId = (reply.Data as JsonObject)?["taskId"]?.GetValue<string>();
             if (taskId is not { Length: > 0 })
             {
-                AnsiConsole.MarkupLine("[green]已提交[/]——新会话稍后出现在列表（s 切换）。");
+                StatusLine("新会话已提交，稍后按 F4 查看。");
                 return;
             }
             AnsiConsole.MarkupLine("[grey]新会话创建中…[/]");
@@ -592,13 +604,14 @@ internal static class Program
                     if (hit?["id"]?.GetValue<string>() is { Length: > 0 } id)
                     {
                         epoch++;
+                        studio?.Select(sessionId,id);
                         sessionId = id;
                         sessionTitle = Clean(hit["title"]?.GetValue<string>());
                         Messages.Clear();
                         while (Renders.TryDequeue(out _)) { }
                         lastId = 0;
                         earlierCursor = null;
-                        liveSeq = liveSeqSeen = 0;
+                        liveSeq = 0; tail=null; model=""; version++;
                         OpenSessionAsync().GetAwaiter().GetResult();
                         return;
                     }
@@ -606,42 +619,15 @@ internal static class Program
                 catch { }
                 Thread.Sleep(2000);
             }
-            AnsiConsole.MarkupLine("[yellow]已提交[/]——新会话还没进列表，稍后按 s 找它。");
+            StatusLine("新会话已提交，稍后按 F4 查看。");
         }
         catch (Exception e)
         {
-            AnsiConsole.MarkupLine($"[red]创建失败：{Markup.Escape(e.Message)}[/]");
+            StatusLine("创建失败 · "+Clean(e.Message));
         }
         finally { inputActive = false; }
     }
 
-    private static void Compose()
-    {
-        inputActive = true;
-        try
-        {
-            var text = AnsiConsole.Ask<string>("[green]你[/]›");
-            if (text.Trim().Length == 0) return;
-            var reply = CallAsync(new("agentSessionSend", agentKey,
-                new JsonObject
-                {
-                    ["sessionId"] = sessionId,
-                    ["text"] = text.Trim(),
-                    ["requestKey"] = "tui-" + Guid.NewGuid().ToString("N"),
-                })).GetAwaiter().GetResult();
-            if (!reply.Ok)
-            {
-                AnsiConsole.MarkupLine($"[red]发送失败：{Markup.Escape(reply.Error ?? "")}[/]");
-                return;
-            }
-            AnsiConsole.MarkupLine("[green]已送达[/]");
-        }
-        catch (Exception e)
-        {
-            AnsiConsole.MarkupLine($"[yellow]送达未确认，请先核对会话记录：{Markup.Escape(e.Message)}[/]");
-        }
-        finally { inputActive = false; }
-    }
 
     private static async Task LoadEarlierAsync()
     {
@@ -657,8 +643,12 @@ internal static class Program
                 .ToList();
             if (older is { Count: > 0 })
             {
+                var known = Messages.Select(item => item["id"]?.ToString()).ToHashSet();
+                older.RemoveAll(item => !known.Add(item["id"]?.ToString()));
                 Messages.InsertRange(0, older);
-                Renders.Enqueue(() =>
+                version++;
+                if (studio != null) studio.RevealEarlier(older);
+                else Renders.Enqueue(() =>
                 {
                     AnsiConsole.Clear();
                     Header();

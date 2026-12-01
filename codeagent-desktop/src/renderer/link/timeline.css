@@ -1,0 +1,66 @@
+.stream-timeline {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.timeline-panes, .timeline-paper {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.stream-timeline { container-type: inline-size }
+.timeline-panes { display: flex }
+.timeline-paper { display: flex; flex-direction: column; position:relative }
+.timeline-activity {
+  display: flex;
+  flex-direction: column;
+  width: clamp(165px,24%,265px);
+  border-inline-start: 1px solid var(--line);
+  background: var(--rail);
+  padding: 10px 12px;
+}
+.timeline-activity header { display:flex; align-items:center; justify-content:space-between; font-weight:600; font-size:13px }
+.timeline-activity header small,.timeline-activity .empty-line { color:var(--muted); font-size:12px }
+.activity-scroll { overflow:auto; min-height:0; scrollbar-width:thin }
+.activity-scroll pre { overflow:auto; max-height:240px }
+@container (max-width:610px) {
+  .timeline-panes.with-activity { flex-direction:column }
+  .timeline-activity { width:100%; max-height:30%; border-inline-start:0; border-top:1px solid var(--line) }
+}
+.stream-timeline .transcript-scroll {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.stream-timeline .message[data-writing] .content-renderer > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: .34em;
+  height: .94em;
+  margin-inline-start: 3px;
+  border-radius: 2px;
+  vertical-align: -.1em;
+  background: var(--accent);
+}
+.stream-timeline .to-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--soft);
+  color: var(--ink);
+  box-shadow: 0 3px 12px #0002;
+  padding: 5px 14px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .stream-timeline .message[data-writing] .content-renderer > :last-child::after {
+    animation: stream-caret 1.2s steps(1,end) infinite;
+  }
+  @keyframes stream-caret { 0%,65% { opacity:1 } 66%,100% { opacity:.3 } }
+}

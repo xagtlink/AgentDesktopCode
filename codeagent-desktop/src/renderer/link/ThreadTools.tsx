@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { LinkAction, LinkCapabilities, LinkResult, LinkRun, LinkTarget } from '../../../electron/shared/link';
-import { parseUnifiedPatch } from '../app/diff/diffParse';
 import { errorText, readLocal, runLabel, storageKey, writeLocal } from './state';
 
 async function result<T>(pending:Promise<LinkResult<T>>) {
@@ -11,12 +10,8 @@ async function result<T>(pending:Promise<LinkResult<T>>) {
 }
 interface Props {
   instance:string; target:LinkTarget; caps?:LinkCapabilities | null;
-  quote(value:string):boolean;
 }
-export function ThreadTools({instance,target,caps,quote}:Props) {
-  const panelKey = storageKey(instance,'review-open',target.agentKey,target.sessionId);
-  const [open,setOpen] = useState(() => readLocal<boolean>(panelKey) === true);
-  function showReview(value:boolean) { setOpen(value); writeLocal(panelKey,value); }
+export function ThreadTools({instance,target,caps}:Props) {
   const queryClient = useQueryClient();
   const key = [instance,target.agentKey,target.sessionId];
   const run = useQuery({queryKey:['link-run',...key],queryFn:() => result(window.agentLink.run(target)),
@@ -25,17 +20,14 @@ export function ThreadTools({instance,target,caps,quote}:Props) {
     void run.refetch();
     void queryClient.invalidateQueries({queryKey:['link-sessions',instance,target.agentKey]});
   };
-  if (!caps?.controls && !caps?.review) return null;
+  if (!caps?.controls || (!run.data && !run.error)) return null;
   return <><div className="thread-tools">
     <span>{run.error?.message || (run.data && (run.data.requests.length ? '等待答复' :
       (run.data.stop ? '' : 'Link 最近一轮 · ') + runLabel(run.data.state)))}</span>
     {run.data?.stop && <RunAction key={run.data.commandId} instance={instance} target={target} run={run.data} refresh={refresh}/>}
-    {caps.review && <button aria-expanded={open} onClick={() => showReview(!open)}>轮次变更</button>}
   </div>
   {run.data?.requests.map(q => <RunAction key={run.data!.commandId + q.id} instance={instance} target={target}
-    run={run.data!} question={q} refresh={refresh}/>)}
-  {open && caps.review && <Review target={target} instance={instance} revision={run.data?.commandId + '/' + run.data?.state}
-    close={() => showReview(false)} quote={quote}/>}</>;
+    run={run.data!} question={q} refresh={refresh}/>)}</>;
 }
 
 function RunAction({instance,target,run,question,refresh}:{instance:string;target:LinkTarget;run:LinkRun;
@@ -75,38 +67,4 @@ function RunAction({instance,target,run,question,refresh}:{instance:string;targe
         onChange={e => setValue(e.target.value)}/><button disabled={disabled || !value.trim()}>提交答复</button></form>}
     {notice && <small role="status">{notice}</small>}
   </div>;
-}
-
-function Review({instance,target,revision,close,quote}:{instance:string;target:LinkTarget;revision:string;close():void;quote(value:string):boolean}) {
-  const turnKey = storageKey(instance,'review-turn',target.agentKey,target.sessionId);
-  const [turn,setTurn] = useState(() => readLocal<string>(turnKey) || '');
-  const [notice,setNotice] = useState('');
-  const review = useQuery({queryKey:['link-review',instance,target.agentKey,target.sessionId,turn,revision],
-    queryFn:() => result(window.agentLink.review({...target,turnId:turn || undefined})),retry:false});
-  const data = review.data;
-  const groups = new Map<string, NonNullable<typeof data>['files']>();
-  for (const file of data?.files ?? []) {
-    const group = groups.get(file.path);
-    if (group) group.push(file); else groups.set(file.path,[file]);
-  }
-  return <aside className="review-panel" aria-label="轮次变更"><header><h2>轮次变更</h2>
-    <button aria-label="刷新变更" onClick={() => void review.refetch()}>刷新</button><button aria-label="关闭变更" onClick={close}>关闭</button></header>
-    <select aria-label="审阅轮次" value={turn} onChange={e => { setTurn(e.target.value); writeLocal(turnKey,e.target.value || null); setNotice(''); }}><option value="">最近一轮</option>
-      {data?.turns.map(t => <option key={t.id} value={t.id}>{new Date(t.at).toLocaleString()} · {t.id.slice(-6)}</option>)}</select>
-    {review.isPending ? <p>正在读取轮次…</p> : review.error ? <p role="alert">{review.error.message}</p> :
-      !data?.files.length && <p>{turn && !data?.turnId ? '所选轮次已超出近期记录范围。' : '本轮没有可审阅的原生文件变更记录。'}</p>}
-    {data?.partial && <p>本轮仅显示部分变更。</p>}
-    {data?.limitedHistory && <small>仅显示近期轮次。</small>}
-    {[...groups].map(([path,files]) => <details open key={turn + path}><summary>{path}{files.at(-1)?.movedTo && ' → ' + files.at(-1)?.movedTo}</summary>
-      {files.map((f,i) => <div className="diff-lines" key={i}>{parseUnifiedPatch(f.patch).map((line,j) => {
-        const number = line.newNo ?? line.oldNo;
-        return number === null ? <div className="diff-hunk" key={j}>{line.text}</div> :
-          <button key={j} className={'diff-line ' + line.kind} title="引用此行到消息" onClick={() => {
-            const side = line.kind === 'del' ? '原文件' : '新文件';
-            setNotice(quote((f.movedTo && line.kind !== 'del' ? f.movedTo : f.path) + ':' + number + '（' + side + '）\n> ' + line.sign + line.text)
-              ? '已引用到消息草稿' : '请先处理待确认的发送记录。');
-          }}><span>{number}</span><code>{line.sign}{line.text}</code></button>;
-      })}</div>)}</details>)}
-    <small role="status">{notice}</small>
-  </aside>;
 }

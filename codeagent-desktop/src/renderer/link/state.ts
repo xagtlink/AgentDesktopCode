@@ -1,4 +1,4 @@
-import type { LinkAgent, LinkMessage, LinkPage, SendRequest } from '../../../electron/shared/link';
+import type { LinkAgent, SendRequest } from '../../../electron/shared/link';
 
 export const engineLabel = (engine: string): string => ({
   codex:'Codex', claude:'Claude Code', 'codex-desktop':'Codex Desktop', 'claude-desktop':'Claude Desktop'
@@ -39,16 +39,6 @@ export function readOutgoing(key: string, target: Selection): Outgoing | null {
   if (!request || typeof request.text !== 'string' || typeof request.requestKey !== 'string'
     || !sameSelection(target, request) || (saved.taskId !== undefined && typeof saved.taskId !== 'string')) return null;
   return saved;
-}
-
-export function mergePage(rows: LinkMessage[], page: LinkPage, earlier: boolean): LinkMessage[] {
-  const byId = new Map<string, LinkMessage>();
-  for (const row of rows) if (row.id !== 'live') byId.set(row.id,row);
-  for (const row of page.items) if (row.id !== 'live') byId.set(row.id,row);
-  const stable = [...byId.values()].sort((a,b) => Number(a.id) - Number(b.id));
-  const tail = (earlier ? rows : page.items).find(row => row.id === 'live');
-  if (tail && tail.text !== stable.at(-1)?.text) stable.push(tail);
-  return stable;
 }
 
 const errors: Record<string,string> = {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,8 +15,11 @@ const scratch = await mkdtemp(path.join(tmpdir(),'link-workbench-e2e-'));
 const env = {...process.env,CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(scratch,'profiles'),CODEAGENT_DESKTOP_PROFILE:'link-test'};
 delete env.ELECTRON_RUN_AS_NODE;
 const real = process.argv.includes('--live-readonly');
-const agents = ['codex','claude'].map(engine => ({key:engine+'-a',engine,project:'C:\\Example',enabled:true,running:true}));
-const threads = new Map(agents.map(a => [a.key,[{id:'shared-id',title:a.engine+' history',at:'2026-12-01'}]]));
+const project = path.join(scratch,'orbit-web');
+const git = (...args) => execFileSync('git',args,{cwd:project,encoding:'utf8',windowsHide:true});
+const agents = ['codex','claude'].map(engine => ({key:engine+'-a',engine,project,enabled:true,running:true}));
+const threadTitles = {codex:'修复搜索面板的键盘焦点',claude:'复核键盘交互'};
+const threads = new Map(agents.map(a => [a.key,[{id:'shared-id',title:threadTitles[a.engine],at:'2026-12-01'}]]));
 const requests = new Map();
 const writes = [];
 let server, app, page;
@@ -56,6 +59,13 @@ function handle({operation,id,args = {}}) {
   }
   assert.equal(operation,'agentSessionTranscript');
   const rows = Array.from({length:28},(_,i) => ({id:String(i+1),role:'assistant',text:id+' message '+(i+1)}));
+  rows[22] = {id:'23',role:'user',text:'关闭搜索后，键盘焦点到了哪里？'};
+  rows[23] = {id:'24',role:'assistant',text:'焦点回到了页面顶层。可以保留触发按钮的引用，并补一个键盘测试。'};
+  rows.splice(-4,4,
+    {id:'25',role:'user',text:'按 Esc 关闭搜索面板后，让焦点回到打开它的按钮，并补一个回归测试。'},
+    {id:'26',role:'assistant',kind:'tool_use',tool:'读取文件 · search.ts',text:'查看 closeSearch 和触发按钮的引用。'},
+    {id:'27',role:'assistant',text:'搜索面板关闭时，原按钮仍在页面里。可以在关闭面板后恢复焦点。\n\n```ts\nsetOpen(false);\ntriggerRef.current?.focus();\n```'},
+    {id:'28',role:'assistant',text:'键盘回归用例已通过。切换到右侧工作区可以核对这次提交包含的文件。'});
   const end = args.before ? Number(args.before)-1 : rows.length;
   const start = args.after ? Number(args.after) : Math.max(0,end-20);
   const items = rows.slice(start,Math.min(end,start+20));
@@ -64,6 +74,13 @@ function handle({operation,id,args = {}}) {
 }
 
 async function fixtureHost() {
+  await mkdir(project);
+  git('init','--quiet','-b','main');
+  git('config','user.name','wuzf');
+  git('config','user.email','wuzhangf@gmail.com');
+  git('config','commit.gpgSign','false');
+  await writeFile(path.join(project,'search.ts'),'export const search = true;\n');
+  await writeFile(path.join(project,'README.md'),'Other work.\n');
   env.AGENT_LINK_WINDOWS_STATE = path.join(scratch,'host');
   const user = execFileSync(path.join(process.env.SystemRoot,'System32','whoami.exe'),['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true});
   const sid = user.match(/"(S-1-[\d-]+)"\s*$/i)[1];
@@ -102,18 +119,39 @@ async function exercise() {
   await button('Codex').click();
   await expect(page.locator('.session-row')).toHaveCount(1);
   await page.locator('.session-row').click();
-  await expect(page.getByRole('heading',{name:'codex history'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:threadTitles.codex})).toBeVisible();
   await button('读取更早的消息').click();
   await expect(page.locator('.history-button')).toHaveCount(0);
   await page.locator('.request-card').getByRole('button',{name:'确认',exact:true}).click();
   await expect(page.locator('.request-card')).toHaveCount(0);
   await button('停止本轮').click();
   await expect(button('停止本轮')).toHaveCount(0);
-  await button('轮次变更').click();
-  await page.locator('.diff-line.add').click();
+  await page.locator('.review-toggle').click();
+  await button('暂存 search.ts').click();
+  await page.getByLabel('提交说明',{exact:true}).fill('Add search');
+  if (process.env.LINK_REVIEW_SCREENSHOT) {
+    await page.locator('.review-file-select').filter({hasText:'search.ts'}).click();
+    await expect(page.locator('.review-patch .diff-line.add')).toBeVisible();
+    const jump = page.getByRole('button',{name:/回到最新/});
+    if (await jump.isVisible()) await jump.click();
+    await expect(page.locator('.message').filter({hasText:'键盘回归用例已通过'})).toBeInViewport();
+    await page.screenshot({path:process.env.LINK_REVIEW_SCREENSHOT});
+  }
+  await button('提交已暂存的 1 个文件').click();
+  await expect.poll(()=>git('status','--porcelain').trim()).toBe('?? README.md');
+  assert.equal(git('show','HEAD:search.ts').trim(),'export const search = true;');
+  await button('本轮变更').click();
+  await page.locator('.workspace-review .diff-line.add').click();
   await expect(page.getByLabel('消息',{exact:true})).toHaveValue(/demo\.ts:9/);
   await button('关闭变更').click();
   await page.getByLabel('消息',{exact:true}).fill('codex draft');
+  await page.getByRole('button',{name:'执行记录',exact:true}).click();
+  await expect(page.getByRole('button',{name:'执行记录',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByLabel('消息',{exact:true})).toHaveValue('codex draft');
+  await page.keyboard.press('Control+k');
+  await page.getByRole('combobox',{name:'搜索会话、Agent 或操作'}).fill(threadTitles.codex);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await button('Claude Code').click();
   await page.locator('.session-row').click();
   await expect(page.getByLabel('消息',{exact:true})).toHaveValue('');
@@ -152,8 +190,8 @@ try {
   if (real) {
     // Read from an existing history only; do not log its title, path or body.
     const rows = page.locator('.session-row');
-    await rows.first().click({timeout:20000});
-    await expect(page.locator('.message,.activity').first()).toBeVisible({timeout:20000});
+    await rows.first().click({timeout:45000});
+    await expect(page.locator('.message,.activity').first()).toBeVisible({timeout:30000});
     console.log('Live Host: catalog, session list and transcript rendered.');
   } else {
     await exercise();

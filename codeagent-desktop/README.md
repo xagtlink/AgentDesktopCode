@@ -3,7 +3,8 @@
 ## Sage Code（Windows）
 
 Windows 默认打开 Sage Code。运行本机 Agent Link 后，在本目录执行 `npm run build` 和 `npm start`。
-左栏按 Agent 筛选工作区和最近会话，支持读取历史、新建和续聊。
+左栏可以按 Agent 筛选会话，查看待答复和暂停的任务。按 Ctrl+K 搜索会话或操作。回复生成时可上翻、选择文字，也可打开「执行记录」并排查看工具输出。
+点击右上角「变更」审阅本轮记录或当前工作树，支持按文件、差异块暂存并提交，获取远端、快进拉取、推送、查看提交历史和切换工作树。打开 TUI 后，可从左栏停靠或弹出同一终端。用量面板显示 CC Switch 每日请求和账户可用额度。[查看工作台界面](docs/workbench-concepts/git-review/desktop.png)
 此入口直接连接当前用户的 Link Host，使用独立的默认桌面 profile。
 接口、草稿与请求恢复、验证命令和真实 CLI 双向联验结果见[详细设计](docs/agent-link-workbench-design.md)。
 

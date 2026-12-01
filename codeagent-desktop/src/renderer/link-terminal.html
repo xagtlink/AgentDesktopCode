@@ -1,5 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sage Code 终端</title></head>
-<body><header><strong>Agent Link <b>TUI</b></strong><span id="target"></span><small id="state" role="status">连接中</small></header>
+<body><header><span class="terminal-icon" aria-hidden="true">›_</span><strong id="target">正在打开会话</strong>
+<div class="size-controls" role="group" aria-label="终端字号"><button id="smaller" aria-label="缩小字号">−</button><button id="size" aria-label="重置字号">15</button><button id="larger" aria-label="放大字号">＋</button></div>
+<small id="state" role="status">连接中</small></header>
 <main id="screen" aria-label="交互式 Agent Link 终端"></main><script type="module" src="./link/terminal.ts"></script></body></html>
 

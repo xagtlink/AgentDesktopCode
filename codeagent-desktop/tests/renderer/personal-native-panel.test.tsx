@@ -14,7 +14,7 @@ describe('native observation ordering',()=>{
    localStorage.setItem('desktop.personal.task',JSON.stringify('task-1'));
    let taskReads=0,resolveOld!:(value:unknown)=>void;
    const old=new Promise(resolve=>{resolveOld=resolve;});
-   const detail=(quiescent:boolean)=>({taskId:'task-1',accepted:true,native:{engineId:'codex',state:'SUCCEEDED',generation:'generation',nativeSessionId:'session',nativeTurnId:'turn',currentCommandId:'command',quiescent,capabilities:{stop:!quiescent}}});
+   const detail=(quiescent:boolean)=>({taskId:'task-1',accepted:true,native:{engineId:'codex',state:quiescent?'STOPPED':'RUNNING',generation:'generation',nativeSessionId:'session',nativeTurnId:'turn',currentCommandId:'command',quiescent,capabilities:{stop:!quiescent}}});
    const operation=vi.fn(async(op:PersonalOperation)=>{
     if(op.action==='TASK'){taskReads++;if(taskReads===2)return old;return {meta:{supportedActions:[]},data:detail(taskReads>=3)};}
     const data=op.action==='TASK_COMMAND_CREATE'?{kind:'WORKER_LOCAL',requestKey:op.key,request:op.body,state:'OBSERVED',source:{state:'APPLIED'}}:op.action==='PROJECTS_AVAILABLE'?[]:{items:[]};
@@ -32,6 +32,8 @@ describe('native observation ordering',()=>{
    await act(async()=>{resolveOld({meta:{supportedActions:[]},data:{...detail(false),sourceError:'LOCAL_REPLY_UNCONFIRMED'}});});
    const facts=JSON.parse(screen.getByTestId('task-facts').textContent!);
    expect(facts.native.quiescent).toBe(true);expect(facts.sourceError).toBeUndefined();
+   await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
+   expect(taskReads).toBe(3);
    expect(operation.mock.calls.filter(([op])=>op.action==='TASK_COMMAND_CREATE')).toHaveLength(1);
    expect(operation.mock.calls.some(([op])=>op.action==='TASK_CREATE')).toBe(false);
   }finally{cleanup();vi.useRealTimers();}

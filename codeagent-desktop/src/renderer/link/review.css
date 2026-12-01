@@ -1,0 +1,70 @@
+.workspace-review {
+  min-width:0; min-height:0; height:100%; display:flex; flex-direction:column;
+  background:var(--rail); color:var(--ink); border-inline-start:1px solid var(--line);
+  font-size:13px; overflow:hidden;
+}
+.workspace-review-head,.review-repository,.review-line,.git-actions,.review-file,
+.review-file-select,.review-turn-file,.git-tools-toggle,.review-repository strong {
+  display:flex; align-items:center; gap:7px;
+}
+.workspace-review-head {justify-content:space-between;padding:15px 15px 10px}
+.workspace-review-head h2 {font-size:16px;letter-spacing:-.025em}
+.workspace-review-head button,.review-repository button {display:grid;place-items:center;width:29px;height:29px}
+.review-sources {margin:0 14px 8px;padding:3px;border:1px solid var(--line);border-radius:8px;display:flex;gap:2px}
+.review-sources button {flex:1;padding:5px 4px;font-size:12px;font-weight:600}
+.review-sources [aria-pressed=true] {color:var(--ink);background:var(--surface);box-shadow:0 1px 4px #0002}
+.workspace-review-scroll {flex:1;min-height:40px;overflow:auto;scrollbar-width:thin;padding:4px 14px 14px;overscroll-behavior:contain}
+.workspace-review p,.review-caption {font-size:12px;color:var(--muted);margin:5px 0;overflow-wrap:anywhere}
+.workspace-review input,.workspace-review select,.workspace-review textarea {
+  font:inherit;color:var(--ink);background:var(--surface);min-width:0;max-width:100%;
+  border:1px solid var(--line);border-radius:6px;padding:5px 8px;
+}
+.workspace-review :is(button,input,select,textarea):focus-visible {outline:2px solid var(--accent);outline-offset:-1px}
+.workspace-review h3,.git-commit label {font-size:12px;font-weight:650;color:var(--muted);margin:12px 0 5px}
+.review-repository {justify-content:space-between;margin:2px 0}
+.review-repository>div {min-width:0}
+.review-repository strong {font:600 13px/1.7 "Cascadia Code",Consolas,monospace;overflow-wrap:anywhere}
+.git-path {font:12px/1.5 Consolas,monospace}
+.git-tools-toggle {width:100%;font-size:12px;color:var(--muted);padding:6px 0;margin:6px 0}
+.git-tools-toggle small {margin-left:auto;font-variant-numeric:tabular-nums}
+.git-tools-toggle[aria-expanded=true]>svg {transform:rotate(90deg)}
+.git-tools {padding:0 3px 10px;border-bottom:1px solid var(--line)}
+.git-tools>label {display:grid;gap:3px;color:var(--muted);font-size:12px;margin:6px 0}
+.git-tools select,.git-tools input,.review-line select,.review-line input {flex:1;min-width:0}
+.git-tools .review-line {margin:6px 0}
+.git-actions {flex-wrap:wrap}
+.git-tools button,.review-line button,.review-more,.git-draft-review button {padding:4px 7px;border:1px solid var(--line);font-size:12px}
+.git-tools label select,.git-tools>select {width:100%}
+.review-files h3 {display:flex;justify-content:space-between}
+.review-files h3 span {font-weight:400;font-variant-numeric:tabular-nums}
+.review-file {padding:1px 3px;border-radius:6px}
+.review-file[data-selected=true],.review-turn-file[aria-pressed=true] {background:var(--soft)}
+.review-file-select,.review-turn-file {min-width:0;text-align:left;padding:5px 4px;flex:1;font:12px/1.65 "Cascadia Mono",Consolas,monospace}
+.review-file-select span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left;unicode-bidi:plaintext}
+.review-file-select i {font:600 11px/1 Consolas,monospace;color:var(--warning)}
+.review-file-select i[data-status=A],.review-file-select i[data-status="?"] {color:var(--accent)}
+.review-file-action {width:26px;height:24px;line-height:1;border:1px solid var(--line);border-radius:5px;font-size:16px}
+.resolve-conflict {font-size:11px;flex-shrink:0;padding:2px 5px;color:var(--warning);border:1px solid var(--line)}
+.review-turn-file {width:100%;overflow-wrap:anywhere}
+.review-patch {background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-top:14px}
+.review-patch h4 {font:600 12px/1.5 "Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere;margin:0;padding:9px 9px 4px}
+.review-patch p,.review-caption {padding:0 9px 4px}
+.review-diff {font:12px/1.55 "Cascadia Mono",Consolas,monospace;overflow-x:auto;scrollbar-width:thin}
+.review-diff .diff-line {display:grid;grid-template-columns:4ch minmax(0,1fr);gap:8px;padding:1px 6px;font:inherit;border:0;border-radius:0;text-align:left;width:100%;min-width:100%}
+.review-diff .diff-line code {font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.review-diff .diff-line span {font-variant-numeric:tabular-nums;color:var(--muted);user-select:none;text-align:right}
+.review-diff .diff-line.add {background:light-dark(#e8f4ed,#22362f)}
+.review-diff .diff-line.del {background:light-dark(#faecea,#3b2b2d)}
+.review-diff .diff-line:enabled:hover {box-shadow:inset 2px 0 var(--accent)}
+.review-diff-meta {display:flex;gap:4px;align-items:center;justify-content:space-between;padding:2px 6px;color:var(--muted);font-size:11px}
+.review-diff-meta code {font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.review-diff-meta button {white-space:nowrap;font:12px/1.5 inherit;color:var(--accent)}
+.git-commit {display:grid;gap:6px;padding:9px 14px 12px;border-top:1px solid var(--line);flex:none}
+.git-commit label {margin:0}
+.git-commit textarea {width:100%;resize:vertical;max-height:16vh;min-height:34px}
+.git-commit-button {background:var(--accent);color:var(--surface);font-weight:650;padding:7px 8px}
+.workspace-review .git-commit-button:hover:enabled {background:var(--accent);filter:brightness(1.06)}
+.review-notice,.git-draft-review {font-size:12px;overflow-wrap:anywhere;color:var(--muted)}
+.workspace-review>.review-notice {padding:3px 14px 8px}
+.git-draft-review button {color:var(--accent)}
+@media(prefers-reduced-motion:no-preference){.workspace-review{animation:review-appear 140ms ease-out}@keyframes review-appear{from{opacity:.6}to{opacity:1}}}

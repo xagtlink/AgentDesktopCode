@@ -2,12 +2,19 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { LinkApi } from '../shared/link';
 
 const api: LinkApi = {
+  gitStatus:target => ipcRenderer.invoke('link/git-status',target),
+  gitRefs:target => ipcRenderer.invoke('link/git-refs',target),
+  gitDiff:request => ipcRenderer.invoke('link/git-diff',request),
+  gitWrite:request => ipcRenderer.invoke('link/git-write',request),
+  gitOpenPr:target => ipcRenderer.invoke('link/git-open-pr',target),
   usage:days => ipcRenderer.invoke('link/usage',days),
+  usageTrend:() => ipcRenderer.invoke('link/usage-trend'),
   quota:() => ipcRenderer.invoke('link/quota'),
   openTui:target => ipcRenderer.invoke('link/open-tui',target),
   tileTui:() => ipcRenderer.invoke('link/tile-tui'),
   tuiWindows:() => ipcRenderer.invoke('link/tui-windows'),
   focusTui:id => ipcRenderer.invoke('link/focus-tui',id),
+  dockTui:request => ipcRenderer.invoke('link/dock-tui',request),
   catalog: () => ipcRenderer.invoke('link/catalog'),
   capabilities: key => ipcRenderer.invoke('link/capabilities', key),
   run: target => ipcRenderer.invoke('link/run', target),

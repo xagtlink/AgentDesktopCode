@@ -1,4 +1,6 @@
-import type { AccountQuota, LinkUsage, TuiWindowInfo } from './linkWindows';
+import type { AccountQuota, LinkUsage, TuiWindowInfo, UsageTrend } from './linkWindows';
+import type { WorkbenchGitApi } from './workbenchGit';
+import type { TuiDockRequest } from './linkWindows';
 
 export interface LinkAgent {
   key: string;
@@ -29,6 +31,7 @@ export interface LinkMessage {
   truncated: boolean;
   error: boolean;
   seq?: number;
+  done?: boolean;
 }
 
 export interface LinkPage {
@@ -96,13 +99,15 @@ export interface LinkCatalog {
 }
 
 export type LinkResult<T> = {ok: true; data: T} | {ok: false; error: string};
-export interface LinkApi {
+export interface LinkApi extends WorkbenchGitApi {
   usage(days: 1 | 7): Promise<LinkResult<LinkUsage>>;
+  usageTrend():Promise<LinkResult<UsageTrend>>;
   quota(): Promise<LinkResult<AccountQuota[]>>;
   openTui(target: LinkTarget & {title?: string}): Promise<LinkResult<TuiWindowInfo>>;
   tileTui(): Promise<LinkResult<boolean>>;
   tuiWindows(): Promise<LinkResult<TuiWindowInfo[]>>;
   focusTui(id: number): Promise<LinkResult<boolean>>;
+  dockTui(request:TuiDockRequest): Promise<LinkResult<boolean>>;
   catalog(): Promise<LinkResult<LinkCatalog>>;
   capabilities(agentKey: string): Promise<LinkResult<LinkCapabilities>>;
   run(target: LinkTarget): Promise<LinkResult<LinkRun | null>>;

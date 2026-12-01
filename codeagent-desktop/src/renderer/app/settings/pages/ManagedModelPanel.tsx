@@ -422,14 +422,18 @@ export function ManagedModelPanel(): React.JSX.Element {
   const submitPool = (pool: ProbePool): void => {
     setFormError(null);
     setFormSuccess(null);
-    const checked = pool.models.filter((model) => pool.picks[model.id]?.checked);
-    if (checked.length === 0) {
+    const checked = pool.models.flatMap((model) => {
+      const pick = pool.picks[model.id];
+      return pick?.checked ? [{ model, alias: pick.alias.trim() }] : [];
+    });
+    const first = checked[0];
+    if (!first) {
       setFormError('请在供应池中勾选要接入的模型');
       return;
     }
-    for (const model of checked) {
-      if (!LOCAL_ID_PATTERN.test(pool.picks[model.id].alias.trim())) {
-        setFormError(`别名 ${pool.picks[model.id].alias.trim() || '（空）'} 只能包含字母、数字与 ._:/- 字符`);
+    for (const { alias } of checked) {
+      if (!LOCAL_ID_PATTERN.test(alias)) {
+        setFormError(`别名 ${alias || '（空）'} 只能包含字母、数字与 ._:/- 字符`);
         return;
       }
     }
@@ -474,8 +478,7 @@ export function ManagedModelPanel(): React.JSX.Element {
         });
       }
       let imported = 0;
-      for (const model of checked) {
-        const alias = pool.picks[model.id].alias.trim();
+      for (const { model, alias } of checked) {
         const existingModel = matched?.models.find((item) => item.modelId === alias);
         try {
           await upsertModel.mutateAsync({
@@ -501,10 +504,9 @@ export function ManagedModelPanel(): React.JSX.Element {
         });
       }
       if (makeDefault && imported > 0) {
-        const first = pool.picks[checked[0].id].alias.trim();
         await updateFeature.mutateAsync({
           featureId: 'MODEL',
-          entries: { defaultModel: `${providerId}:${first}` }
+          entries: { defaultModel: `${providerId}:${first.alias}` }
         });
       }
       return { imported, failures };
@@ -538,7 +540,7 @@ export function ManagedModelPanel(): React.JSX.Element {
       quickDraft.target.startsWith('provider:') ? quickDraft.target.slice('provider:'.length)
         : (PROVIDER_PRESETS.find((entry) => `preset:${entry.key}` === quickDraft.target)?.providerId ?? ''))));
     const modelId = quickDraft.modelPick === '' && presetSuggestions.length > 0 && !providerExists
-      ? presetSuggestions[0]
+      ? presetSuggestions[0] ?? ''
       : quickDraft.modelPick === '' || quickDraft.modelPick === CUSTOM_MODEL
         ? quickDraft.modelId.trim()
         : quickDraft.modelPick;
@@ -863,7 +865,7 @@ export function ManagedModelPanel(): React.JSX.Element {
         // '' means "leave models untouched" when the provider exists, and
         // resolves to the first suggestion when the provider is new.
         const effectiveModelPick = quickDraft.modelPick === '' && !modelOptional && modelChoices.length > 0
-          ? modelChoices[0] : quickDraft.modelPick;
+          ? modelChoices[0] ?? '' : quickDraft.modelPick;
         const pickTarget = (target: string) => {
           setQuickDraft({ ...quickDraft, target, modelPick: '', modelId: '' });
           setProbePool(null);
