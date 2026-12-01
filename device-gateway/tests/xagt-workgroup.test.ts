@@ -101,6 +101,10 @@ it('runs a phone workgroup, returns the delegated turn, and fires a daily rule i
     await restarted.tick();
     expect(submitted.map(row => row.task)).toEqual(['native-a', 'native-b', 'native-a']);
     expect(submitted[2]?.body.content).toContain('B: test passed');
+    const tree = await owner('GET', '/api/v2/personal-access/workgroup-tree');
+    expect(tree.body).toMatchObject({ items: [{ bindingId, lead: { nativeSessionId: 'thread-a' },
+      children: [{ nativeSessionId: 'thread-b', state: 'RETURN_ACCEPTED' }] }] });
+    expect(JSON.stringify(tree.body)).not.toContain('B: test passed');
 
     expect((await phone('POST', phonePath, { bindingId, requestKey: 'phone-2', content: '以后每天九点也这么查' })).status).toBe(202);
     const created = await tool('thread-a', 'schedule', { action: 'create', timeOfDay: '09:00',
@@ -124,6 +128,8 @@ it('runs a phone workgroup, returns the delegated turn, and fires a daily rule i
     await scheduler.tick();
     expect(submitted).toHaveLength(5);
     expect((await phone('POST', phonePath, first)).status).toBe(409);
+    expect((await owner('GET', '/api/v2/personal-access/workgroup-tree')).body)
+      .toMatchObject({ items: [{ lead: { nativeSessionId: 'thread-c' }, children: [] }] });
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });

@@ -272,6 +272,9 @@ export async function handleOwnerRoute(
       return { status: 200, body };
     }
     if (method !== 'GET') finish = ctx.updatePreparation?.admit();
+    if (ctx.workgroups && method === 'GET' && path === `${ROOT}/workgroup-tree`) {
+      return { status: 200, body: ctx.workgroups.workspaceTree() };
+    }
     if (ctx.workgroups && path === `${ROOT}/workgroups`) {
       if (method === 'GET') return { status: 200, body: await ctx.workgroups.list() };
       if (method === 'POST') return { status: 201, body: await ctx.workgroups.bind(jsonBody(req)) };

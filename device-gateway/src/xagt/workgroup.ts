@@ -122,6 +122,18 @@ export class Workgroups {
     return { items };
   }
 
+  /** Owner's desktop navigator. Phone lists keep their per-device authorization. */
+  workspaceTree(): JsonObject {
+    const rows = this.store.list<Delegation>(delegations);
+    const session = (s: NativeSession) => ({ backendStoreId: s.backendStoreId, projectId: s.projectId,
+      engineId: s.engineId, nativeSessionId: s.nativeSessionId });
+    return { items: this.store.list<Group>(groups).map(group => ({
+      bindingId: group.bindingId, title: group.title, lead: session(group.session),
+      children: rows.filter(row => row.group.bindingId === group.bindingId)
+        .map(row => ({ ...session(row.target), state: row.done ?? (row.outboundStarted ? 'SUBMITTED' : 'PENDING') })),
+    })) };
+  }
+
   private current(group: Group): void {
     if (this.store.get<Group>(groups, group.workspaceId)?.bindingId !== group.bindingId) {
       fail('WORKGROUP_CHANGED', 409);
