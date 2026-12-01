@@ -15,7 +15,7 @@ export function StudioJobs({instance,agent}:{instance:string;agent?:LinkAgent}) 
   const [minutes,setMinutes]=useState(60),[weekday,setWeekday]=useState(1),[problem,setProblem]=useState('');
   const [busy,setBusy]=useState(false),[login,setLogin]=useState(false);
   const receipt=useRef({signature:'',key:''});
-  const member=useQuery({queryKey:['studio-member',instance],queryFn:()=>perform({op:'member'}),enabled:tab==='会员',retry:false,refetchInterval:login?2500:false});
+  const member=useQuery({queryKey:['studio-member',instance],queryFn:()=>perform({op:'member'}),enabled:tab==='会员',retry:false,refetchInterval:query=>login && !query.state.data?.signedIn ? 2500 : false});
   const directory=useQuery({queryKey:['studio-jobs',instance],queryFn:()=>perform({op:'list'}),enabled:tab!=='会员',retry:false});
   const choice=directory.data?.devices?.find(d=>d.id===device)?.id ?? directory.data?.devices?.[0]?.id;
   const bot=tab==='Bot', account=member.data;
