@@ -230,6 +230,7 @@ export interface DeviceRequest {
   sourceKey?: string;
   backendStoreId?: string;
   taskId?: string;
+  inputRequestId?: string;
   projectId?: string;
   engineId?: string;
   operation?: string;           // LAUNCH | <intent/kind> | INPUT_RESPONSE | GRAPHICS_*

@@ -1265,6 +1265,18 @@ describe('LocalTaskAccess inputs', () => {
       `${ROOT}/${STORE}/tasks/native-t1/input-requests/ir-1/responses`,
       inputBody({ requestKey: 'r-1', response: { confirmed: true } }), 'r-1');
     expect((ok.body as Record<string, unknown>).operation).toBe('INPUT_RESPONSE');
+    const wire = fx.posts('/local/v1/tasks/native-t1/input-requests/ir-1/responses').at(-1)!.body as Record<string,unknown>;
+    const key = wire.requestKey as string;
+    const native = {taskId:'native-t1',requestKey:key,kind:'INPUT_RESPONSE',state:'DISPATCHING',
+      request:{...wire,kind:'INPUT_RESPONSE',inputRequestId:'ir-1'}};
+    const lookup = `${ROOT}/${STORE}/tasks/native-t1/requests/r-1`;
+    fx.recoveryReplies[key] = {status:200,body:native};
+    expect((await remote(access,'GET',lookup)).body).toMatchObject({source:{inputRequestId:'ir-1',state:'DISPATCHING'}});
+    native.state = 'CONSUMED';
+    expect((await remote(access,'GET',lookup)).body).toMatchObject({taskId:'native-t1',state:'OBSERVED',
+      source:{inputRequestId:'ir-1',state:'ACKNOWLEDGED',nativeState:'CONSUMED'}});
+    native.request.inputRequestId = 'different-question';
+    expect(await codeOf(remote(access,'GET',lookup))).toEqual({code:'LOCAL_BINDING_MISMATCH',status:409});
     // ir-9 is not pending upstream → NATIVE_INPUT_EXPIRED.
     expect(await codeOf(remote(access, 'POST',
       `${ROOT}/${STORE}/tasks/native-t1/input-requests/ir-9/responses`,

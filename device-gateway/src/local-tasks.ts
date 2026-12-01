@@ -600,7 +600,21 @@ export class LocalTaskAccess {
     if (r.taskId !== undefined) out.taskId = r.taskId;
     if (r.code !== undefined) out.code = r.code;
     if (r.result !== undefined && !r.operation?.startsWith('GRAPHICS_') && isRecord(r.result)) {
-      out.source = this.visible(r.result);
+      const source = this.visible(r.result);
+      // Native Pi stores the original question in its durable operation. Expose
+      // the same bound receipt as other workers; dispatch alone is not consumption.
+      if (r.operation === 'INPUT_RESPONSE' && source.kind === 'INPUT_RESPONSE' && isRecord(source.request)) {
+        const original = source.request;
+        if (source.taskId !== r.taskId || source.requestKey !== r.sourceKey || original.requestKey !== r.sourceKey ||
+            original.kind !== 'INPUT_RESPONSE' || typeof original.inputRequestId !== 'string' ||
+            (r.inputRequestId !== undefined && original.inputRequestId !== r.inputRequestId)) fail('LOCAL_BINDING_MISMATCH',409);
+        source.inputRequestId = original.inputRequestId;
+        if (source.state === 'CONSUMED') {
+          source.nativeState = source.state;
+          source.state = 'ACKNOWLEDGED';
+        }
+      }
+      out.source = source;
     }
     return out;
   }
@@ -2343,6 +2357,7 @@ export class LocalTaskAccess {
       const created: DeviceRequest = {
         deviceId: device.id, clientKey: key!, sourceKey, backendStoreId: backend,
         taskId: task, projectId: materialProject, operation, hash: fingerprint,
+        ...(response ? {inputRequestId:p[4]} : {}),
         grantRevision: device.revision, wire, state: 'DISPATCHED',
       };
       this.save(INPUT, created);
