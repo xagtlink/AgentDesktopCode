@@ -21,6 +21,7 @@ import {
   FIXED_MESSAGE,
   desktopNoticeEnvironment,
   NOTICE_PUBLISHABLE,
+  NOTICE_ROUTE_KIND,
   NOTICE_RESOLVED,
   NOTICE_UNAUTHORIZED,
   noticeCredentialProvider,
@@ -607,7 +608,8 @@ describe('/personal/v1/notifications routes', () => {
       return Response.json({ accepted: true });
     });
     const ntfy = pub();
-    const server = new PersonalNotices(settings(), new FakeStore(), ntfy.publisher,
+    const store = new FakeStore();
+    const server = new PersonalNotices(settings(), store, ntfy.publisher,
       undefined, Date.now, relay);
     let device = makeDevice();
     const ctx = fakePhoneCtx({
@@ -628,7 +630,18 @@ describe('/personal/v1/notifications routes', () => {
     expect(JSON.stringify(bind.body)).not.toContain(binding.publishKey);
     const sourceKey = 'WORKER_LOCAL:local-1:t1';
     const task = { itemId: 'item-1', sourceRevision: 'turn-1', kind: 'RESULT_READY', sourceKey };
-    const delivery = server.enqueue(device.id, task)!;
+    expect(server.enqueue(device.id, { ...task, revisionObservedAt: 0 })).toBeUndefined();
+    // A route persisted by the older gateway has no opt-in timestamp.
+    const legacy = server.routeInfo(device.id)!;
+    delete legacy.apnsEnabledAt;
+    store.put(NOTICE_ROUTE_KIND, device.id, legacy);
+    expect(server.enqueue(device.id, { ...task, revisionObservedAt: 0 })).toBeUndefined();
+    const migratedAt = server.routeInfo(device.id)!.apnsEnabledAt;
+    expect(migratedAt).toBeGreaterThan(1);
+    server.bindApns(device.id, String(device.revision), 'host-1', binding, 'again');
+    expect(server.routeInfo(device.id)!.apnsEnabledAt).toBe(migratedAt);
+    expect(server.enqueue(device.id, { ...task, revisionObservedAt: 1 })).toBeUndefined();
+    const delivery = server.enqueue(device.id, { ...task, revisionObservedAt: Date.now() })!;
     await server.processDue(5, () => NOTICE_PUBLISHABLE);
     await server.processDue(5, () => NOTICE_PUBLISHABLE);
     expect(relayRequests).toEqual([{ ...binding, noticeRef: delivery.ref, kind: 'result_ready',
@@ -638,6 +651,12 @@ describe('/personal/v1/notifications routes', () => {
     expect((await handlePhoneRoute(ctx, req('GET', path))).body).toEqual({ state: 'RESOLVED' });
     expect((await handlePhoneRoute(ctx, req('GET', path + '/task'))).body)
       .toMatchObject({ state: 'OPEN', sourceKey, resource: { taskId: 't1' } });
+    const question = { ...task, itemId: 'item-2', kind: 'NEEDS_INPUT', eventKey: 'input:q1' };
+    const questionDelivery = server.enqueue(device.id, question)!;
+    const questionPath = '/personal/v1/notifications/refs/' + questionDelivery.ref + '/task';
+    expect((await handlePhoneRoute(ctx, req('GET', questionPath))).body).toEqual({state:'RESOLVED'});
+    ctx.notices!.pendingItem = () => ({...question, sourceRevision: 'turn-1'} as InboxItem);
+    expect((await handlePhoneRoute(ctx, req('GET', questionPath))).body).toMatchObject({state:'OPEN', pendingEvent:'input:q1'});
     device = { ...device, resources: [] };
     expect((await handlePhoneRoute(ctx, req('GET', path + '/task'))).status).toBe(404);
     server.revokeDevice(device.id);

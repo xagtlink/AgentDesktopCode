@@ -41,6 +41,7 @@ export interface InboxItemChange {
   sourceRevision: string;
   sourceKey: string;
   eventKey?: string;
+  revisionObservedAt?: number;
   expiresAt: number;
 }
 
@@ -373,6 +374,7 @@ export class PersonalInbox implements GatewayInbox {
           const revision = signal.sourceRevision ?? 'unknown';
           if (revision !== item.sourceRevision) {
             item.sourceRevision = revision;
+            item.revisionObservedAt = observed;
             this.store.deleteOrdered(ITEM_KIND, item.itemId);
             this.store.putOrdered(ITEM_KIND, item.itemId, item);
             committed.push(PersonalInbox.itemChange(item));
@@ -393,6 +395,7 @@ export class PersonalInbox implements GatewayInbox {
             subject: signal.subject,
             title: signal.title,
             sourceRevision: signal.sourceRevision ?? 'unknown',
+            revisionObservedAt: observed,
             observedAt: observed,
             expiresAt: observed + RETENTION_MS,
             sourceAvailable: true,
@@ -435,6 +438,7 @@ export class PersonalInbox implements GatewayInbox {
       sourceRevision: item.sourceRevision,
       sourceKey: item.sourceKey,
       eventKey: item.eventKey,
+      revisionObservedAt: item.revisionObservedAt,
       expiresAt: item.expiresAt,
     };
   }

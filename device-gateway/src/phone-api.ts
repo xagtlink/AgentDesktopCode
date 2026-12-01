@@ -692,7 +692,16 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       if (fresh.id !== device.id || fresh.revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
       const resource = fresh.resources?.find((r) => resourceKey(r) === record.sourceKey);
       if (!resource) fail('NOT_FOUND', 404);
-      return { status: 200, body: { state: 'OPEN', sourceKey: record.sourceKey!,
+      let pendingEvent: string | undefined;
+      if (record.kind === 'NEEDS_INPUT') {
+        const item = ctx.notices.pendingItem(fresh, record.itemId);
+        if (!item?.eventKey || item.kind !== record.kind || item.sourceKey !== record.sourceKey ||
+            item.sourceRevision !== record.businessRevision || item.eventKey !== record.eventKey) {
+          return { status: 200, body: { state: 'RESOLVED' } };
+        }
+        pendingEvent = item.eventKey;
+      }
+      return { status: 200, body: { state: 'OPEN', sourceKey: record.sourceKey!, ...(pendingEvent ? { pendingEvent } : {}),
         grantRevision: String(fresh.revision), resource: resource as unknown as JsonObject } };
     }
     const item = ctx.notices.pendingItem(device, record.itemId);

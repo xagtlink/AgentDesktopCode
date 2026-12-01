@@ -906,6 +906,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
           svc.enqueue(deviceId, {
             itemId: item.itemId,
             sourceRevision: item.sourceRevision,
+            revisionObservedAt: item.revisionObservedAt ?? 0,
             kind: item.kind,
             sourceKey: item.sourceKey,
             ...(item.eventKey !== undefined ? { eventKey: item.eventKey } : {}),
@@ -964,6 +965,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
             svc.enqueue(device.id, {
               itemId: item.itemId,
               sourceRevision: item.sourceRevision,
+              revisionObservedAt: item.revisionObservedAt ?? 0,
               kind: item.kind,
               sourceKey: item.sourceKey,
               ...(item.eventKey !== undefined ? { eventKey: item.eventKey } : {}),

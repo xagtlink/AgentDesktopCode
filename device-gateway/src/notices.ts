@@ -333,6 +333,7 @@ export interface NoticeRoute {
   topicRef: string;
   subscriberUser?: string;
   apns?: PairedApnsBinding;
+  apnsEnabledAt?: number;
   personalHostId: string;
   deepLink: string;
   enabled: boolean;
@@ -397,6 +398,7 @@ export interface NoticeRef {
 
 /** Item facts the enqueue caller already holds; never task content. */
 export interface NoticeTarget {
+  revisionObservedAt?: number;
   itemId: string;
   sourceRevision: string;
   kind?: string;
@@ -507,7 +509,14 @@ export class PersonalNotices {
   // ---- routes / subscription ----------------------------------------------
 
   private route(deviceId: string): NoticeRoute | undefined {
-    return this.store.get<NoticeRoute>(NOTICE_ROUTE_KIND, deviceId);
+    const route = this.store.get<NoticeRoute>(NOTICE_ROUTE_KIND, deviceId);
+    if (route?.apns && route.apnsEnabledAt === undefined) {
+      // Existing installations predate the opt-in timestamp. Start their
+      // replay window once, including when the first access is a retry.
+      route.apnsEnabledAt = this.now();
+      this.store.put(NOTICE_ROUTE_KIND, deviceId, route);
+    }
+    return route;
   }
 
   /** Create or rebind the per-device route; keeps topic and opt-in flags. */
@@ -525,7 +534,7 @@ export class PersonalNotices {
         server: this.settings.server!,
         topicRef: existing?.topicRef ?? `pac-${randomBytes(24).toString('base64url')}`,
         ...(existing?.subscriberUser !== undefined ? { subscriberUser: existing.subscriberUser } : {}),
-        ...(existing?.apns !== undefined && !stale ? { apns: existing.apns } : {}),
+        ...(existing?.apns !== undefined && !stale ? { apns: existing.apns, apnsEnabledAt: existing.apnsEnabledAt } : {}),
         personalHostId,
         deepLink: deepLink(personalHostId),
         enabled: existing?.enabled === true && !stale,
@@ -552,8 +561,8 @@ export class PersonalNotices {
     }
     this.store.transaction(() => {
       const route = this.provisionRoute(deviceId, grantRevision, personalHostId);
-      if (route.apns?.bindingId !== binding.bindingId || route.apns?.publishKey !== binding.publishKey) {
-        this.store.put(NOTICE_ROUTE_KIND, deviceId, { ...route, apns: binding });
+      if (route.apnsEnabledAt === undefined || route.apns?.bindingId !== binding.bindingId || route.apns?.publishKey !== binding.publishKey) {
+        this.store.put(NOTICE_ROUTE_KIND, deviceId, { ...route, apns: binding, apnsEnabledAt: route.apnsEnabledAt ?? this.now() });
       }
       const prefs = this.preferences(deviceId);
       if (!prefs.enabled || !route.enabled || route.paused) {
@@ -649,6 +658,7 @@ export class PersonalNotices {
       this.store.put(NOTICE_REQUEST_KIND, key, ledger);
       this.trimRequestLedger(deviceId);
       if (route !== undefined) {
+        if (enabled && !route.enabled && route.apns) route.apnsEnabledAt = this.now();
         route.enabled = enabled;
         if (enabled) {
           route.paused = false;
@@ -718,6 +728,8 @@ export class PersonalNotices {
       if (existing !== undefined) return existing;
       const route = this.route(deviceId);
       if (route === undefined || !route.enabled || route.paused) return undefined;
+      if (route.apns && target.revisionObservedAt !== undefined &&
+          target.revisionObservedAt < (route.apnsEnabledAt ?? 0)) return undefined;
       // Queue cap: bounded window, drop non-ACCEPTED terminal rows first.
       let deliveries = this.store.list<NoticeDelivery>(NOTICE_DELIVERY_KIND)
         .slice(0, this.settings.queueLimit + 1);
@@ -787,6 +799,10 @@ export class PersonalNotices {
       }
       const route = this.route(d.deviceId);
       if (route === undefined || !route.enabled || route.paused) {
+        this.finish(d, 'SKIPPED_ROUTE');
+        return undefined;
+      }
+      if (route.apnsEnabledAt !== undefined && d.createdAt < route.apnsEnabledAt) {
         this.finish(d, 'SKIPPED_ROUTE');
         return undefined;
       }

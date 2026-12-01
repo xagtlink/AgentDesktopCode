@@ -273,6 +273,7 @@ export interface InboxItem {
   subject?: unknown;
   title?: string;
   sourceRevision: string;
+  revisionObservedAt?: number;
   observedAt: number;
   expiresAt: number;
   sourceAvailable: boolean;
