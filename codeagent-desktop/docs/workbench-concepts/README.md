@@ -2,6 +2,8 @@
 
 2026-12-01 · Windows Electron 工作台
 
+[会话与 Git 审阅交互稿](git-review/index.html) · [T3 Code、Happy、Paseo 参考与 Git 实施顺序](git-review/README.md)
+
 [打开可切换的三稿预览](index.html)。三个视图使用同一个示例项目 orbit-web。终端墙可点击任一面板切换焦点，再切换单窗或并排。用量稿可悬停或键盘聚焦每根柱查看数值。PNG 可单独发给评审者，图中会话和统计均为示例。
 
 | 视图 | 用户打开它的时机 | 布局重点 |

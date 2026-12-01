@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sage Code · Git 与会话设计稿</title>
+  <link rel="stylesheet" href="review.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="rail">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›</span>Sage Code</div>
+      <div class="rail-content">
+        <div class="kicker">工作区</div>
+        <div class="project"><span class="project-icon" aria-hidden="true">O</span><b>orbit-web</b></div>
+        <div class="kicker">Agent 会话</div>
+        <nav class="agents" aria-label="选择 Agent 和会话">
+          <button data-agent="codex" aria-current="true"><span class="agent-icon codex">›_</span><span><b>Codex</b><small>修复搜索焦点</small><small id="codex-status" class="agent-status">等待首段</small></span></button>
+          <button data-agent="claude" aria-current="false"><span class="agent-icon claude">✳</span><span><b>Claude Code</b><small>复核键盘交互</small><small class="agent-status waiting">等待输入</small></span></button>
+        </nav>
+      </div>
+      <div class="rail-bottom">
+        <a href="../index.html#terminals">终端窗口 <span>↗</span></a>
+        <a href="../index.html#usage">用量与额度 <span>↗</span></a>
+        <small>本地交互稿 · 示例数据</small>
+      </div>
+    </aside>
+    <header class="top">
+      <div class="location">orbit-web <span>/</span> <strong id="active-agent">Codex</strong><select id="compact-agent" aria-label="选择 Agent 会话"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></div>
+      <div class="tools"><code class="branch">⑂ fix/search-focus</code><button id="git-toggle" aria-expanded="false" aria-controls="inspector">变更 <span id="count">3</span></button></div>
+    </header>
+    <main class="session">
+      <div class="titlebar"><div><div class="kicker" id="session-label">Codex · gpt-5.6-sol · medium</div><h1 id="title">修复搜索焦点</h1></div></div>
+      <iframe id="codex-frame" src="../streaming/index.html?workbench" title="Codex 示例会话与本地草稿"></iframe>
+      <section id="claude-session" hidden><div class="review-chat"><b>Claude Code</b><p>我会复核 Escape 和鼠标关闭这两条路径。可以把需要我看的改动行引用到下方草稿。</p><small>等待输入</small></div><textarea id="claude-draft" aria-label="Claude 本地草稿" placeholder="继续这条会话…"></textarea></section>
+    </main>
+    <aside class="inspector" id="inspector" aria-label="审阅变更" hidden>
+      <div class="panel-head"><h2>审阅变更</h2><button class="icon" id="close" aria-label="收起审阅面板">×</button></div>
+      <div class="sources" role="group" aria-label="变更来源"><button id="turn" aria-pressed="false">本轮变更</button><button id="repo" aria-pressed="true">工作区 Git</button></div>
+      <div class="panel-scroll">
+        <div id="scope" class="scope"></div>
+        <div id="files"></div>
+        <div id="patch" class="patch"></div>
+      </div>
+      <form id="commit-form"><label for="summary">提交说明</label><input id="summary" autocomplete="off" placeholder="概述这次已暂存的修改"><button id="commit" class="primary" disabled></button></form>
+      <div id="delivery" hidden><span id="receipt"></span><button id="push" type="button"></button></div>
+      <div id="notice" role="status"></div>
+    </aside>
+  </div>
+  <script src="review.js"></script>
+</body>
+</html>
