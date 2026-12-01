@@ -38,6 +38,7 @@ export interface Approval {
   agent: string;
   toolName: string;
   toolInput?: JsonObject;
+  botProfile?: { name: string; avatar: string; photo?: string };
   question: string;
   options: string[];
   projectDir?: string;
@@ -85,7 +86,7 @@ export class GatewayApprovals {
   }
 
   /** Hook side: create or idempotently return the pending ask. */
-  submit(body: unknown, deviceId?: string): JsonObject {
+  submit(body: unknown, deviceId?: string, botProfile?: Approval['botProfile']): JsonObject {
     const input = exact(body, 'approvalId', 'agent', 'toolName', 'toolInput',
       'question', 'options', 'projectDir', 'sessionRef', 'ttlMillis');
     id(input.approvalId);
@@ -112,6 +113,7 @@ export class GatewayApprovals {
         approvalId: input.approvalId as string,
         ...(deviceId === undefined ? {} : { deviceId }),
         agent, toolName, question, options,
+        ...(botProfile ? { botProfile } : {}),
         ...(input.toolInput !== undefined ? { toolInput: input.toolInput as JsonObject } : {}),
         ...(typeof input.projectDir === 'string' && input.projectDir.length <= 4096
           ? { projectDir: input.projectDir } : {}),
@@ -244,6 +246,7 @@ export class GatewayApprovals {
       createdAt: row.createdAt,
       expiresAt: row.expiresAt,
     };
+    if (row.botProfile) out.botProfile = row.botProfile;
     if (row.toolInput !== undefined) out.toolInput = row.toolInput;
     if (row.projectDir !== undefined) out.projectDir = row.projectDir;
     if (row.sessionRef !== undefined) out.sessionRef = row.sessionRef;

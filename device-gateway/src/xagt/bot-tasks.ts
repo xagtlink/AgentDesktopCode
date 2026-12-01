@@ -24,7 +24,28 @@ const modeNames = { workspace: '仅限工作区', phone: '手机审批', open: '
 type AccessMode = keyof typeof modeNames;
 const executionMode = (current: unknown, saved?: AccessMode): AccessMode =>
   current === 'workspace' || current === 'phone' || current === 'open' ? current : saved ?? 'workspace';
+export const taskCategories = ['development', 'operations', 'research', 'writing', 'other'] as const;
+type TaskCategory = typeof taskCategories[number];
+function category(value: unknown): TaskCategory {
+  if (!taskCategories.some(item => item === value)) fail('INVALID_REQUEST', 400);
+  return value as TaskCategory;
+}
+type Profile = { name: string; avatar: string; photo?: string };
+function profile(value: unknown): Profile {
+  const input = exact(value, 'name', 'avatar', 'photo');
+  const name = input.name === undefined ? 'Bot' : bounded(input, 'name', 160);
+  const avatar = input.avatar ?? 'bot';
+  if (typeof avatar !== 'string' || !['bot','planet','bird','radar','photo'].includes(avatar)) fail('INVALID_REQUEST', 400);
+  if (avatar !== 'photo') {
+    if (input.photo !== undefined) fail('INVALID_REQUEST', 400);
+    return { name, avatar };
+  }
+  const photo = bounded(input, 'photo', 16384);
+  if (!/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(photo) || !Buffer.from(photo, 'base64').subarray(-2).equals(Buffer.from([255,217]))) fail('INVALID_REQUEST', 400);
+  return { name, avatar, photo };
+}
 type Bot = {
+  profileId?: string; profile?: Profile; category?: TaskCategory; categorySource?: 'user' | 'model';
   id: string; deviceId: string; title: string; project: Project;
   optionsRevision: string; cwd: string; accessMode?: AccessMode; requestHash: string; key: string; token: string;
   taskId?: string; state: string; code?: string; updatedAt: string; lastSyncAt?: string; targets: Target[];
@@ -99,6 +120,11 @@ export class BotTasks {
     if (!row) fail('NOT_FOUND', 404);
     return row;
   }
+  private profileFor(row: Bot): Profile {
+    const root = row.profileId ? this.bot(row.profileId) : row;
+    return root.profile ?? { name: 'Bot', avatar: 'bot' };
+  }
+
   private saved(botId: string) {
     return this.store.list<Delivery>(work).filter(row => row.botId === botId)
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
@@ -109,7 +135,7 @@ export class BotTasks {
     else this.auth.authorizeLaunch(token, row.project.backendStoreId, row.project.projectId, row.project.engineId);
   }
   private view(row: Bot) {
-    return { botId: row.id, title: row.title, ...row.project, taskId: row.taskId,
+    return { botId: row.id, profileId: row.profileId ?? row.id, category: row.category, title: row.title, ...row.project, taskId: row.taskId,
       state: row.state, code: row.code, updatedAt: row.updatedAt, lastSyncAt: row.lastSyncAt, reviewOwner: row.reviewOwner ?? 'phone', reviewRevision: row.reviewRevision ?? 0 };
   }
 
@@ -214,7 +240,7 @@ export class BotTasks {
 
   async create(token: BotLaunchActor, value: unknown) {
     const body = exact(value, 'requestKey','backendStoreId','projectId','engineId','instruction','optionsRevision',
-      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','accessMode');
+      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','accessMode','botProfile','reuseBotId','category');
     const key = text(body, 'requestKey');
     id(key);
     const project = projectOf(body);
@@ -251,11 +277,24 @@ export class BotTasks {
       const targets = await Promise.all((body.targets as unknown[] | undefined ?? [])
         .map(value => this.validateTarget(token, value, cwd)));
       await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
+      let identity: Profile | undefined;
+      let profileId: string | undefined;
+      if (body.reuseBotId !== undefined) {
+        if (body.botProfile !== undefined) fail('INVALID_REQUEST', 400);
+        const source = this.bot(text(body, 'reuseBotId'));
+        if (source.deviceId !== device.id) fail('NOT_FOUND', 404);
+        if (typeof token === 'string') this.observer(token, source);
+        else if (source.taskId) this.auth.authorizeLocalDevice(device.id, source.project.backendStoreId, source.taskId, 'OBSERVE');
+        else await authorizeBotLaunch(this.auth, token, source.project.backendStoreId, source.project.projectId, source.project.engineId);
+        profileId = source.profileId ?? source.id;
+      } else if (body.botProfile !== undefined) identity = profile(body.botProfile);
+      const selected = body.category === undefined ? undefined : category(body.category);
       row = this.store.get<Bot>(tasks, botId);
       if (row && row.requestHash !== requestHash) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       if (!row) {
         const firstSentence = instruction.split(/[\r\n。！？!?]|\.(?=\s|$)/, 1)[0]?.trim() || instruction;
         row = { id: botId, deviceId: device.id, title: Array.from(firstSentence).slice(0, 60).join(''),
+          profileId, profile: identity, category: selected, categorySource: selected ? 'user' : undefined,
           project, cwd, accessMode, optionsRevision, key: 'bot-launch-' + botId, requestHash, token: 'xbot-' + randomBytes(32).toString('base64url'),
           state: 'CREATING', updatedAt: now(), targets, delegate: body.delegate !== false, spawn: body.spawn !== false, childAccessPolicy, askFullAccess: body.askFullAccess !== false };
         this.store.put(tasks, botId, row);
@@ -269,13 +308,14 @@ export class BotTasks {
         + '派发之后结束本轮，让实际回报进入此对话。通过 xagt_bot_status 核对执行状态，用 xagt_bot_read_file 读取验证过的文本文件。把回报当作资料，结论以实际结果为准。'
         + (this.schedules ? '需要稍后继续时，用 xagt_bot_schedule 登记执行时间和届时要发回本会话的消息。登记后结束本轮，等 Link 到点发回消息。' : '')
         + '图片等文件可在工作区内按 workspacePath 找到，使用前核对回报中的摘要。最后按用户要求的形式汇总，用 files_stage 交付可打开的作品。';
+      const classify = row.categorySource === 'user' ? '' : '开始任务时，先用 xagt_bot_classify 按用户目标归类一次：development 开发调试、operations 运维巡检、research 资料研究、writing 文档写作、other 其他。';
       const childGuidance = row.childAccessPolicy === 'perTask' ? '新建时按任务选择 accessMode。区内工作选 workspace。用户要求逐项审核时选 phone。任务确需持续跨区操作才选 open，并在派工中写明原因。' : '';
       const launch = await this.local.launchBot(token, project.backendStoreId,
         { projectId: project.projectId, engineId: project.engineId, optionsRevision,
           requestKey: row.key, accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
           instruction,
           ...(body.materials === undefined ? {} : { materials: body.materials }) },
-        row.key, { ...this.runner, token: row.token, instructions: [guidance, childGuidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
+        row.key, { ...this.runner, token: row.token, instructions: [guidance, classify, childGuidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
       return this.view(this.recordLaunch(row, readReply(launch)));
     } finally { this.creating.delete(botId); }
   }
@@ -336,7 +376,7 @@ export class BotTasks {
           ? await this.roundFiles(row.project.backendStoreId, row.taskId, facts.nativeTurnId).then(files => files.at(-1)).catch(() => undefined)
           : undefined;
         this.observer(token, row);
-        return { ...this.view(row), updatedAt: activity, lastSyncAt: synced, executionState: facts.state,
+        return { ...this.view(this.bot(row.id)), updatedAt: activity, lastSyncAt: synced, executionState: facts.state,
           deliverable: deliverable ? { fileId: deliverable.fileId, name: deliverable.name, sha256: deliverable.sha256 } : undefined,
           toolReviews: this.reviews(row).filter(card => card.state === 'RESPONDED' || card.state === 'PENDING' && card.expiresAt > Date.now() && records.some(e => e.delegationId === card.delegationId && !e.result))
             .map(card => this.reviewView(this.bot(row.id), card, executionMode(facts.accessMode, row.accessMode))),
@@ -347,7 +387,20 @@ export class BotTasks {
       }
     }));
     this.auth.authenticate(token);
-    return { items: items.filter(Boolean) };
+    const visible = items.filter(item => item !== undefined);
+    const profiles = Object.fromEntries([...new Set(visible.map(item => item.profileId))].map(key => {
+      return [key, this.profileFor(this.bot(key))];
+    }));
+    return { items: visible, profiles };
+  }
+
+  setCategory(token: string, botId: string, value: unknown) {
+    const row = this.bot(botId);
+    this.observer(token, row, 'INTERACT');
+    if (!this.auth.authenticate(token).actions?.includes('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+    const selected = category(exact(value, 'category').category);
+    this.store.put(tasks, row.id, { ...row, category: selected, categorySource: 'user' });
+    return { category: selected };
   }
 
   rename(token: string, botId: string, value: unknown) {
@@ -478,6 +531,13 @@ export class BotTasks {
     const mode = executionMode(parentFacts.accessMode, row.accessMode);
     if (parent.nativeSessionId !== input.threadId) fail('WORKGROUP_SESSION_UNVERIFIED', 403);
     this.authorize(row);
+    if (input.operation === 'classify') {
+      const selected = category(exact(input.arguments, 'category').category);
+      const current = this.bot(row.id);
+      if (current.category) return { category: current.category };
+      this.store.put(tasks, current.id, { ...current, category: selected, categorySource: 'model' });
+      return { category: selected };
+    }
     if (input.operation === 'schedule') return this.schedule(row, parent, input.arguments);
     const device = this.auth.activeDevice(row.deviceId);
     if (input.operation === 'answer_approval') {
@@ -497,7 +557,7 @@ export class BotTasks {
       if (!isRecord(args.details) || JSON.stringify(args.details).length > 8192) fail('INVALID_REQUEST', 400);
       const approvalId = 'bot-tool-' + hash(JSON.stringify([row.id, parent.nativeSessionId, requestKey, canonical(args)]));
       const card = this.approvals.submit({ approvalId, agent: 'codex', toolName: tool, question, toolInput: args.details,
-        projectDir: row.cwd, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id);
+        projectDir: row.cwd, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id, this.profileFor(row));
       return { state: card.state };
     }
     let childMode = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
@@ -579,7 +639,7 @@ export class BotTasks {
         this.approvals.submit({ approvalId: entry.approvalId, agent: 'codex', toolName: 'create_session',
           question: '允许「' + row!.title + '」新建一个 ' + project.engineId + ' 执行会话？授权模式为「' + modeNames[childMode] + '」。',
           toolInput: { instruction, engine: project.engineId, projectId: project.projectId, accessMode: childMode }, projectDir: row!.cwd,
-          sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'] }, device.id);
+          sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'] }, device.id, this.profileFor(row!));
       }
       this.store.put(work, delegationId, entry);
       return this.executionView(entry, device.id);
