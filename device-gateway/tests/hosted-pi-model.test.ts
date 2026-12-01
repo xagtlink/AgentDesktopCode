@@ -1,7 +1,31 @@
 import type { AddressInfo } from 'node:net';
 import { expect, it, vi } from 'vitest';
-import { hostedPiModel } from '../src/hosted-pi-model';
+import { createServer } from 'node:http';
+import { hostedPiModel, localPiModel } from '../src/hosted-pi-model';
 import type { MemberEnrollment } from '../src/member-enrollment';
+
+it('pins local model spending to the approved member and device', async () => {
+  const first = {origin:'https://member.test', memberId:'alice', workspaceId:'w', instanceId:'pc', bearer:'member-session'};
+  let identity = first;
+  const member = {refresh:async()=>{},current:()=>identity} as unknown as MemberEnrollment;
+  const broker = localPiModel(member, 'owner-only-seed');
+  const http = fetch;
+  const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({memberId:'alice',models:['approved-model']}));
+  vi.stubGlobal('fetch',upstream);
+  const server = createServer(broker.handle);
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const grant = await broker.catalog();
+    expect(grant.models).toEqual(['approved-model']);
+    expect(grant.key).not.toBe(first.bearer);
+    identity = {...first,memberId:'bob',bearer:'other-session'};
+    const response = await http('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/v1/chat/completions',
+      {method:'POST',headers:{authorization:'Bearer '+grant.key},body:'{}'});
+    expect(response.status).toBe(401);
+    await response.text();
+    expect(upstream).toHaveBeenCalledTimes(1);
+  } finally { server.closeAllConnections();server.close();vi.unstubAllGlobals(); }
+});
 
 it('bridges a Pi completion with tools, usage and a known quota rejection', async () => {
   const identity = { origin: 'https://member.test', instanceId: 'pi-instance', bearer: 'member-token' };

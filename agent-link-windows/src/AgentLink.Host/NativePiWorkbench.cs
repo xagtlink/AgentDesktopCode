@@ -16,6 +16,13 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
         SHA256.HashData(Encoding.UTF8.GetBytes(store + "\n" + projectId)));
     internal object CatalogRow => new { key = Key, engine = "sage-pi", project, enabled = true, running = true };
     private bool legacyDirectory;
+    internal async Task ReserveModelChange(CancellationToken ct)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var reply = await Call("/local/v1/update-reservation", ct, new JsonObject { ["operationId"] = id });
+        if ((string?)reply["state"] != "held" || (string?)reply["operationId"] != id || (string?)reply["storeId"] != store)
+            throw new IOException("MODEL_OVERRIDE_REQUIRES_IDLE");
+    }
     private static bool ValidId(string? id) => id is not null && Regex.IsMatch(id, @"\A[A-Za-z0-9._-]{1,128}\z");
 
     private async Task<JsonNode> Call(string route, CancellationToken ct, JsonObject? body = null,

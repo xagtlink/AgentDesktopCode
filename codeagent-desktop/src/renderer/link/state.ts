@@ -42,9 +42,13 @@ export function readOutgoing(key: string, target: Selection): Outgoing | null {
 }
 
 const errors: Record<string,string> = {
-  MODEL_BINDING_UNCONFIGURED:'请为 Agent Link 设置 MODEL_BASE_URL 和 MODEL_NAME，然后重启 Agent Link。',
-  MODEL_AUTH_UNAVAILABLE:'请为 Agent Link 配置模型密钥 MODEL_API_KEY，然后重启 Agent Link。',
-  MODEL_HEADER_UNCONFIGURED:'此模型服务还需要 LLM_HEADER_x_opencode_session。配置后重启 Agent Link。',
+  MODEL_BINDING_UNCONFIGURED:'请填写模型名称和 HTTPS 接口地址。本机服务也可使用回环 HTTP 地址。',
+  MODEL_AUTH_UNAVAILABLE:'请填写模型供应商提供的 API 密钥。',
+  MODEL_HEADER_UNCONFIGURED:'请填写 OpenCode 的会话标识。',
+  MODEL_CONSENT_REQUIRED:'原设备授权未包含模型调用，请在 Agent Link 退出会员后重新登录授权。',
+  MODEL_ENTITLEMENT_REQUIRED:'当前会员没有模型权益，可以切换账号或使用自己的模型。',
+  MEMBER_LOGIN_REQUIRED:'请先登录并授权本机使用会员模型。',
+  MEMBER_MODEL_UNAVAILABLE:'会员模型目录暂不可用，请稍后刷新，或选择自己的模型。',
   NATIVE_PI_START_FAILED:'Sage Pi 未能启动，请确认本机磁盘空间及 Agent Link 安装，再重试。',
   VOICE_UNAVAILABLE:'本机听写未取得结果，请检查输入设备和已安装的 Windows 语音语言。',
   DEVICE_SCOPE_DENIED:'关联手机没有此工作区的执行权限。', PREFLIGHT_CHANGED:'工作区已变化，请重新核对后创建。',

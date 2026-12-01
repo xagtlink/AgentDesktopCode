@@ -114,6 +114,10 @@ export interface LinkCatalog {
 }
 
 export type LinkResult<T> = {ok: true; data: T} | {ok: false; error: string};
+export type PiModelInput = {mode:'custom'; endpoint:string; model:string; key:string; session?:string}
+  | {mode:'member'; memberId:string; model:string};
+export interface PiModelView {mode?:'custom'|'member'; endpoint?:string; model?:string}
+export interface PiMemberModels {signedIn:boolean; memberId?:string; models:string[]; userCode?:string}
 export type StudioCommand =
   | {op:'list'|'member'|'login'}
   | {op:'pause';ruleId:string;revision:number;paused:boolean}
@@ -128,6 +132,10 @@ export interface LinkApi extends WorkbenchGitApi {
   installed(): Promise<LinkResult<boolean>>;
   openLink(): Promise<LinkResult<boolean>>;
   sagePiStatus(): Promise<LinkResult<string>>;
+  sagePiModel(): Promise<LinkResult<PiModelView>>;
+  sagePiMemberModels(): Promise<LinkResult<PiMemberModels>>;
+  configureSagePi(model: PiModelInput): Promise<LinkResult<boolean>>;
+  openMemberDevice(code:string):Promise<LinkResult<boolean>>;
   startSagePi(): Promise<LinkResult<boolean>>;
   openDownloads(): Promise<LinkResult<boolean>>;
   studio(command:StudioCommand):Promise<LinkResult<StudioResult>>;

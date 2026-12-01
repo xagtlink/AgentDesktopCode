@@ -216,6 +216,10 @@ internal sealed class LinkHost : IDisposable
         // its in-process connector adopts the session once (spec §10.1).
         MemberCredentials.EnsureMaterialized();
         var variables = launch.Environment;
+        variables["DEVICE_GATEWAY_LOCAL_PI_MODEL"] = "1";
+        if (Environment.GetEnvironmentVariable("NODE_EXTRA_CA_CERTS") is { Length: > 0 } caFile)
+            variables["NODE_EXTRA_CA_CERTS"] = caFile;
+        bundledPi.OwnerPort = chosen.Owner;
         variables["DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE"] = @"D:\project\env\env.properties";
         if (fileService.Installed && Environment.ProcessPath is { } hostExecutable)
         {
@@ -430,7 +434,7 @@ internal sealed class LinkHost : IDisposable
         req.Headers.Authorization = new("Bearer", identity!.OwnerToken);
         req.Headers.Add("X-Client-Session", identity.ClientToken);
         if (body is not null) req.Content = System.Net.Http.Json.JsonContent.Create(body);
-        var client = route is "workbench-member" or "workbench-bots" or "local-schedules" || route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
+        var client = route is "workbench-member" or "workbench-bots" or "local-schedules" or "local-pi-model" || route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
             ? scheduleOwner : owner;
         using var response = await client.SendAsync(req, cancellation);
         var text = await response.Content.ReadAsStringAsync(cancellation);
@@ -668,7 +672,7 @@ internal sealed class LinkHost : IDisposable
                 try
                 {
                     var request = await LinkProtocol.ReadAsync<LinkRequest>(channel, deadline.Token);
-                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate") deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi") deadline.CancelAfter(TimeSpan.FromSeconds(60));
                     if (request.Operation == "agentWorkbenchAttach") deadline.CancelAfter(TimeSpan.FromSeconds(110));
                     LinkReply reply;
                     try { reply = await HandleAsync(request, deadline.Token); }
@@ -748,6 +752,42 @@ internal sealed class LinkHost : IDisposable
             }
             if (!status.Ready || ports is null) return new(false, "后台网关暂未就绪");
             if (request.Operation == "sagePiStatus") return new(true, Data: JsonValue.Create(bundledPi.Status));
+            if (request.Operation == "sagePiModel") {
+                var saved = PiModel.Read();
+                return new(true, Data: new JsonObject { ["mode"] = saved?.Mode,
+                    ["model"] = saved?.Model, ["endpoint"] = saved?.Mode == "custom" ? saved.Endpoint : null });
+            }
+            if (request.Operation == "sagePiMemberModels") {
+                var view = await OwnerAsync(HttpMethod.Get, "local-pi-model", null, cancellation) as JsonObject
+                    ?? throw new IOException("MEMBER_MODEL_UNAVAILABLE");
+                view.Remove("key");
+                view["userCode"] = connector.GetSnapshot().UserCode;
+                return new(true, Data: view);
+            }
+            if (request.Operation == "configureSagePi" && request.Args is JsonObject args) {
+                if (!bundledPi.Installed) return new(false, "LINK_COMPONENT_MISSING");
+                if (updateActivity.Held || LinkUpdateTransition.IsHeld() || bundledPi.Starting) return new(false, "MODEL_OVERRIDE_REQUIRES_IDLE");
+                PiModel next;
+                if ((string?)args["mode"] == "member") {
+                    var catalog = await OwnerAsync(HttpMethod.Get, "local-pi-model", null, cancellation);
+                    if (catalog?["signedIn"]?.GetValue<bool>() != true) return new(false, "MEMBER_LOGIN_REQUIRED");
+                    if ((string?)args["memberId"] != (string?)catalog["memberId"]) return new(false, "MEMBER_ACCOUNT_CHANGED");
+                    var name = (string?)args["model"];
+                    if (name is null || catalog["models"] is not JsonArray models || !models.Any(m => (string?)m == name))
+                        return new(false, "MODEL_REF_UNKNOWN");
+                    next = new("member", name, "", (string?)catalog["key"] ?? throw new IOException("MEMBER_MODEL_UNAVAILABLE"));
+                } else if ((string?)args["mode"] == "custom") next = PiModel.Custom(args);
+                else return new(false, "INVALID_REQUEST");
+                if (bundledPi.Enabled && File.Exists(bundledPi.Card)) {
+                    if (registered.GetValueOrDefault("builtin-sage-pi")?.Workbench is not { } worker)
+                        return new(false, "MODEL_OVERRIDE_REQUIRES_IDLE");
+                    await worker.ReserveModelChange(cancellation);
+                }
+                await bundledPi.StopAsync();
+                next.Save();
+                bundledPi.Enable(stop.Token);
+                return new(true, Data: JsonValue.Create(true));
+            }
             if (request.Operation == "startSagePi")
             {
                 if (updateActivity.Held || LinkUpdateTransition.IsHeld()) return new(false, "UPDATE_LOCAL_ACTIVITY");

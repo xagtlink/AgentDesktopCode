@@ -516,6 +516,7 @@ export interface GatewayContext {
   startupUpdate?: { operationId: string; ready: boolean };
   cloudLaunchGrant?: (request?: JsonObject) => Promise<JsonObject>;
   member?: import('./member-enrollment.js').MemberEnrollment;
+  localPiModel?: ReturnType<typeof import('./hosted-pi-model.js').localPiModel>;
   guiMemberAccess?: boolean;
   /** Built-in PAC relay connector runtime (spec §10.1) — replaces the
    *  external daily_relay connector process. */

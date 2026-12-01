@@ -402,6 +402,9 @@ export async function handleOwnerRoute(
       } finally { finished?.(); }
     }
 
+    if (method === 'GET' && path === `${ROOT}/local-pi-model` && ctx.localPiModel) {
+      return {status:200,body:await ctx.localPiModel.catalog()};
+    }
     if (method === 'GET' && path === `${ROOT}/workbench-member` && ctx.member) {
       await ctx.member.refresh();
       return {status:200,body:await workbenchMember(()=>ctx.member!.current())};

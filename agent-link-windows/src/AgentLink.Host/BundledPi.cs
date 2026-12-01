@@ -30,12 +30,18 @@ internal sealed class BundledPi(string installRoot)
         run = null;
     }
 
-    internal string Status => !Installed ? "missing" : failure ?? (Starting ? "preparing" : Enabled ? "enabled" : "available");
+    internal int OwnerPort { get; set; }
+    private PiModel Binding()
+    {
+        var configured = PiModel.Read() ?? PiModel.FromEnvironment();
+        return configured.Mode == "member" ? configured with { Endpoint = $"http://127.0.0.1:{OwnerPort}/v1" } : configured;
+    }
+    internal string Status => !Installed ? "missing" : failure ?? (Starting ? "preparing" : Binding().Error() is not null ? "unconfigured" : Enabled ? "enabled" : "available");
 
     internal void Enable(CancellationToken lifetime)
     {
         if (!Installed) throw new IOException("LINK_COMPONENT_MISSING");
-        if (ModelError() is { } error) throw new IOException(error);
+        if (Binding().Error() is { } error) throw new IOException(error);
         Directory.CreateDirectory(root);
         LinkIdentity.SaveAtomic(Marker, []);
         if (failure is not null) { failure = null; retryAfter = default; }
@@ -44,30 +50,22 @@ internal sealed class BundledPi(string installRoot)
 
     internal void Reconcile(CancellationToken lifetime)
     {
-        if (!Enabled || !Installed || ModelError() is not null || lifetime.IsCancellationRequested ||
+        if (!Enabled || !Installed || lifetime.IsCancellationRequested ||
             run is { IsCompleted: false } || DateTimeOffset.UtcNow < retryAfter) return;
+        var model = Binding();
+        if (model.Error() is not null) return;
         retryAfter = DateTimeOffset.UtcNow.AddMinutes(1);
         session?.Dispose();
         session = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var ct = session.Token;
         run = Task.Run(async () =>
         {
-            try { await Serve(ct); }
+            try { await Serve(model, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
                 or InvalidOperationException or System.ComponentModel.Win32Exception or CryptographicException)
             { failure = "NATIVE_PI_START_FAILED"; }
         });
-    }
-
-    private static string? ModelError()
-    {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MODEL_NAME")) ||
-            !Uri.TryCreate(Environment.GetEnvironmentVariable("MODEL_BASE_URL"), UriKind.Absolute, out var url) ||
-            url.Scheme is not ("http" or "https")) return "MODEL_BINDING_UNCONFIGURED";
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MODEL_API_KEY"))) return "MODEL_AUTH_UNAVAILABLE";
-        return url.Host == "opencode.ai" && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LLM_HEADER_x_opencode_session"))
-            ? "MODEL_HEADER_UNCONFIGURED" : null;
     }
 
     private string PrepareRuntime()
@@ -99,7 +97,7 @@ internal sealed class BundledPi(string installRoot)
         if (child.Process.ExitCode != 0) throw new IOException("NATIVE_PI_START_FAILED");
     }
 
-    private async Task Serve(CancellationToken ct)
+    private async Task Serve(PiModel model, CancellationToken ct)
     {
         var runtime = PrepareRuntime();
         ct.ThrowIfCancellationRequested();
@@ -132,9 +130,10 @@ internal sealed class BundledPi(string installRoot)
         Directory.CreateDirectory(Path.GetDirectoryName(Card)!);
         File.Delete(Card);
         var serve = Command(node, Path.Combine(archiveRoot, "parent-life.mjs"), main, "serve", "--state", state);
-        foreach (var name in new[] { "MODEL_BASE_URL", "MODEL_API_KEY", "LLM_HEADER_x_opencode_session" })
-            if (Environment.GetEnvironmentVariable(name) is { } value) serve.Environment[name] = value;
-        serve.Environment["MODEL_DEFAULT_MODEL"] = Environment.GetEnvironmentVariable("MODEL_NAME");
+        serve.Environment["MODEL_BASE_URL"] = model.Endpoint;
+        serve.Environment["MODEL_API_KEY"] = model.Key;
+        serve.Environment["MODEL_DEFAULT_MODEL"] = model.Model;
+        if (!string.IsNullOrEmpty(model.Session)) serve.Environment["LLM_HEADER_x_opencode_session"] = model.Session;
         serve.Environment["WORKER_LOCAL_TOKEN"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         serve.Environment["GATEWAY_CONNECTION_ID"] = "builtin-sage-pi";
         serve.Environment["GATEWAY_WORKER_DROP_DIR"] = Path.GetDirectoryName(Card);

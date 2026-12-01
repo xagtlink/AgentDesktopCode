@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Icon } from '../app/Icon';
 import { errorText } from './state';
+import { PiModelSetup } from './PiModelSetup';
 
 interface Props {
   stage: 'disconnected' | 'empty' | 'disabled' | 'stopped' | 'unsupported';
@@ -21,6 +22,7 @@ export function LinkSetup({stage,detail,instance}:Props) {
   const client = useQueryClient();
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
+  const [configure,setConfigure] = useState(false);
   const pi = useQuery({queryKey:['link-pi-setup',instance], enabled:stage !== 'disconnected', queryFn:async () => {
     const result = await window.agentLink.sagePiStatus();
     return result.ok ? result.data : 'missing';
@@ -70,15 +72,18 @@ export function LinkSetup({stage,detail,instance}:Props) {
   return <section className="link-setup" aria-label="连接本机工作区">
     <Icon name={stage === 'disconnected' ? 'panel' : 'folder'} size={28}/>
     <h2>{missing ? '安装 Windows 版 Agent Link' : stage === 'disconnected' ? '连接 Agent Link' :
-      stage === 'empty' ? '添加第一个工作区' : '工作区尚未就绪'}</h2>
-    <p>{missing ? '从官方下载页获取 Windows 版 Agent Link。安装后打开它，添加工作区，再返回 Sage Code。' : instructions[stage]}</p>
+      stage === 'empty' ? (pi.data === 'unconfigured' ? '开始使用 Sage Pi' : '添加第一个工作区') : '工作区尚未就绪'}</h2>
+    <p>{missing ? '从官方下载页获取 Windows 版 Agent Link。安装后打开它，再返回 Sage Code。' :
+      stage === 'empty' && pi.data === 'unconfigured' ? '选择模型来源，开始本机的第一段对话。' : instructions[stage]}</p>
     {detail && !missing && <small role="status">{detail}</small>}
     {install.error && <small role="status">{install.error.message}</small>}
     {message && <small role="alert">{message}</small>}
+    {(configure || pi.data === 'unconfigured') && <PiModelSetup instance={instance} done={()=>{setConfigure(false);void pi.refetch();void refresh()}}/>}
     <div className="setup-actions">
-      {pi.data && pi.data !== 'missing' && <button type="button" disabled={busy || pi.data === 'preparing'} onClick={() => void startPi()}>
+      {pi.data && !['missing','unconfigured'].includes(pi.data) && !configure && <button type="button" disabled={busy || pi.data === 'preparing'} onClick={() => void startPi()}>
         {pi.data === 'preparing' ? '正在准备 Sage Pi…' : '启用本机 Sage Pi'}
       </button>}
+      {pi.data && !['preparing','missing','unconfigured'].includes(pi.data) && !configure && <button type="button" onClick={()=>setConfigure(true)}>配置 Sage Pi 模型</button>}
       {(missing || install.data === true) && <button type="button" disabled={busy} onClick={() => void open()}>
         {missing ? '查看官方下载页' : '打开 Agent Link'}
       </button>}

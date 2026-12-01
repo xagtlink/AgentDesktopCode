@@ -3099,6 +3099,16 @@ void app.whenReady().then(() => {
     const routes = {
       'link/installed': () => linkInstalled(),
       'link/sage-pi-status': () => ops.sagePiStatus(),
+      'link/sage-pi-model': () => ops.sagePiModel(),
+      'link/pi-member-models': () => ops.sagePiMemberModels(),
+      'link/configure-pi': (value:unknown) => ops.configureSagePi(value),
+      'link/open-member-device': async (code:unknown) => {
+        if (typeof code !== 'string' || !/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) throw new Error('INVALID_REQUEST');
+        const origin = new URL(process.env.AGENT_LINK_MEMBER_ORIGIN || 'https://api.steercrew.com');
+        if (origin.protocol !== 'https:' || origin.username || origin.password) throw new Error('INVALID_REQUEST');
+        await shell.openExternal(new URL('/member/device?userCode='+code, origin.origin).href);
+        return true;
+      },
       'link/start-sage-pi': () => ops.startSagePi(),
       'link/open-app': async () => {
         if (await shell.openPath(linkComponent('AgentLink.exe'))) throw new Error('LINK_OPEN_FAILED');

@@ -1,5 +1,6 @@
 import type { LinkAgent, LinkCapabilities, LinkCatalog, LinkMessage, LinkMaterial, StudioResult, LinkPage, LinkResult, LinkReview, LinkRun, LinkSession } from '../../shared/link';
 import type { LinkHost } from './pipe';
+import type { PiModelView, PiMemberModels } from '../../shared/link';
 import type { LinkUsage } from '../../shared/linkWindows';
 import { GitError } from './gitProcess';
 
@@ -35,6 +36,7 @@ function target(value: unknown, fields: string[] = []) {
 }
 
 const publicErrors = new Set(['INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
+  'MODEL_CONSENT_REQUIRED','MODEL_ENTITLEMENT_REQUIRED','MEMBER_LOGIN_REQUIRED','MEMBER_MODEL_UNAVAILABLE',
   'LINK_COMPONENT_MISSING','LINK_OPEN_FAILED','QUOTA_UNAVAILABLE','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','NATIVE_INPUT_EXPIRED','NATIVE_TARGET_CHANGED',
   'SHARED_SESSION_BUSY', 'SESSION_NOT_FOUND', 'GATEWAY_UNAVAILABLE', 'IDEMPOTENCY_PAYLOAD_MISMATCH',
   'MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED','NATIVE_PI_START_FAILED','DEVICE_SCOPE_DENIED','PREFLIGHT_CHANGED','MEMBER_ACCOUNT_CHANGED','MEMBER_ACCOUNT_UNAVAILABLE','BOT_COORDINATOR_UNSUPPORTED','INVALID_SCHEDULE','IMAGE_UNAVAILABLE','MATERIAL_TOO_LARGE','ACCESS_POLICY_REQUIRES_IDLE','MODEL_OVERRIDE_REQUIRES_IDLE','WORKBENCH_POLICY_UNAVAILABLE','VOICE_UNAVAILABLE','LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED']);
@@ -52,12 +54,36 @@ export class LinkOperations {
 
   async sagePiStatus(): Promise<string> {
     const state = await this.read({operation:'sagePiStatus'});
-    if (typeof state !== 'string' || !['available','missing','preparing','enabled','NATIVE_PI_START_FAILED'].includes(state)) protocol();
+    if (typeof state !== 'string' || !['unconfigured','available','missing','preparing','enabled','NATIVE_PI_START_FAILED'].includes(state)) protocol();
     return state;
   }
 
   async startSagePi(): Promise<boolean> {
     if (await this.read({operation:'startSagePi'}) !== true) protocol();
+    return true;
+  }
+
+  async sagePiModel(): Promise<PiModelView> {
+    const data = object(await this.read({operation:'sagePiModel'}));
+    return {mode:data.mode === 'member' || data.mode === 'custom' ? data.mode : undefined,
+      model:bounded(data.model,256) ? data.model : undefined, endpoint:bounded(data.endpoint,2048) ? data.endpoint : undefined};
+  }
+
+  async sagePiMemberModels(): Promise<PiMemberModels> {
+    const data = object(await this.read({operation:'sagePiMemberModels'}));
+    if (typeof data.signedIn !== 'boolean') protocol();
+    return {signedIn:data.signedIn, memberId:id(data.memberId) ? data.memberId : undefined,
+      models:Array.isArray(data.models) ? data.models.filter((m):m is string => bounded(m,256)) : [],
+      userCode:typeof data.userCode==='string' && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(data.userCode) ? data.userCode : undefined};
+  }
+
+  async configureSagePi(value:unknown):Promise<boolean> {
+    const data = object(value);
+    const member = data.mode === 'member';
+    input(data, member ? ['mode','model','memberId'] : ['mode','model','endpoint','key','session']);
+    if (!bounded(data.model,256) || (member ? !id(data.memberId) : data.mode !== 'custom' ||
+      !bounded(data.endpoint,2048) || !bounded(data.key,4096) || (data.session !== undefined && !bounded(data.session,4096)))) invalid();
+    if (await this.read({operation:'configureSagePi',args:data}) !== true) protocol();
     return true;
   }
 

@@ -302,6 +302,10 @@ export function createOwnerListener(opts: OwnerListenerOptions): http.Server {
 
   const server = http.createServer();
   server.on('request', (req, res) => {
+    if (opts.ctx.localPiModel && req.url === '/v1/chat/completions') {
+      opts.ctx.localPiModel.handle(req, res);
+      return;
+    }
     dispatch(req, res, maxRawBody, (request) => handleOwnerRoute(opts.ctx, request, {
       ownerToken: opts.ownerToken,
       ownerClientToken: opts.ownerClientToken,

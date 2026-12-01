@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {StudioJobs} from './StudioJobs';
+import {PiModelSetup} from './PiModelSetup';
 import type {LinkAgent} from '../../../electron/shared/link';
 import {Icon} from '../app/Icon';
 import {engineLabel,errorText} from './state';
@@ -13,6 +14,7 @@ async function read<T>(request:Promise<LinkResult<T>>) {
 }
 const number = new Intl.NumberFormat('zh-CN');
 export function UsagePanel({instance,agent,close}:{instance:string;agent?:LinkAgent;close():void}) {
+  const [modelOpen,setModelOpen] = useState(false);
   const [days,setDays] = useState<1|7>(1);
   const [dayIndex,setDayIndex] = useState(6);
   const trend = useQuery({queryKey:['usage-trend',instance],queryFn:() => read(window.agentLink.usageTrend()),staleTime:60000});
@@ -28,6 +30,10 @@ export function UsagePanel({instance,agent,close}:{instance:string;agent?:LinkAg
       <button aria-label="刷新用量和额度" disabled={usage.isFetching || quota.isFetching || trend.isFetching} onClick={() => {void usage.refetch();void quota.refetch();void trend.refetch();}}><Icon name="refresh"/></button>
       <button autoFocus aria-label="关闭用量" onClick={close}><Icon name="x"/></button></header>
     <div className="usage-scroller">
+      {typeof window.agentLink.sagePiModel === 'function' && <section>
+        <button onClick={()=>setModelOpen(!modelOpen)} aria-expanded={modelOpen}>配置 Sage Pi 模型</button>
+        {modelOpen && <PiModelSetup instance={instance} done={()=>setModelOpen(false)}/>}
+      </section>}
       {typeof window.agentLink.studio === "function" && <StudioJobs instance={instance} agent={agent}/>}
       <section><h3>代理用量</h3><p>CC Switch 代理记录</p><div className="usage-period">{([1,7] as const).map(d =>
         <button key={d} aria-pressed={days===d} onClick={() => setDays(d)}>{d===1?'近 24 小时':'近 7 天'}</button>)}</div>

@@ -66,7 +66,7 @@ import { Devices } from './devices.js';
 import { GatewayApprovals } from './approvals.js';
 import { GatewayUsage } from './usage.js';
 import { LocalTaskAccess } from './local-tasks.js';
-import { hostedPiModel } from './hosted-pi-model.js';
+import { hostedPiModel, localPiModel } from './hosted-pi-model.js';
 import { hostedPiFiles } from './hosted-pi-files.js';
 import { clearCloudOwnerGrant, WindowsCloudLaunch } from './windows-cloud-launch.js';
 import { LocalSchedules } from './local-schedules.js';
@@ -1026,6 +1026,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   // cluster, the cloud-launch ledger and the relay connector; the
   // PAC_RELAY_* env file stays only as the externally-injected fallback.
   const hostedPi = process.platform === 'linux' && opts.localCliOnly && env('DEVICE_GATEWAY_HOSTED_PI') === '1';
+  const localPi = process.platform === 'win32' && env('DEVICE_GATEWAY_LOCAL_PI_MODEL') === '1';
   const modelKey = hostedPi ? requiredEnv('DEVICE_GATEWAY_HOSTED_MODEL_KEY') : undefined;
   const modelPort = hostedPi ? requiredPort('DEVICE_GATEWAY_HOSTED_MODEL_PORT') : undefined;
   const memberDisabled = env('DEVICE_GATEWAY_MEMBER') === '0' || env('DEVICE_GATEWAY_MEMBER') === 'off';
@@ -1054,7 +1055,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
           personalHostId: host.id, storeId: host.storeId,
           certificateSha256: config.certificateSha256!,
         },
-      } : undefined, hostedPi)
+      } : undefined, hostedPi || localPi)
     : undefined;
   if (hostedPi && !member) configError('CONFIG_INVALID', 'Hosted Pi requires member enrollment');
   const hostedModel = member && modelKey && modelPort !== undefined
@@ -1073,6 +1074,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     })
     : undefined;
   if (member !== undefined) ctx.member = member;
+  if (member && localPi) ctx.localPiModel = localPiModel(member, opts.ownerClientToken);
   if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
   if (memberRelay !== undefined) ctx.memberRelay = memberRelay;
   const memberCluster = (member !== undefined || (clusterSession && cloudOrigin)) && !cloudRecoveryOnly
