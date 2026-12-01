@@ -34,7 +34,7 @@ async function settle(waiter,timeout=240000){
   return null;
 }
 try{
-  app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env});
+  app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env});
   page=await app.firstWindow();
   await page.waitForTimeout(6000);
 

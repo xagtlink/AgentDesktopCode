@@ -18,7 +18,7 @@ const env={...process.env,CODEAGENT_DESKTOP_PROFILE:'acs-e2e',CODEAGENT_DESKTOP_
 const report={schemaVersion:'acs-electron-e2e/1',result:'FAIL',steps:[],samples:[]};
 let app,page;
 try{
- app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env});
+ app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env});
  page=await app.firstWindow();
  await page.waitForTimeout(6000); // service attach + capability handshake
  report.acsBanner=await page.locator('text=ACS 会话服务未连接').count();

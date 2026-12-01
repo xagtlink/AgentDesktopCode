@@ -615,7 +615,7 @@ internal sealed class ManagedAgents : IDisposable
     /// without one it launches a fresh session — that's the "new session"
     /// path. Errors surface as the bridge's {code}.</summary>
     internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
-        string? instruction, string? requestKey, CancellationToken cancellation)
+        string? instruction, string? requestKey, CancellationToken cancellation, string? model = null, string? effort = null)
     {
         var (entry, child) = Running(key);
         if (sessionId is { Length: >= 129 })
@@ -634,10 +634,33 @@ internal sealed class ManagedAgents : IDisposable
             ["instruction"] = text,
             ["sharedSession"] = true,
         };
+        if ((model != null || effort != null) && sessionId != null) throw new IOException("INVALID_REQUEST");
+        if (model != null) body["model"] = model;
+        if (effort != null) body["effort"] = effort;
         if (sessionId is { Length: > 0 }) body["adoptSessionId"] = sessionId;
         using var request = BridgeRequest(child, HttpMethod.Post, "local/v1/tasks");
         request.Headers.Add("Idempotency-Key", key0);
         request.Content = System.Net.Http.Json.JsonContent.Create(body);
+        using var response = await sessionClient.SendAsync(request, cancellation);
+        return await BridgeJsonAsync(response, cancellation);
+    }
+
+    internal async Task<JsonNode?> WorkbenchAsync(string key, string operation, JsonNode? args, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        var query = $"?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}";
+        var path = "local/v1/workbench/" + operation;
+        if (operation != "capabilities")
+        {
+            if (args?["sessionId"]?.GetValue<string>() is not { Length: > 0 and < 129 } id
+                || !System.Text.RegularExpressions.Regex.IsMatch(id, @"^[\w-][\w.-]*$"))
+                throw new IOException("INVALID_REQUEST");
+            path += "/" + Uri.EscapeDataString(id);
+        }
+        if (operation == "review" && args?["turnId"]?.GetValue<string>() is { Length: > 0 and < 129 } turn)
+            query += "&turnId=" + Uri.EscapeDataString(turn);
+        using var request = BridgeRequest(child, operation == "action" ? HttpMethod.Post : HttpMethod.Get, path + query);
+        if (operation == "action") request.Content = System.Net.Http.Json.JsonContent.Create(args);
         using var response = await sessionClient.SendAsync(request, cancellation);
         return await BridgeJsonAsync(response, cancellation);
     }

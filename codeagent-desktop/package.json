@@ -2,7 +2,8 @@
   "name": "@business/codeagent-desktop",
   "version": "0.0.1",
   "private": true,
-  "description": "CodeAgent Desktop (Electron) - EW0 security spike",
+  "productName": "Sage Code",
+  "description": "Sage Code desktop client for Agent Link",
   "type": "commonjs",
   "packageManager": "pnpm@11.24.0",
   "engines": {
@@ -19,6 +20,8 @@
     "gen:protocol": "node scripts/generate-protocol.mjs",
     "apply:fuses": "node build/apply-fuses.mjs",
     "start": "electron .",
+    "start:link": "electron . --agent-link",
+    "start:service": "electron . --service-workbench",
     "e2e:mac": "node scripts/mac-native-electron-e2e.mjs"
   },
   "devDependencies": {
@@ -40,5 +43,8 @@
     "vite": "8.2.2",
     "vitest": "4.1.11",
     "yaml": "2.9.0"
+  },
+  "dependencies": {
+    "node-pty": "1.1.0"
   }
 }

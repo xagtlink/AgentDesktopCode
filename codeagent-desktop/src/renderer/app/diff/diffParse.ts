@@ -17,23 +17,26 @@ export interface DiffLine {
   text: string;
 }
 
-const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 export function parseUnifiedPatch(patch: string): DiffLine[] {
   const rows: DiffLine[] = [];
   let oldNo = 0;
   let newNo = 0;
-  let inHunk = false;
+  let oldEnd = 0;
+  let newEnd = 0;
   for (const line of patch.split('\n')) {
+    const inHunk = oldNo < oldEnd || newNo < newEnd;
     const hunk = HUNK_RE.exec(line);
     if (hunk) {
       oldNo = Number(hunk[1]);
-      newNo = Number(hunk[2]);
-      inHunk = true;
+      newNo = Number(hunk[3]);
+      oldEnd = oldNo + Number(hunk[2] ?? 1);
+      newEnd = newNo + Number(hunk[4] ?? 1);
       rows.push({ kind: 'hunk', oldNo: null, newNo: null, sign: '', text: line });
       continue;
     }
-    if (line.startsWith('+++') || line.startsWith('---')) {
+    if (!inHunk && (line.startsWith('+++') || line.startsWith('---'))) {
       rows.push({ kind: 'file', oldNo: null, newNo: null, sign: '', text: line });
       continue;
     }

@@ -294,7 +294,7 @@ async function runTaskB(lane,drv,createArgs){
 }
 
 async function run(){
-  app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:'lane-suite',CODEAGENT_DESKTOP_PROFILE_ROOT:PROFILE_ROOT}});
+  app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:'lane-suite',CODEAGENT_DESKTOP_PROFILE_ROOT:PROFILE_ROOT}});
   page=await app.firstWindow();
   await page.waitForTimeout(6000);
   const engines=await discoverEngines();

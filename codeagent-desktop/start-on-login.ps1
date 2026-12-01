@@ -147,6 +147,6 @@ if (-not $existingDesktop) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $appLog = Join-Path $logDir "electron-autostart-$stamp.log"
     $appErrLog = Join-Path $logDir "electron-autostart-$stamp.err.log"
-    Start-Process -FilePath $ElectronCmd -ArgumentList '.' -WorkingDirectory $AppRoot -RedirectStandardOutput $appLog -RedirectStandardError $appErrLog | Out-Null
+    Start-Process -FilePath $ElectronCmd -ArgumentList @('.', '--service-workbench') -WorkingDirectory $AppRoot -RedirectStandardOutput $appLog -RedirectStandardError $appErrLog | Out-Null
 }
 Write-Output "CodeAgent Desktop autostart completed at $endpoint"

@@ -123,5 +123,5 @@ if ($Build) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-& pnpm start
+& pnpm run start:service
 exit $LASTEXITCODE

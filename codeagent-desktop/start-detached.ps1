@@ -70,7 +70,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $outLog = Join-Path $logDir "electron-app-$stamp.log"
 $errLog = Join-Path $logDir "electron-app-$stamp.err.log"
 
-$proc = Start-Process -FilePath $ElectronCmd -ArgumentList '.' -WorkingDirectory $AppRoot -PassThru `
+$proc = Start-Process -FilePath $ElectronCmd -ArgumentList @('.', '--service-workbench') -WorkingDirectory $AppRoot -PassThru `
     -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 Write-Host ("Electron 已分离启动 pid={0} endpoint={1}" -f $proc.Id, $endpoint) -ForegroundColor Green
 Write-Host ("日志: {0}" -f $outLog)

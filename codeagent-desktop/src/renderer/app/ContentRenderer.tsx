@@ -124,7 +124,9 @@ function InlineText(props: { text: string }): React.JSX.Element {
       const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       const href = link ? safeExternalHref(link[2]!) : null;
       if (link && href) {
-        parts.push(<a key={key++} href={href} onClick={(event) => { event.preventDefault(); void window.codeAgentDesktop.openExternalHttps(href); }}>{link[1]}</a>);
+        parts.push(<a key={key++} href={href} target="_blank" rel="noreferrer" onClick={(event) => {
+          if (window.codeAgentDesktop) { event.preventDefault(); void window.codeAgentDesktop.openExternalHttps(href); }
+        }}>{link[1]}</a>);
       } else parts.push(<span key={key++} className="unsafe-link">{token}</span>);
     }
     last = match.index + token.length;

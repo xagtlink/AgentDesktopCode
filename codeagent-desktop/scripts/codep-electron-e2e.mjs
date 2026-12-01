@@ -26,7 +26,7 @@ async function api(method,tail,body){
 }
 let app,page;
 try{
- app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env});
+ app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env});
  page=await app.firstWindow();
  await page.getByLabel('原生任务诊断').click();
  await expect(page.getByRole('heading',{name:'原生任务',exact:true})).toBeVisible({timeout:30000});

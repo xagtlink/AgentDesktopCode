@@ -10,7 +10,7 @@ const OUT=process.env.PC_E2E_OUTPUT||'E:/project/e2e-electron-pi+codex/process-p
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
 const PROFILE=process.env.PROBE_PROFILE||'proc-probe';
 const PROFILE_ROOT=process.env.PROBE_PROFILE_ROOT||path.join(OUT,'_profiles');
-const app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:PROFILE,CODEAGENT_DESKTOP_PROFILE_ROOT:PROFILE_ROOT}});
+const app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:PROFILE,CODEAGENT_DESKTOP_PROFILE_ROOT:PROFILE_ROOT}});
 const page=await app.firstWindow();
 await page.waitForTimeout(6000);
 // open native launcher, pick engine from arg

@@ -1,4 +1,15 @@
-# CodeAgent Desktop
+# Sage Code
+
+## Sage Code（Windows）
+
+Windows 默认打开 Sage Code。运行本机 Agent Link 后，在本目录执行 `npm run build` 和 `npm start`。
+左栏按 Agent 筛选工作区和最近会话，支持读取历史、新建和续聊。
+此入口直接连接当前用户的 Link Host，使用独立的默认桌面 profile。
+接口、草稿与请求恢复、验证命令和真实 CLI 双向联验结果见[详细设计](docs/agent-link-workbench-design.md)。
+
+## Service 工作台
+
+显式启动命令为 `npm run start:service`。原有 Service 专项启动脚本同样进入此工作台。
 
 Electron 桌面端是 Service 的客户端。默认连接模式是 `SHARED_ATTACH`：先连接已经运行的本地
 Service；它不会因为 attach 失败而偷偷启动第二个 Service。`OWNED_PRIVATE` 只能由显式配置选择，

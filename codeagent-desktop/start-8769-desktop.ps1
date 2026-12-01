@@ -12,7 +12,7 @@ $electron = Join-Path $appRoot 'node_modules\.bin\electron.CMD'
 $logDir = Join-Path $businessRoot 'logs'
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$proc = Start-Process -FilePath $electron -ArgumentList '.' -WorkingDirectory $appRoot -PassThru `
+$proc = Start-Process -FilePath $electron -ArgumentList @('.', '--service-workbench') -WorkingDirectory $appRoot -PassThru `
     -RedirectStandardOutput (Join-Path $logDir "electron-8769-$stamp.log") `
     -RedirectStandardError (Join-Path $logDir "electron-8769-$stamp.err.log")
 Write-Output "electron pid=$($proc.Id) endpoint=http://127.0.0.1:8769"

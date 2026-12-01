@@ -5,6 +5,10 @@ import { collaborationDefinition, createCollaborationHandler } from './ipc/colla
 import { personalDefinition, createPersonalHandler } from './ipc/personal';
 import { personalAccessDefinition, createPersonalAccessHandler } from './ipc/personalAccess';
 import { PersonalAccessSession } from './personal-access/session';
+import { LinkHost } from './link/pipe';
+import { TerminalWindows } from './link/terminalWindows';
+import { readAccountQuotas } from './link/usage';
+import { LinkOperations, linkResult } from './link/operations';
 /**
  * Electron main entry (EW2): secure shell + service supervisor wiring.
  * Thin assembly only — every security decision lives in tested modules
@@ -248,8 +252,11 @@ protocol.registerSchemesAsPrivileged(privilegedSchemes());
 // Enterprise/legacy service on 8765 must never be selected by fallback.
 const DEFAULT_ATTACH_ENDPOINT = 'http://127.0.0.1:8766';
 
+const linkMode = !process.argv.includes('--service-workbench')
+  && (process.platform === 'win32' || process.argv.includes('--agent-link'));
+const explicitProfile = process.env.CODEAGENT_DESKTOP_PROFILE || process.argv.some(arg => arg === '--desktop-profile' || arg.startsWith('--desktop-profile='));
 const launchProfile: DesktopLaunchProfile = resolveLaunchProfile({
-  argv: process.argv,
+  argv: linkMode && !explicitProfile ? [...process.argv, '--desktop-profile', 'link-workbench'] : process.argv,
   env: process.env,
   appRoot: app.getAppPath(),
   isPackaged: app.isPackaged,
@@ -270,7 +277,7 @@ app.setPath('sessionData', profilePathPlan.sessionData);
 app.setPath('crashDumps', profilePathPlan.crashDumps);
 app.setAppLogsPath(profilePathPlan.logs);
 
-const startupConnectionEndpoint = process.env.CODEAGENT_SERVICE_ENDPOINT
+const startupConnectionEndpoint = linkMode ? undefined : process.env.CODEAGENT_SERVICE_ENDPOINT
   ?? readPrelockAttachEndpoint(launchProfile.userDataDir)
   ?? DEFAULT_ATTACH_ENDPOINT;
 const gotLock = app.requestSingleInstanceLock(buildSecondInstanceIntent(process.env, {
@@ -2960,7 +2967,7 @@ function rendererRoot(): string {
 function preloadPath(): string {
   // tsconfig.preload (rootDir ".") emits to
   // dist-electron/electron/preload/preload.js — sibling of the main dir.
-  return path.resolve(__dirname, '..', 'preload', 'preload.js');
+  return path.resolve(__dirname, '..', 'preload', linkMode ? 'linkPreload.js' : 'preload.js');
 }
 
 function windowState(): { isMaximized: boolean; isMinimized: boolean } {
@@ -2980,14 +2987,14 @@ function createWindow(): void {
     height: 800,
     minWidth: 900,
     minHeight: 560,
-    frame: false,
+    frame: linkMode,
     webPreferences: buildWebPreferences(preloadPath())
   });
 
-  const currentUrl = `${APP_SCHEME}://codeagent/index.html`;
+  const currentUrl = `${APP_SCHEME}://codeagent/${linkMode ? 'link' : 'index'}.html`;
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (navigationDecision(currentUrl, targetUrl) !== 'ALLOW') {
+    if ((linkMode && targetUrl !== currentUrl) || navigationDecision(currentUrl, targetUrl) !== 'ALLOW') {
       event.preventDefault();
     }
   });
@@ -3029,7 +3036,8 @@ function hardenSession(): void {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': [CSP_HEADER]
+        'Content-Security-Policy': [details.url === 'app://codeagent/link-terminal.html'
+          ? CSP_HEADER.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'") : CSP_HEADER]
       }
     });
   });
@@ -3066,6 +3074,8 @@ app.on('second-instance', (_event, _commandLine, _workingDirectory, additionalDa
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
+  } else if (linkMode && app.isReady() && BrowserWindow.getAllWindows().length) {
+    createWindow();
   }
 });
 
@@ -3075,21 +3085,51 @@ void app.whenReady().then(() => {
     channel: launchProfile.channel,
     createdByVersion: app.getVersion()
   });
-  configStore = new SecureConfigStore(launchProfile.userDataDir, createSecretStore());
-  preferencesStore = new DesktopPreferencesStore(launchProfile.userDataDir);
-  migrateLegacyPreferences(launchProfile.userDataDir, preferencesStore);
-  notifications = new NotificationCoordinator();
-  // Environment endpoint/token overrides are process-scoped. They must not be
-  // silently persisted or overwrite an existing profile credential record.
-  tokenPersisted = configStore.loadToken() !== null;
+  if (linkMode) {
+    const ops = new LinkOperations(new LinkHost());
+    const terminals = new TerminalWindows(ops);
+    const routes = {
+      'link/usage': (days: unknown) => ops.usage(days),
+      'link/quota': () => readAccountQuotas(),
+      'link/open-tui': (value: unknown) => terminals.open(value),
+      'link/tui-windows': () => terminals.list(),
+      'link/tile-tui': () => terminals.tile(mainWindow),
+      'link/focus-tui': (id: unknown) => terminals.focus(id),
+      'link/catalog': () => ops.catalog(),
+      'link/capabilities': (value: unknown) => ops.capabilities(value),
+      'link/run': (value: unknown) => ops.run(value),
+      'link/review': (value: unknown) => ops.review(value),
+      'link/action': (value: unknown) => ops.action(value),
+      'link/sessions': (value: unknown) => ops.sessions(value),
+      'link/transcript': (value: unknown) => ops.transcript(value),
+      'link/send': (value: unknown) => ops.send(value)
+    };
+    for (const [channel, handler] of Object.entries(routes)) {
+      ipcMain.handle(channel, (event, value: unknown) => {
+        const frame = event.senderFrame;
+        if (!mainWindow || event.sender !== mainWindow.webContents || !frame
+          || frame !== event.sender.mainFrame || frame.url !== 'app://codeagent/link.html') {
+          return {ok:false, error:'INVALID_REQUEST'};
+        }
+        return linkResult<unknown>(async () => handler(value));
+      });
+    }
+  } else {
+    configStore = new SecureConfigStore(launchProfile.userDataDir, createSecretStore());
+    preferencesStore = new DesktopPreferencesStore(launchProfile.userDataDir);
+    migrateLegacyPreferences(launchProfile.userDataDir, preferencesStore);
+    notifications = new NotificationCoordinator();
+    // Environment overrides remain scoped to the legacy process.
+    tokenPersisted = configStore.loadToken() !== null;
+    registerIpcHandlers();
+  }
   registerAppProtocolHandler();
   hardenSession();
-  registerIpcHandlers();
   // The renderer owns the only visible window chrome. Keep Electron's native
   // application menu out of the desktop shell as well.
   Menu.setApplicationMenu(null);
   createWindow();
-  void refreshServiceStatus();
+  if (!linkMode) void refreshServiceStatus();
   if (pendingSecondInstanceNotice) {
     void dialog.showMessageBox({ type: 'info', message: pendingSecondInstanceNotice });
     pendingSecondInstanceNotice = null;

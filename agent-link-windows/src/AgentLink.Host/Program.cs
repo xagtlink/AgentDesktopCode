@@ -816,6 +816,18 @@ internal sealed class LinkHost : IDisposable
                     return new(true, Data: await managed.HistoryReadAsync(
                         histArgs["engine"]?.GetValue<string>() ?? "",
                         histArgs["file"]?.GetValue<string>(), cancellation));
+                case "agentWorkbenchCapabilities" when request.Id is { } capKey:
+                    return new(true, Data: await managed.WorkbenchAsync(capKey, "capabilities", null, cancellation));
+                case "agentWorkbenchRun" when request.Id is { } runKey:
+                    return new(true, Data: await managed.WorkbenchAsync(runKey, "run", request.Args, cancellation));
+                case "agentWorkbenchReview" when request.Id is { } reviewKey:
+                    return new(true, Data: await managed.WorkbenchAsync(reviewKey, "review", request.Args, cancellation));
+                case "agentWorkbenchAction" when request.Id is { } actionKey:
+                    return new(true, Data: await managed.WorkbenchAsync(actionKey, "action", request.Args, cancellation));
+                case "agentWorkbenchSend" when request.Id is { } sendKey && request.Args is { } sendArgs:
+                    return new(true, Data: await managed.SessionSendAsync(sendKey, sendArgs["sessionId"]?.GetValue<string>(),
+                        sendArgs["text"]?.GetValue<string>(), sendArgs["requestKey"]?.GetValue<string>(), cancellation,
+                        sendArgs["model"]?.GetValue<string>(), sendArgs["effort"]?.GetValue<string>()));
                 case "agentSessionList" when request.Id is { } slKey:
                     return new(true, Data: await managed.SessionListAsync(slKey, cancellation));
                 case "agentSessionTranscript" when request.Id is { } trKey && request.Args is { } trArgs:

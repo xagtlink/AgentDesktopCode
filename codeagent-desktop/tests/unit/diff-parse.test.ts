@@ -46,6 +46,14 @@ describe('parseUnifiedPatch (U4 §8.1)', () => {
     expect(rows[2]).toMatchObject({ kind: 'del', oldNo: 2, newNo: null });
   });
 
+  it('quotes file-header-like content on the correct side of a hunk', () => {
+    const patch = '@@ -7,1 +9,1 @@\n---value\n+++value\n--- a/next\n+++ b/next';
+    const rows = parseUnifiedPatch(patch);
+    expect(rows[1]).toMatchObject({kind:'del', oldNo:7, text:'--value'});
+    expect(rows[2]).toMatchObject({kind:'add', newNo:9, text:'++value'});
+    expect(rows[3]?.kind).toBe('file');
+  });
+
   it('returns an empty list for an empty patch', () => {
     expect(parseUnifiedPatch('')).toEqual([{ kind: 'meta', oldNo: null, newNo: null, sign: '', text: '' }]);
   });

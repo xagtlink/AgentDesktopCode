@@ -17,7 +17,7 @@ const env={...process.env,CODEAGENT_DESKTOP_PROFILE:'windows-native-e2e',CODEAGE
 const report={schemaVersion:'windows-native-electron/1',result:'FAIL',steps:[],saveDialog:process.env.PC_E2E_SAVE_DIR?'instrumented-path-only':'not-automated'};
 let app,page;
 try{
- app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env});page=await app.firstWindow();
+ app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env});page=await app.firstWindow();
  await expect(page.getByRole('heading',{name:'原生任务',exact:true})).toBeVisible();
  await page.getByLabel('原生项目').selectOption({label:process.env.PC_E2E_PROJECT});
  await expect(page.getByTestId('mac-preflight')).toContainText(process.env.PC_E2E_ENGINE??'pi');

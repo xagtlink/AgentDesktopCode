@@ -154,6 +154,12 @@ if (Test-Path -LiteralPath (Join-Path $terminalRuntime 'package-lock.json')) {
     }
     Get-ChildItem -LiteralPath $ptyPrebuilds -Directory | Where-Object Name -ne 'win32-x64' |
         Remove-Item -Recurse -Force
+    & $runtimeNode (Join-Path $product 'tests/terminal-payload.mjs') (Join-Path $terminalRuntime 'session.mjs')
+    if ($LASTEXITCODE) { throw 'Packaged Windows terminal smoke failed.' }
+    & $runtimeNode (Join-Path $product 'tests/terminal-transcript.mjs') (Join-Path $payload 'AgentLink.Tui.exe')
+    if ($LASTEXITCODE) { throw 'Packaged Windows transcript smoke failed.' }
+} else {
+    throw 'Terminal runtime lockfile missing from the CLI bridge.'
 }
 
 # Optional locked PAC relay connector (control-relay-package/1 from

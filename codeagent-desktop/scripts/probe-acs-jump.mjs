@@ -8,7 +8,7 @@ const webRequire=createRequire(path.resolve(root,'../control-plane-web/package.j
 const {_electron,expect}=webRequire('@playwright/test');
 const OUT=process.env.PC_E2E_OUTPUT||'E:/project/e2e-electron-pi+codex/acs-jump-probe';
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-const app=await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:'acs-jump',CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(OUT,'_profiles')}});
+const app=await _electron.launch({executablePath:require('electron'),args:[root,'--service-workbench'],cwd:root,env:{...env,CODEAGENT_DESKTOP_PROFILE:'acs-jump',CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(OUT,'_profiles')}});
 const page=await app.firstWindow();
 await page.waitForTimeout(6000);
 await page.getByRole('button',{name:/新建会话/}).first().click();

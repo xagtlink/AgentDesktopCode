@@ -19,7 +19,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 
 const app = await electron.launch({
   executablePath: require('electron'),
-  args: [root, '--enable-logging'],
+  args: [root, '--service-workbench', '--enable-logging'],
   cwd: root,
   env,
   timeout: 30_000,
