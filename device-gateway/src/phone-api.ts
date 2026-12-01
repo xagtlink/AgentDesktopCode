@@ -769,6 +769,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       ? await ctx.botTasks.setReviewer(token, botReview[1]!, jsonBody(req))
       : await ctx.botTasks.phoneReview(token, botReview[1]!, jsonBody(req)) };
   }
+  const botCategory = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})\/category$/.exec(path);
+  if (botCategory && method === 'PUT' && ctx.botTasks) {
+    return { status: 200, body: ctx.botTasks.setCategory(token, botCategory[1]!, jsonBody(req)) };
+  }
   const renameBot = /^\/personal\/v1\/bot-tasks\/([a-f0-9]{64})$/.exec(path);
   if (renameBot && method === 'PUT' && ctx.botTasks) {
     return { status: 200, body: ctx.botTasks.rename(token, renameBot[1]!, jsonBody(req)) };

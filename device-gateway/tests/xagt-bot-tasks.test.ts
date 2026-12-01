@@ -124,6 +124,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   const decisions: Record<string, unknown>[] = [];
   const tokens: string[] = [];
   const launched: unknown[] = [];
+  const instructions: string[] = [];
   const children: Record<string, unknown>[] = [];
   const bytes = Buffer.from('<svg><!--' + 'x'.repeat(4000) + '--></svg>');
   const digest = createHash('sha256').update(bytes).digest('hex');
@@ -140,6 +141,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     ownerCatalog: async () => ({ backendStoreId: 'codex-store', projects: [{projectId:'workspace'}], engines: [{engineId:'codex'}] }),
     launchBot: async (_token, backend, wire, _key, runner) => {
       launched.push(wire);
+      instructions.push(String(runner.instructions));
       count++;
       if (pauseLaunch) await pauseLaunch;
       const taskId = 'native-main-' + count;
@@ -203,7 +205,8 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   };
   const approvals = new GatewayApprovals(store, { activeDevices: () => [owner, other] });
   const bots = new BotTasks(store, port, auth, approvals, { origin: 'http://127.0.0.1:1', node: '/node', script: '/xagt-mcp.mjs' });
-  const first = { ...launchScopes[0], childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
+  const identity = { name: 'GrokBot', avatar: 'planet' };
+  const first = { ...launchScopes[0], botProfile: identity, childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
     targets: [{ ...launchScopes[1], sessionId: 'claude-original' }] };
   const rpc = (operation: string, args: object, bot = 1, threadId = 'codex-thread-' + bot) =>
     bots.rpc(tokens[bot - 1], { operation, arguments: args, threadId });
@@ -216,15 +219,43 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     unblockLaunch!();
     pauseLaunch = undefined;
     const a = await creating;
-    const b = await bots.create('phone', { ...first, requestKey: 'request-b', instruction: '另做一件事', childAccessPolicy: 'inherit' });
+    const b = await bots.create({deviceId:owner.id}, { ...first, botProfile: undefined, reuseBotId: a.botId, category: 'research', requestKey: 'request-b', instruction: '另做一件事', childAccessPolicy: 'inherit' });
     expect(a.taskId).not.toBe(b.taskId);
     expect(await bots.create('phone', { ...first, engineId: first.engineId })).toEqual(a);
+    expect(await bots.create({deviceId:owner.id}, first)).toEqual(a);
+    expect(bots.ownerDirectory().items).toEqual(expect.arrayContaining([expect.objectContaining({botId:b.botId,deviceId:owner.id})]));
+    expect(JSON.stringify(bots.ownerDirectory())).not.toContain(tokens[0]);
+    await expect(bots.create({deviceId:owner.id}, {...first, projectId:'ungranted'})).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    await expect(bots.create({deviceId:'revoked'}, first)).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
     expect(count).toBe(2);
     expect((await bots.list('phone')).items).toHaveLength(2);
     expect((await bots.list('other')).items).toEqual([]);
     await expect(rpc('sessions', {}, 1, 'codex-thread-2')).rejects.toMatchObject({ code: 'WORKGROUP_SESSION_UNVERIFIED' });
     await expect(bots.create('phone', { ...first, requestKey: 'request-c', targets: [{ ...launchScopes[1], sessionId: 'elsewhere' }] }))
       .rejects.toMatchObject({ code: 'BOT_TARGET_OUT_OF_SCOPE' });
+
+    expect(a.profileId).toBe(a.botId);
+    expect(b.profileId).toBe(a.profileId);
+    expect(instructions[0]).toContain('xagt_bot_classify');
+    expect(instructions[1]).not.toContain('xagt_bot_classify');
+    expect((await bots.list('phone')).profiles).toEqual({ [a.botId]: identity });
+    expect((await bots.list('other')).profiles).toEqual({});
+    await expect(rpc('classify', { category: 'writing' }, 1, 'wrong-thread')).rejects.toMatchObject({ code: 'WORKGROUP_SESSION_UNVERIFIED' });
+    await expect(rpc('classify', { category: 'unknown' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(await rpc('classify', { category: 'development' })).toEqual({ category: 'development' });
+    expect(await rpc('classify', { category: 'other' })).toEqual({ category: 'development' });
+    expect(() => bots.setCategory('other', a.botId, { category: 'operations' })).toThrow();
+    bots.setCategory('phone', a.botId, { category: 'operations' });
+    expect(await rpc('classify', { category: 'writing' })).toEqual({ category: 'operations' });
+    expect(await rpc('classify', { category: 'writing' }, 2)).toEqual({ category: 'research' });
+    const listed = await bots.list('phone');
+    expect(listed.items.find(item => item.botId === a.botId)?.category).toBe('operations');
+    expect(listed.items.find(item => item.botId === b.botId)?.category).toBe('research');
+    await expect(bots.create('phone', { ...first, requestKey: 'bad-avatar', botProfile: { avatar: 'photo', photo: 'garbage' } }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(bots.create('phone', { ...first, requestKey: 'ambiguous-profile', reuseBotId: a.botId }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(count).toBe(2);
 
     const candidates = await bots.references('phone', String(a.botId));
     expect(candidates.items.map(item => item.sessionId)).toEqual(['claude-ideas']);
@@ -251,6 +282,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     const spawn = await rpc('spawn', { ...launchScopes[1], instruction: '独立试玩', requestKey: 'tester', accessMode: 'open' });
     await bots.tick();
     expect(nextNativeId).toBe(1);
+    expect(approvals.lookup(owner, String(spawn.approvalId))).toMatchObject({ botProfile: identity, toolName: 'create_session' });
     expect((await approvals.list(other)).items).toEqual([]);
     await expect(approvals.decide(other, String(spawn.approvalId), { decision: 'APPROVED' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(approvals.decide(owner, String(spawn.approvalId), { decision: 'APPROVED_SESSION' }))
@@ -277,7 +309,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     const cards = ((await approvals.list(owner)).items as Record<string, unknown>[]).filter(item => item.sessionRef === 'codex-thread-3');
     expect(cards).toHaveLength(1);
     const card = cards[0]!;
-    expect(card).toMatchObject({ projectDir: '/work/selected', options: ['允许本次','拒绝'] });
+    expect(card).toMatchObject({ botProfile: identity, projectDir: '/work/selected', options: ['允许本次','拒绝'] });
     await expect(approvals.decide(other, String(card.approvalId), { decision: 'APPROVED' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(approvals.decide(owner, String(card.approvalId), { decision: 'APPROVED_SESSION' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     await approvals.decide(owner, String(card.approvalId), { decision: 'APPROVED' });

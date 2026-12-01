@@ -159,7 +159,8 @@ export class WorkbenchGit {
     const registered = await realpath(cleanEnd((await git(entry,['rev-parse','--show-toplevel'])).out));
     if (!value.worktree || samePath(registered,value.worktree)) return registered;
     if (!localPath(value.worktree)) throw invalid();
-    const listed = (await listWorktrees(registered)).find(item=>samePath(item.path,value.worktree!));
+    const candidate = await realpath(value.worktree).catch(() => { throw invalid(); });
+    const listed = (await listWorktrees(registered)).find(item=>samePath(item.path,candidate));
     if (!listed) throw invalid();
     const selected = await realpath(listed.path);
     const commonDir = async (dir:string) => realpath(cleanEnd((await git(dir,['rev-parse','--path-format=absolute','--git-common-dir'])).out));

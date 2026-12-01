@@ -661,6 +661,10 @@ if (botToken) {
     }
   };
   const request = { instruction: z.string(), requestKey: z.string() };
+  server.registerTool('xagt_bot_classify', {
+    description: 'Classify this task by its user goal at the start of the first turn. Preserves user choices.',
+    inputSchema: { category: z.enum(['development', 'operations', 'research', 'writing', 'other']) },
+  }, (args, extra) => call('classify', args, extra._meta));
   server.registerTool('xagt_bot_schedule', {
     description: 'Schedule a message that will start a new turn in this original Bot session. Create needs requestKey, instruction, timezone and schedule. List shows ruleId and revision. Update, pause, or remove needs ruleId and expectedRevision.',
     inputSchema: {

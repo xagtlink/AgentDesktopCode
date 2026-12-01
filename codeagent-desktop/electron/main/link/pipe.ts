@@ -8,6 +8,8 @@ const maxFrame = 131072;
 export interface HostRequest {
   operation: 'managedAgents' | 'localUsage' | 'agentSessionList' | 'agentSessionTranscript' | 'agentSessionSend'
     | 'sagePiStatus' | 'startSagePi'
+    | 'studioMember' | 'memberLogin' | 'studioBots' | 'devices' | 'studioSchedules' | 'studioBotCreate' | 'studioScheduleCreate' | 'studioSchedulePause'
+    | 'agentWorkbenchCompose' | 'agentWorkbenchFiles' | 'agentWorkbenchExtensions' | 'agentWorkbenchAttach'
     | 'agentWorkbenchCapabilities' | 'agentWorkbenchSend' | 'agentWorkbenchRun' | 'agentWorkbenchReview' | 'agentWorkbenchAction';
   id?: string;
   args?: Record<string, unknown>;
@@ -42,7 +44,7 @@ export function exchange(pipe: string, request: HostRequest): Promise<unknown> {
     const buffer = Buffer.alloc(maxFrame + 4);
     let used = 0;
     let connected = false;
-    const deadline = setTimeout(() => socket.destroy(new Error('LINK_TIMEOUT')), 10000);
+    const deadline = setTimeout(() => socket.destroy(new Error('LINK_TIMEOUT')), ['agentWorkbenchAttach','studioBotCreate','studioScheduleCreate'].includes(request.operation) ? 120000 : request.operation === 'studioMember' ? 25000 : 10000);
     socket.once('connect', () => {
       connected = true;
       socket.write(frame);

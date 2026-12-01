@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useReducer, useRef, useState, type RefObject } from 'react';
 import type { LinkCapabilities, LinkSession, SendRequest } from '../../../electron/shared/link';
+import { StudioTools, type StudioInput } from './StudioTools';
 import { Icon } from '../app/Icon';
 import { errorText, readLocal, readOutgoing, storageKey, writeLocal, type Selection } from './state';
 
@@ -13,12 +14,13 @@ interface Props {
   label: string;
   sessions: LinkSession[];
   models: LinkCapabilities['models'];
+  caps?:LinkCapabilities;
   appendQuote: RefObject<((value:string) => boolean) | null>;
   refresh(): void;
   openSession(sessionId: string): void;
 }
 
-export function Composer({instance,target,label,sessions,models,appendQuote,refresh,openSession}: Props) {
+export function Composer({instance,target,label,sessions,models,caps,appendQuote,refresh,openSession}: Props) {
   const parts = [target.agentKey,target.sessionId ?? ''];
   const draftKey = storageKey(instance,'draft',...parts);
   const outKey = storageKey(instance,'outgoing',...parts);
@@ -35,6 +37,10 @@ export function Composer({instance,target,label,sessions,models,appendQuote,refr
     setPick(next);
     writeLocal(modelKey,next);
   }
+  const optionKey=storageKey(instance,'input-options',...parts);
+  const [options,setOptions]=useState<StudioInput>(()=>readLocal<StudioInput>(optionKey) ?? {mode:'workspace',files:[]});
+  const [working,setWorking]=useState(false);
+  function saveOptions(next:StudioInput){setOptions(next);writeLocal(optionKey,next)}
   const [notice,setNotice] = useState('');
   const [confirmClear,setConfirmClear] = useState(false);
   const [,invalidate] = useReducer(n => n + 1,0);
@@ -60,6 +66,7 @@ export function Composer({instance,target,label,sessions,models,appendQuote,refr
   useEffect(() => {
     if (!match) return;
     // Move navigation first so a crash cannot lose the accepted task binding.
+    writeLocal(optionKey,{...options,files:[]});
     openSession(match.id);
     writeLocal(draftKey,null);
     writeLocal(outKey,null);
@@ -72,8 +79,15 @@ export function Composer({instance,target,label,sessions,models,appendQuote,refr
   async function submit() {
     if (sending.has(outKey) || pending?.taskId) return;
     const request: SendRequest = pending?.request ?? {...target,text,requestKey:'desktop-' + crypto.randomUUID(),
-      ...(!target.sessionId && model ? {model:model.modelRef,effort} : {})};
-    if (!request.text.trim()) return;
+      ...((caps?.desktopComposer || !target.sessionId) && model ? {model:model.modelRef,effort} : {}),
+      ...(caps?.policyModes?.includes(options.mode) ? {accessMode:options.mode} : {}),
+      ...(options.files.length ? {materials:options.files} : {})};
+    if (working || !request.text.trim()) return;
+    if (!pending && options.mode !== 'workspace' && !caps?.policyModes?.includes(options.mode)) {
+      setNotice('执行端不支持已保存的权限模式，请重新选择。');return;
+    }
+    if (!pending && options.files.length && !caps?.materials) {setNotice('执行端当前不支持已选附件。');return;}
+    if (!pending && pick?.model && !model) {setNotice('所选模型已不可用，请重新选择。');return;}
     if (new TextEncoder().encode(request.text).length > 16384) { setNotice('单条消息最多 16 KiB，请缩短后发送。'); return; }
     if (!writeLocal(outKey,{request})) { setNotice('无法保存请求记录，请释放本机存储空间后重试。'); return; }
     sending.add(outKey);
@@ -82,12 +96,13 @@ export function Composer({instance,target,label,sessions,models,appendQuote,refr
     try {
       const result = await window.agentLink.send(request);
       if (!result.ok) {
-        if (['INVALID_REQUEST','WORKSPACE_OFFLINE','SHARED_SESSION_BUSY','SESSION_NOT_FOUND','SHARED_SESSION_UNSUPPORTED','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED'].includes(result.error)) writeLocal(outKey,null);
+        if (['INVALID_REQUEST','WORKSPACE_OFFLINE','SHARED_SESSION_BUSY','SESSION_NOT_FOUND','SHARED_SESSION_UNSUPPORTED','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','ACCESS_POLICY_REQUIRES_IDLE','MODEL_OVERRIDE_REQUIRES_IDLE','WORKBENCH_POLICY_UNAVAILABLE','MATERIAL_UPLOAD_UNCONFIRMED','MATERIAL_SCOPE_MISMATCH'].includes(result.error)) writeLocal(outKey,null);
         if (mounted.current) setNotice(errorText(result.error));
         return;
       }
       if (!target.sessionId) writeLocal(outKey,{request,taskId:result.data.taskId});
       else {
+        saveOptions({...options,files:[]});
         writeLocal(draftKey,null);
         writeLocal(outKey,null);
         if (mounted.current) { setText(''); setNotice('已提交，正在同步会话。'); }
@@ -112,22 +127,23 @@ export function Composer({instance,target,label,sessions,models,appendQuote,refr
   }
   return <div className="composer-area"><form onSubmit={event => { event.preventDefault(); void submit(); }}>
     <textarea aria-label="消息" placeholder={target.sessionId ? '继续这段对话…' : '想在这个工作区做什么？'}
-      value={pending?.request.text ?? text} readOnly={!!pending} onChange={event => update(event.target.value)}
+      value={pending?.request.text ?? text} readOnly={!!pending || working} onChange={event => update(event.target.value)}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
           event.preventDefault(); void submit();
         }
       }}/>
+    {caps?.desktopComposer && <StudioTools target={target} label={label} caps={caps} options={options} save={saveOptions} text={text} update={update} notice={setNotice} working={working} setWorking={setWorking} locked={!!pending}/>}
     <div className="compose-actions"><small><Icon name="terminal"/> {label} · 本机</small>
-      {!target.sessionId && models.length > 0 && <div className="model-picks">
+      {(caps?.desktopComposer || !target.sessionId) && models.length > 0 && <div className="model-picks">
         <select aria-label="模型" value={pending?.request.model ?? model?.modelRef ?? ''} disabled={!!pending}
-          onChange={e => selectModel(e.target.value,'')}><option value="">工作区默认模型</option>
+          onChange={e => selectModel(e.target.value,'')}><option value="">选择模型</option>
           {models.map(m => <option key={m.modelRef}>{m.modelRef}</option>)}</select>
         {!!model?.efforts.length && <select aria-label="推理强度" value={pending?.request.effort ?? effort ?? ''} disabled={!!pending}
-          onChange={e => selectModel(model.modelRef,e.target.value)}><option value="">默认强度</option>
+          onChange={e => selectModel(model.modelRef,e.target.value)}><option value="">选择思考强度</option>
           {model.efforts.map(e => <option key={e}>{e}</option>)}</select>}
       </div>}
-      <button className="send" type="submit" disabled={busy || !!taskId || !(pending?.request.text ?? text).trim()}>
+      <button className="send" type="submit" disabled={busy || working || !!taskId || !(pending?.request.text ?? text).trim()}>
         <Icon name="send"/>{busy ? '发送中' : taskId ? '已提交' : pending ? '用原请求重试' : '发送'}
       </button>
     </div></form>

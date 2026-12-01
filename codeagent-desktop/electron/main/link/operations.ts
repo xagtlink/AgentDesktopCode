@@ -1,4 +1,4 @@
-import type { LinkAgent, LinkCapabilities, LinkCatalog, LinkMessage, LinkPage, LinkResult, LinkReview, LinkRun, LinkSession } from '../../shared/link';
+import type { LinkAgent, LinkCapabilities, LinkCatalog, LinkMessage, LinkMaterial, StudioResult, LinkPage, LinkResult, LinkReview, LinkRun, LinkSession } from '../../shared/link';
 import type { LinkHost } from './pipe';
 import type { LinkUsage } from '../../shared/linkWindows';
 import { GitError } from './gitProcess';
@@ -37,8 +37,7 @@ function target(value: unknown, fields: string[] = []) {
 const publicErrors = new Set(['INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
   'LINK_COMPONENT_MISSING','LINK_OPEN_FAILED','QUOTA_UNAVAILABLE','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','NATIVE_INPUT_EXPIRED','NATIVE_TARGET_CHANGED',
   'SHARED_SESSION_BUSY', 'SESSION_NOT_FOUND', 'GATEWAY_UNAVAILABLE', 'IDEMPOTENCY_PAYLOAD_MISMATCH',
-  'LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED',
-  'MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED','NATIVE_PI_START_FAILED']);
+  'MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED','NATIVE_PI_START_FAILED','DEVICE_SCOPE_DENIED','PREFLIGHT_CHANGED','MEMBER_ACCOUNT_CHANGED','MEMBER_ACCOUNT_UNAVAILABLE','BOT_COORDINATOR_UNSUPPORTED','INVALID_SCHEDULE','IMAGE_UNAVAILABLE','MATERIAL_TOO_LARGE','ACCESS_POLICY_REQUIRES_IDLE','MODEL_OVERRIDE_REQUIRES_IDLE','WORKBENCH_POLICY_UNAVAILABLE','VOICE_UNAVAILABLE','LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED']);
 
 export async function linkResult<T>(work: () => Promise<T>): Promise<LinkResult<T>> {
   try { return {ok:true, data:await work()}; }
@@ -140,7 +139,8 @@ export class LinkOperations {
       if (!bounded(m.modelRef)) protocol();
       return {modelRef:m.modelRef, efforts:strings(m.efforts)};
     });
-    return {sharedSessions:c.sharedSessions, models, controls:c.controls === true, review:c.review === true};
+    return {sharedSessions:c.sharedSessions, models, ...(c.desktopComposer === true ? {desktopComposer:true,policyModes:strings(c.policyModes),
+      materials:c.materials===true,extensions:c.extensions===true} : {}), controls:c.controls === true, review:c.review === true};
   }
 
   async run(value: unknown): Promise<LinkRun | null> {
@@ -196,13 +196,67 @@ export class LinkOperations {
       })};
   }
 
+  async studio(value:unknown):Promise<StudioResult> {
+    const command=object(value);
+    const label=(v:unknown)=> typeof v==='string' ? v.slice(0,500) : undefined;
+    const rows=(v:unknown)=>Array.isArray(v) ? v.map(object) : protocol();
+    if(command.op==='member' || command.op==='login'){
+      const result=object(await this.read({operation:command.op==='member'?'studioMember':'memberLogin'}));
+      return {signedIn:result.signedIn===true,plan:label(result.plan),memberId:label(result.memberId),userCode:label(result.userCode),
+        credits:label(result.credits),fileBytes:label(result.fileBytes),relayBytes:label(result.relayBytes)};
+    }
+    if(command.op==='list'){
+      const bots=rows(object(await this.read({operation:'studioBots'})).items);
+      const rules=rows(object(await this.read({operation:'studioSchedules'})).items);
+      const devices=rows(await this.read({operation:'devices'}));
+      return {bots:bots.filter(b=>id(b.botId)).map(b=>({id:String(b.botId),title:label(b.title) ?? '',state:label(b.state) ?? '',children:Array.isArray(b.children)?b.children.length:0})),
+        rules:rules.filter(r=>id(r.ruleId) && typeof r.revision==='number').map(r=>({id:String(r.ruleId),title:label(r.instruction) ?? '',revision:Number(r.revision),paused:r.paused===true,next:label(r.nextFireAt)})),
+        devices:devices.filter(d=>d.grantActive===true && id(d.deviceGrantId)).map(d=>({id:String(d.deviceGrantId),label:label(d.label) ?? String(d.deviceGrantId)}))};
+    }
+    if(command.op==='pause'){
+      if(!id(command.ruleId) || typeof command.revision!=='number' || !Number.isSafeInteger(command.revision) || typeof command.paused!=='boolean')invalid();
+      await this.read({operation:'studioSchedulePause',id:command.ruleId,args:{revision:command.revision,paused:command.paused}});
+      return {};
+    }
+    if(!['bot','schedule'].includes(String(command.op)) || !id(command.agentKey) || !id(command.requestKey) || !bounded(command.instruction,10000))invalid();
+    const args:RecordValue={instruction:command.instruction,requestKey:command.requestKey};
+    if(command.op==='bot'){
+      if(!id(command.deviceId))invalid();
+      args.deviceId=command.deviceId;
+    }else{
+      const schedule=input(command.schedule,['kind','at','timeOfDay','everySeconds','dayOfWeek']);
+      if(!['once','interval','daily','weekly'].includes(String(schedule.kind)) || !bounded(command.timezone,120))invalid();
+      args.schedule=schedule;args.timezone=command.timezone;
+    }
+    await this.read({operation:command.op==='bot'?'studioBotCreate':'studioScheduleCreate',id:command.agentKey,args});
+    return {};
+  }
+
+  async files(value:unknown) {
+    const {agentKey,sessionId,query}=input(value,['agentKey','sessionId','query']);
+    if (!id(agentKey) || sessionId !== undefined && !id(sessionId) || !bounded(query,256)) invalid();
+    return strings(object(await this.read({operation:'agentWorkbenchFiles',id:agentKey,args:{sessionId,query}})).paths);
+  }
+  async extensions(key:unknown) {
+    if(!id(key)) invalid();
+    const out=object(await this.read({operation:'agentWorkbenchExtensions',id:key}));
+    return {skills:strings(out.skills),commands:strings(out.commands),servers:strings(out.servers)};
+  }
+  async attachment(key:unknown,path:string):Promise<LinkMaterial> {
+    if(!id(key)) invalid();
+    const item=object(await this.read({operation:'agentWorkbenchAttach',id:key,args:{path}}));
+    if(!bounded(item.name,140) || typeof item.sha256!=='string' || !/^[a-f0-9]{64}$/.test(item.sha256) || typeof item.materialRef!=='string' || !/^material:\/\/[\w.-]{1,128}$/.test(item.materialRef)) protocol();
+    return {name:item.name,sha256:item.sha256,materialRef:item.materialRef};
+  }
   async send(value: unknown): Promise<{taskId:string}> {
-    const {agentKey,sessionId,requestKey,text,model,effort} = input(value,['agentKey','sessionId','requestKey','text','model','effort']);
-    if ((model !== undefined && (!bounded(model) || sessionId !== undefined))
+    const {agentKey,sessionId,requestKey,text,model,effort,accessMode,materials} = input(value,['agentKey','sessionId','requestKey','text','model','effort','accessMode','materials']);
+    if (accessMode!==undefined && !['workspace','phone','open'].includes(String(accessMode))) invalid();
+    if (materials!==undefined && (!Array.isArray(materials) || !materials.length || materials.length>8 || materials.some(m=>!m || typeof m.materialRef!=='string' || !/^material:\/\/[\w.-]{1,128}$/.test(m.materialRef) || !/^[a-f0-9]{64}$/.test(m.sha256)))) invalid();
+    if ((model !== undefined && !bounded(model))
       || (effort !== undefined && (!bounded(effort,32) || !model))) invalid();
     if (!id(agentKey) || (sessionId !== undefined && !id(sessionId)) || !id(requestKey)
       || typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 16384) invalid();
-    const data = object(await this.read({operation:model ? 'agentWorkbenchSend' : 'agentSessionSend', id:agentKey, args:{sessionId,requestKey,text,model,effort}}));
+    const data = object(await this.read({operation:accessMode || materials || model && sessionId ? 'agentWorkbenchCompose' : model ? 'agentWorkbenchSend' : 'agentSessionSend', id:agentKey, args:{sessionId,requestKey,text,model,effort,accessMode,materials}}));
     if (!id(data.taskId)) protocol();
     return {taskId:data.taskId};
   }

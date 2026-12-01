@@ -1,5 +1,7 @@
 import {useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
+import {StudioJobs} from './StudioJobs';
+import type {LinkAgent} from '../../../electron/shared/link';
 import {Icon} from '../app/Icon';
 import {engineLabel,errorText} from './state';
 import type {LinkResult} from '../../../electron/shared/link';
@@ -10,7 +12,7 @@ async function read<T>(request:Promise<LinkResult<T>>) {
   return reply.data;
 }
 const number = new Intl.NumberFormat('zh-CN');
-export function UsagePanel({instance,close}:{instance:string;close():void}) {
+export function UsagePanel({instance,agent,close}:{instance:string;agent?:LinkAgent;close():void}) {
   const [days,setDays] = useState<1|7>(1);
   const [dayIndex,setDayIndex] = useState(6);
   const trend = useQuery({queryKey:['usage-trend',instance],queryFn:() => read(window.agentLink.usageTrend()),staleTime:60000});
@@ -26,6 +28,7 @@ export function UsagePanel({instance,close}:{instance:string;close():void}) {
       <button aria-label="刷新用量和额度" disabled={usage.isFetching || quota.isFetching || trend.isFetching} onClick={() => {void usage.refetch();void quota.refetch();void trend.refetch();}}><Icon name="refresh"/></button>
       <button autoFocus aria-label="关闭用量" onClick={close}><Icon name="x"/></button></header>
     <div className="usage-scroller">
+      {typeof window.agentLink.studio === "function" && <StudioJobs instance={instance} agent={agent}/>}
       <section><h3>代理用量</h3><p>CC Switch 代理记录</p><div className="usage-period">{([1,7] as const).map(d =>
         <button key={d} aria-pressed={days===d} onClick={() => setDays(d)}>{d===1?'近 24 小时':'近 7 天'}</button>)}</div>
         {usage.error ? <p role="status">{usage.error.message}</p> : usage.isPending ? <p>正在读取用量…</p> :
