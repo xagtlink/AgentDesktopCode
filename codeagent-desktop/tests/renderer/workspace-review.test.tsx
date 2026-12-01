@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitStatus, GitWriteRequest } from '../../electron/shared/workbenchGit';
 import { ReviewPanel } from '../../src/renderer/link/ReviewPanel';
 import { AttentionQueue } from '../../src/renderer/link/AttentionQueue';
+import { ThreadTools } from '../../src/renderer/link/ThreadTools';
 
 const agent = {key:'agent-a',engine:'codex',project:'D:/repo',enabled:true,running:true};
 const patch = '@@ -6 +6 @@\n-before\n+after';
@@ -38,18 +39,40 @@ beforeEach(() => {
 afterEach(() => {cleanup();client.clear();});
 
 describe('workbench review scopes',() => {
-  it('routes same-ID paused and waiting sessions to their own agents and hides a clear queue',() => {
+  it('routes each request to the original agent, session, task, generation and command',async () => {
     const select = vi.fn();
     const session = {id:'same',title:'等待评审',at:'',paused:false,live:true,runState:'WAITING_INPUT'};
     const second = {...agent,key:'agent-b',engine:'claude'};
-    const entries = [{agent,session},{agent:second,session:{...session,runState:'PAUSED',paused:true}}];
-    const view = render(<AttentionQueue entries={entries} select={select}/>);
+    const entries = [{agent,session,controls:true},{agent:second,controls:true,session:{...session,runState:'PAUSED',paused:true}}];
+    const run = {taskId:'t',generation:'g',commandId:'c',state:'RUNNING',stop:false,
+      requests:['one','two'].map(id=>({id,title:id,method:'confirm',options:[],createdAt:''}))};
+    window.agentLink.run = async target => good(target.agentKey === agent.key ? run : null);
+    const queue = (items:typeof entries) => <QueryClientProvider client={client}><AttentionQueue instance="local" entries={items} select={select}/></QueryClientProvider>;
+    const view = render(queue(entries));
+    fireEvent.click(await screen.findByRole('button',{name:/two/}));
+    expect(select).toHaveBeenCalledWith({agentKey:agent.key,sessionId:'same',approval:{taskId:'t',generation:'g',commandId:'c',inputId:'two'}});
     fireEvent.click(screen.getByRole('button',{name:/等待评审\s*已暂停/}));
     expect(select).toHaveBeenCalledWith({agentKey:'agent-b',sessionId:'same'});
-    fireEvent.click(screen.getByRole('button',{name:/待处理会话/}));
+    fireEvent.click(screen.getByRole('button',{name:/待处理/}));
     expect(screen.queryByRole('button',{name:/等待评审/})).toBeNull();
-    view.rerender(<AttentionQueue entries={[{agent,session:{...session,runState:'RUNNING'}}]} select={select}/>);
+    view.rerender(queue([{agent,controls:true,session:{...session,runState:'RUNNING'}}]));
     expect(screen.queryByRole('region',{name:'待处理会话'})).toBeNull();
+  });
+  it('keeps a phone decision on the selected original after the command changes',async () => {
+    const question = {id:'q',method:'confirm',options:[],title:'继续生成预览？',createdAt:''};
+    const original = {taskId:'t',generation:'g',commandId:'c',inputId:'q'};
+    const base = {taskId:'t',generation:'g',commandId:'c',state:'RUNNING',stop:false};
+    const read = vi.fn().mockResolvedValueOnce(await good({...base,requests:[question]}))
+      .mockResolvedValue(await good({...base,commandId:'next',requests:[],history:[{...question,...original,state:'ANSWERED',answer:false,actor:'phone'}]}));
+    window.agentLink.run = read;
+    render(<QueryClientProvider client={client}><ThreadTools instance="local" target={{agentKey:agent.key,sessionId:'same'}}
+      caps={{controls:true,sharedSessions:true,models:[],review:false}} approval={original} focusVersion={1}/></QueryClientProvider>);
+    await screen.findByRole('button',{name:'确认'});
+    expect(read).toHaveBeenCalledWith({agentKey:agent.key,sessionId:'same',taskId:'t',inputId:'q'});
+    await client.invalidateQueries({queryKey:['link-run']});
+    expect(await screen.findByText('手机已处理 · 拒绝')).toBeTruthy();
+    expect(document.querySelector('.selected-request')?.textContent).toContain(question.title);
+    expect(screen.queryByRole('button',{name:'确认'})).toBeNull();
   });
   it('keeps both sides of a partially staged file and quotes the proper side of a turn rename',async () => {
     open();

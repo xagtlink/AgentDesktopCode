@@ -6,6 +6,7 @@ param(
     [string]$LinkFilesWorker,
     [string]$CliBridge,
     [string]$BotHookPythonArchive,
+    [string]$SagePiArchive,
     [switch]$VersionedPayload,
     [string]$SignTool,
     [string]$CertificateThumbprint,
@@ -76,6 +77,14 @@ $payload = Join-Path $out 'payload'
 $hostOutput = Join-Path $payload 'host'
 New-Item -ItemType Directory -Path $out | Out-Null
 $gateway = Join-Path $repo 'device-gateway'
+
+if ($SagePiArchive) {
+    $piDirectory = New-Item -ItemType Directory -Path (Join-Path $payload 'components/sage-pi') -Force
+    $piZip = Join-Path $piDirectory 'runtime.zip'
+    Copy-Item -LiteralPath $SagePiArchive -Destination $piZip
+    Copy-Item -LiteralPath (Join-Path $product 'runtime/pi-parent-life.mjs') -Destination (Join-Path $piDirectory 'parent-life.mjs')
+    [IO.File]::WriteAllText((Join-Path $piDirectory 'runtime.sha256'), (Get-FileHash -LiteralPath $piZip).Hash)
+}
 
 & npm.cmd --prefix $gateway run build
 if ($LASTEXITCODE) { throw 'Gateway build failed.' }
@@ -200,6 +209,7 @@ $manifest = [ordered]@{
     nodeVersion = $nodeVersion
     routes = @('lan', 'tailscale')
     worker = 'external-registration-card + managed-cli-bridge'
+    nativeSagePi = [bool]$SagePiArchive
     cliBridgeRevision = $cliBridgeSha
     connector = $connectorIncluded
     files = @(Get-ChildItem -LiteralPath $payload -Recurse -File -Force | Sort-Object FullName | ForEach-Object {

@@ -86,6 +86,7 @@ internal sealed class LinkHost : IDisposable
     private string AttachedFile => Path.Combine(LinkProtocol.Root, "worker-cards.json");
     private readonly Dictionary<string, WorkerCard> registered = new(StringComparer.Ordinal);
     private readonly ManagedAgents managed;
+    private readonly BundledPi bundledPi = new(InstallRoot);
     private readonly WorkspaceAccess workspaceAccess = new();
     private readonly ConnectorSupervisor connector;
     private readonly WindowsLinkFiles fileService;
@@ -129,6 +130,7 @@ internal sealed class LinkHost : IDisposable
         finally
         {
             stop.Cancel();
+            await bundledPi.StopAsync();
             await local;
             await relay;
             await files;
@@ -268,11 +270,11 @@ internal sealed class LinkHost : IDisposable
             await WaitForListenerAsync(gateway.Process.StandardOutput, chosen, startup.Token);
             stdout = DrainAsync(gateway.Process.StandardOutput);
             ports = chosen;
-            registered.Clear();
             managed.GatewayRestarted();
             await mutations.WaitAsync(cancellation);
             try
             {
+                registered.Clear();
                 // The owner listener binds seconds after the announce line —
                 // retry instead of treating the first refusal as fatal.
                 for (var attempt = 0; ; attempt++)
@@ -585,10 +587,12 @@ internal sealed class LinkHost : IDisposable
     /// file vanished withdrew consent, so its intent drops with it.
     private async Task SyncWorkersAsync(CancellationToken cancellation)
     {
+        bundledPi.Reconcile(stop.Token);
         var attached = LoadAttachedPaths();
         var wanted = new Dictionary<string, WorkerCard>(StringComparer.Ordinal);
         var stale = new List<string>();
-        foreach (var path in attached)
+        var sources = bundledPi.Enabled && File.Exists(bundledPi.Card) ? attached.Append(bundledPi.Card) : attached;
+        foreach (var path in sources)
         {
             try { var card = await LoadWorkerAsync(path, cancellation); wanted[card.ConnectionId] = card; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
@@ -606,8 +610,9 @@ internal sealed class LinkHost : IDisposable
         }
         foreach (var (id, card) in wanted)
         {
-            if (registered.TryGetValue(id, out var cur) && cur.Url == card.Url && cur.Token == card.Token) continue;
-            var (ok, _) = await ProbeWorkerAsync(card, cancellation);
+            if (registered.TryGetValue(id, out var cur) && cur.Url == card.Url && cur.Token == card.Token &&
+                cur.Engine == card.Engine && cur.ProjectId == card.ProjectId && cur.Project == card.Project) continue;
+            var (ok, identityJson) = await ProbeWorkerAsync(card, cancellation);
             if (!ok)
             {
                 if (registered.Remove(id))
@@ -624,6 +629,18 @@ internal sealed class LinkHost : IDisposable
                 try { await OwnerAsync(HttpMethod.Delete, "worker-registrations/" + id, null, cancellation); }
                 catch (HttpRequestException) { }
                 await OwnerAsync(HttpMethod.Post, "worker-registrations", body, cancellation);
+            }
+            if (card.Engine == "sage-pi" && card.ProjectId is { Length: > 0 and <= 128 } projectId &&
+                card.Project is { Length: > 0 and <= 1024 } project && Path.IsPathFullyQualified(project))
+            {
+                try
+                {
+                    var identity = JsonNode.Parse(identityJson ?? "{}");
+                    if ((string?)identity?["schemaVersion"] == "worker-local/1" &&
+                        (string?)identity["storeGuard"] == "HEADER_V1" && (string?)identity["storeId"] is { Length: > 0 and <= 128 } store)
+                        card.Workbench = new(owner, card.Url, card.Token, store, projectId, project);
+                }
+                catch (JsonException) { /* Other external workers retain their normal registration. */ }
             }
             registered[id] = card;
         }
@@ -714,7 +731,13 @@ internal sealed class LinkHost : IDisposable
         try
         {
             if (request.Operation == "managedAgents")
-                return new(true, Data: JsonSerializer.SerializeToNode(managed.List(), LinkProtocol.Json));
+            {
+                var rows = JsonSerializer.SerializeToNode(managed.List(), LinkProtocol.Json)!.AsArray();
+                if (status.Ready && (bool?)request.Args?["includeNative"] == true)
+                    foreach (var workbench in registered.Values.Select(c => c.Workbench).OfType<NativePiWorkbench>().DistinctBy(w => w.Key))
+                        rows.Add(JsonSerializer.SerializeToNode(workbench.CatalogRow, LinkProtocol.Json));
+                return new(true, Data: rows);
+            }
             if (request.Operation == "memberLogout")
             {
                 connector.RequestLogout();
@@ -723,6 +746,20 @@ internal sealed class LinkHost : IDisposable
                 return new(true);
             }
             if (!status.Ready || ports is null) return new(false, "后台网关暂未就绪");
+            if (request.Operation == "sagePiStatus") return new(true, Data: JsonValue.Create(bundledPi.Status));
+            if (request.Operation == "startSagePi")
+            {
+                if (updateActivity.Held || LinkUpdateTransition.IsHeld()) return new(false, "UPDATE_LOCAL_ACTIVITY");
+                bundledPi.Enable(stop.Token);
+                return new(true, Data: JsonValue.Create(true));
+            }
+            if (request.Id?.StartsWith(NativePiWorkbench.Prefix, StringComparison.Ordinal) == true &&
+                request.Operation is "agentSessionList" or "agentSessionTranscript" or "agentSessionSend"
+                    or "agentWorkbenchCapabilities" or "agentWorkbenchRun" or "agentWorkbenchAction")
+            {
+                var target = registered.Values.Select(c => c.Workbench).FirstOrDefault(w => w?.Key == request.Id);
+                return target is null ? new(false, "WORKSPACE_OFFLINE") : new(true, Data: await target.Handle(request, cancellation));
+            }
             if (request.Operation == "prepare-update") return await PrepareUpdateAsync(request.Id, cancellation);
             switch (request.Operation)
             {
@@ -986,7 +1023,8 @@ internal sealed class LinkHost : IDisposable
         var attempted = false;
         try
         {
-            if (connector.LoginPending || managed.HasUnregisteredWorker)
+            if (connector.LoginPending || managed.HasUnregisteredWorker || bundledPi.Starting ||
+                bundledPi.Enabled && File.Exists(bundledPi.Card) && !registered.ContainsKey("builtin-sage-pi"))
                 return new(false, "UPDATE_LOCAL_ACTIVITY");
             attempted = true;
             var reservation = await GatewayUpdateReservation.AcquireAsync(OwnerAsync, operationId, cancellation);
@@ -1026,7 +1064,11 @@ internal sealed class LinkHost : IDisposable
         stop.Dispose();
     }
 
-    private sealed record WorkerCard(string ConnectionId, string Url, string Token, string? DisplayName);
+    private sealed record WorkerCard(string ConnectionId, string Url, string Token, string? DisplayName,
+        string? Engine = null, string? ProjectId = null, string? Project = null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore] internal NativePiWorkbench? Workbench { get; set; }
+    }
     private sealed record PreparedUpdate(LinkUpdateHandoff Receipt, Ports Ports, IDisposable Activity);
 }
 

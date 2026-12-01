@@ -37,7 +37,8 @@ function target(value: unknown, fields: string[] = []) {
 const publicErrors = new Set(['INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
   'LINK_COMPONENT_MISSING','LINK_OPEN_FAILED','QUOTA_UNAVAILABLE','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','NATIVE_INPUT_EXPIRED','NATIVE_TARGET_CHANGED',
   'SHARED_SESSION_BUSY', 'SESSION_NOT_FOUND', 'GATEWAY_UNAVAILABLE', 'IDEMPOTENCY_PAYLOAD_MISMATCH',
-  'LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED']);
+  'LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED',
+  'MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED','NATIVE_PI_START_FAILED']);
 
 export async function linkResult<T>(work: () => Promise<T>): Promise<LinkResult<T>> {
   try { return {ok:true, data:await work()}; }
@@ -49,6 +50,17 @@ export async function linkResult<T>(work: () => Promise<T>): Promise<LinkResult<
 
 export class LinkOperations {
   constructor(private readonly host: Pick<LinkHost, 'identity' | 'call'>) {}
+
+  async sagePiStatus(): Promise<string> {
+    const state = await this.read({operation:'sagePiStatus'});
+    if (typeof state !== 'string' || !['available','missing','preparing','enabled','NATIVE_PI_START_FAILED'].includes(state)) protocol();
+    return state;
+  }
+
+  async startSagePi(): Promise<boolean> {
+    if (await this.read({operation:'startSagePi'}) !== true) protocol();
+    return true;
+  }
 
   private async read(...args: Parameters<LinkHost['call']>): Promise<unknown> {
     const reply = object(await this.host.call(...args));
@@ -74,7 +86,7 @@ export class LinkOperations {
   }
 
   async catalog(): Promise<LinkCatalog> {
-    const rows = await this.read({operation:'managedAgents'});
+    const rows = await this.read({operation:'managedAgents',args:{includeNative:true}});
     if (!Array.isArray(rows)) protocol();
     const agents: LinkAgent[] = rows.map(value => {
       const a = object(value);
@@ -132,19 +144,29 @@ export class LinkOperations {
   }
 
   async run(value: unknown): Promise<LinkRun | null> {
-    const {agentKey,sessionId} = target(value);
-    const p = object(await this.read({operation:'agentWorkbenchRun',id:agentKey,args:{sessionId}}));
+    const {agentKey,sessionId,data:{taskId,inputId}} = target(value,['taskId','inputId']);
+    if ((taskId !== undefined && !id(taskId)) || (inputId !== undefined && (!bounded(inputId,80) || !taskId))) invalid();
+    const p = object(await this.read({operation:'agentWorkbenchRun',id:agentKey,args:{sessionId,taskId,inputId}}));
     if (p.sessionId !== sessionId) protocol();
     if (p.run === null) return null;
     const r = object(p.run);
     if (!id(r.taskId) || !id(r.generation) || !bounded(r.commandId,256) || !bounded(r.state) || !Array.isArray(r.requests)) protocol();
-    return {taskId:r.taskId, generation:r.generation, commandId:r.commandId, state:r.state, stop:r.stop === true,
-      requests:r.requests.map(value => {
+    if (taskId && r.taskId !== taskId) throw new Error('NATIVE_TARGET_CHANGED');
+    function question(value:unknown) {
         const q = object(value);
-        if (!bounded(q.id,80) || typeof q.title !== 'string' || !['input','confirm','item/requestApproval'].includes(String(q.method))) protocol();
-        return {id:q.id,title:q.title.slice(0,512),method:String(q.method),options:strings(q.options),createdAt:String(q.createdAt),
+        if (!bounded(q.id,80) || typeof q.title !== 'string' || !['input','confirm','select','item/requestApproval'].includes(String(q.method))) protocol();
+        return {id:q.id,title:q.title.slice(0,512),method:String(q.method),options:strings(q.options),createdAt:typeof q.createdAt === 'string' ? q.createdAt : '',
           expiresAt:typeof q.expiresAt === 'number' ? q.expiresAt : undefined, tool:bounded(q.tool,128) ? q.tool : undefined,
-          target:typeof q.target === 'string' ? q.target.slice(0,2048) : undefined, complete:q.complete === true};
+          target:typeof q.target === 'string' ? q.target.slice(0,2048) : undefined, complete:q.complete === true,externalDecision:q.externalDecision === true};
+    }
+    if (r.history !== undefined && !Array.isArray(r.history)) protocol();
+    return {taskId:r.taskId, generation:r.generation, commandId:r.commandId, state:r.state, stop:r.stop === true,
+      requests:r.requests.map(question),history:r.history?.map(value => {
+        const q = object(value);
+        if (!id(q.generation) || !bounded(q.commandId,256) || (q.state !== 'ANSWERED' && q.state !== 'EXPIRED' && q.state !== 'DISPATCH_STARTED')) protocol();
+        return {...question(q), generation:q.generation, commandId:q.commandId, state:q.state,
+          answer:typeof q.answer === 'boolean' ? q.answer : typeof q.answer === 'string' ? q.answer.slice(0,512) : undefined,
+          actor:bounded(q.actor,24) ? q.actor : undefined, respondedAt:bounded(q.respondedAt,64) ? q.respondedAt : undefined};
       })};
   }
 

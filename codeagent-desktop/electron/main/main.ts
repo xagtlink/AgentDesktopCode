@@ -3096,6 +3096,8 @@ void app.whenReady().then(() => {
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
     const routes = {
       'link/installed': () => linkInstalled(),
+      'link/sage-pi-status': () => ops.sagePiStatus(),
+      'link/start-sage-pi': () => ops.startSagePi(),
       'link/open-app': async () => {
         if (await shell.openPath(linkComponent('AgentLink.exe'))) throw new Error('LINK_OPEN_FAILED');
         return true;

@@ -4,6 +4,8 @@ import type { LinkApi } from '../shared/link';
 const api: LinkApi = {
   installed: () => ipcRenderer.invoke('link/installed'),
   openLink: () => ipcRenderer.invoke('link/open-app'),
+  sagePiStatus: () => ipcRenderer.invoke('link/sage-pi-status'),
+  startSagePi: () => ipcRenderer.invoke('link/start-sage-pi'),
   openDownloads: () => ipcRenderer.invoke('link/downloads'),
   gitStatus:target => ipcRenderer.invoke('link/git-status',target),
   gitRefs:target => ipcRenderer.invoke('link/git-refs',target),

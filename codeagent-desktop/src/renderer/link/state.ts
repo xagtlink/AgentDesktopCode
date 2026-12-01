@@ -1,7 +1,7 @@
-import type { LinkAgent, SendRequest } from '../../../electron/shared/link';
+import type { ApprovalRef, LinkAgent, SendRequest } from '../../../electron/shared/link';
 
 export const engineLabel = (engine: string): string => ({
-  codex:'Codex', claude:'Claude Code', 'codex-desktop':'Codex Desktop', 'claude-desktop':'Claude Desktop'
+  codex:'Codex', claude:'Claude Code', pi:'Pi CLI', 'sage-pi':'Sage Pi', 'codex-desktop':'Codex Desktop', 'claude-desktop':'Claude Desktop'
 }[engine] ?? engine);
 
 export function available(agent: LinkAgent): boolean {
@@ -14,7 +14,7 @@ export function runLabel(state?: string): string {
 export const projectKey = (project: string): string => project.replaceAll('/', '\\').replace(/\\+$/,'').toLowerCase();
 export const projectName = (project: string): string => project.split(/[\\/]/).filter(Boolean).at(-1) ?? project;
 
-export interface Selection { agentKey: string; sessionId?: string }
+export interface Selection { agentKey: string; sessionId?: string; approval?:ApprovalRef }
 export const sameSelection = (a: Selection | null, b: Selection): boolean =>
   a?.agentKey === b.agentKey && a.sessionId === b.sessionId;
 export const storageKey = (instance: string, ...parts: string[]): string =>
@@ -42,6 +42,10 @@ export function readOutgoing(key: string, target: Selection): Outgoing | null {
 }
 
 const errors: Record<string,string> = {
+  MODEL_BINDING_UNCONFIGURED:'请为 Agent Link 设置 MODEL_BASE_URL 和 MODEL_NAME，然后重启 Agent Link。',
+  MODEL_AUTH_UNAVAILABLE:'请为 Agent Link 配置模型密钥 MODEL_API_KEY，然后重启 Agent Link。',
+  MODEL_HEADER_UNCONFIGURED:'此模型服务还需要 LLM_HEADER_x_opencode_session。配置后重启 Agent Link。',
+  NATIVE_PI_START_FAILED:'Sage Pi 未能启动，请确认本机磁盘空间及 Agent Link 安装，再重试。',
   MODEL_REF_UNKNOWN:'模型目录已更新，请重新选择。', MODEL_EFFORT_UNSUPPORTED:'当前模型不支持这个推理强度。',
   NATIVE_INPUT_EXPIRED:'这项请求已经结束，请查看最新状态。', NATIVE_TARGET_CHANGED:'当前轮次已结束或切换，请核对最新状态。',
   LINK_COMPONENT_MISSING:'未找到 Agent Link 桌面组件，请检查本机 Windows 安装。',

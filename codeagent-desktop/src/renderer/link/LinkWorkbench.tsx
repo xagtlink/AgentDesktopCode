@@ -50,6 +50,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   const [activityView,setActivityView] = useState<'inline'|'side'>(() => readLocal('sage.activityView')==='side'?'side':'inline');
   const [theme,setTheme] = useState<'dark'|'light'>(() => readLocal('sage.theme')==='light'?'light':'dark');
   const [refreshToken,setRefreshToken] = useState(0);
+  const [focusVersion,setFocusVersion] = useState(0);
   const [dockId,setDockId] = useState<number|null>(null);
   const [overlayReview,setOverlayReview] = useState(() => window.matchMedia?.('(max-width:1100px)').matches ?? false);
   useEffect(() => {
@@ -160,7 +161,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
     else setChoices(options);
   }
   async function openTerminal() {
-    if (!active || !selection?.sessionId || opening) return;
+    if (!active || active.engine === 'sage-pi' || !selection?.sessionId || opening) return;
     setOpening(true); setWindowError('');
     try { await unwrap(window.agentLink.openTui({agentKey:active.key,sessionId:selection.sessionId,title:selectedSession?.title})); await windows.refetch(); }
     catch (err) { setWindowError((err as Error).message); }
@@ -171,7 +172,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   const commands:WorkbenchCommand[] = [];
   if (searchOpen) {
     if (active) commands.push({id:'changes',label:'审阅变更',detail:projectName(active.project),icon:'branch',run:() => { setReviewOpen(true); setShowUsage(false); }});
-    if (active && selection?.sessionId && canChat(active)) commands.push({id:'terminal',label:'在 TUI 窗口打开',detail:engineLabel(active.engine),icon:'terminal',run:() => void openTerminal()});
+    if (active && active.engine !== 'sage-pi' && selection?.sessionId && canChat(active)) commands.push({id:'terminal',label:'在 TUI 窗口打开',detail:engineLabel(active.engine),icon:'terminal',run:() => void openTerminal()});
     commands.push({id:'usage',label:'用量与额度',icon:'chart',run:() => setShowUsage(true)});
     commands.push({id:'activity',label:activityView==='inline'?'并行观察执行记录':'正文内显示执行记录',icon:'panel',run:toggleActivity});
     for (const agent of agents) {
@@ -201,7 +202,9 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
           {choices.filter(a => visible.some(v => v.key === a.key && canChat(v)) && !error).map(a =>
             <button key={a.key} onClick={() => select({agentKey:a.key})}>{engineLabel(a.engine)}<small>{projectName(a.project)}</small></button>)}
         </div>}
-        <AttentionQueue entries={visible.flatMap(agent=>(histories.get(agent.key)?.data ?? []).map(session=>({agent,session})))} select={select}/>
+        <AttentionQueue instance={instance} entries={visible.flatMap(agent=>(histories.get(agent.key)?.data ?? []).map(session=>({
+          agent,session,controls:!error && !!caps.get(agent.key)?.data?.controls
+        })))} select={next => {setDockId(null);setFocusVersion(v=>v+1);select(next);}}/>
         <nav aria-label="工作区与会话"><div className="section-label">工作区</div>
           {projects.map(project => {
             const group = visible.filter(agent => projectKey(agent.project) === project);
@@ -261,8 +264,8 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
           {git.data && <span className="git-branch" title={git.data.root}><Icon name="branch" size={14}/>{git.data.branch ?? git.data.head?.slice(0,8) ?? '新仓库'}</span>}
           <button ref={gitToggle} className="review-toggle" aria-expanded={!!active && reviewOpen} disabled={!active} onClick={toggleReview}>
             <Icon name="branch"/>变更{git.data && <span>{git.data.files.length}</span>}</button>
-          <button className="open-tui" aria-label="在 TUI 窗口打开" title="在 TUI 窗口打开" disabled={opening || !selection?.sessionId || !active || !canChat(active) || !!error}
-            onClick={() => void openTerminal()}><Icon name="terminal" size={16}/><span>{opening?'正在打开…':'TUI 窗口'}</span></button>
+          {active?.engine !== 'sage-pi' && <button className="open-tui" aria-label="在 TUI 窗口打开" title="在 TUI 窗口打开" disabled={opening || !selection?.sessionId || !active || !canChat(active) || !!error}
+            onClick={() => void openTerminal()}><Icon name="terminal" size={16}/><span>{opening?'正在打开…':'TUI 窗口'}</span></button>}
         </div>
       </header>
       {windowError && <p className="window-error" role="alert">{windowError}</p>}
@@ -273,14 +276,15 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
         {active && <small><span className={'engine-dot engine-'+active.engine.split('-')[0]}></span>{engineLabel(active.engine)}{actualModel && ' · '+actualModel}{actualEffort && ' · '+actualEffort}</small>}</div>
         {selection?.sessionId && <button className="activity-choice" aria-pressed={activityView==='side'} title={activityView==='inline'?'并行观察执行记录':'正文内显示执行记录'} onClick={toggleActivity}><Icon name="list"/><span>执行记录</span></button>}
       </header>
-      {active && selection && canChat(active) ? <div className="thread-body" key={JSON.stringify(selection)}>
+      {active && selection && canChat(active) ? <div className="thread-body" key={JSON.stringify([selection.agentKey,selection.sessionId])}>
         {error && <p role="status" className="link-notice">{error}</p>}
-        {selection.sessionId && <ThreadTools instance={instance} target={{agentKey:active.key,sessionId:selection.sessionId}} caps={caps.get(active.key)?.data}/>}
+        {selection.sessionId && <ThreadTools instance={instance} target={{agentKey:active.key,sessionId:selection.sessionId}}
+          caps={caps.get(active.key)?.data} approval={selection.approval} focusVersion={focusVersion}/>}
         {selection.sessionId ? <Timeline agentKey={active.key} sessionId={selection.sessionId}
           refreshToken={refreshToken} activeTurn={selectedSession?.runState==='RUNNING' || selectedSession?.runState==='PREPARING'} activityView={activityView}
           engine={engineLabel(active.engine)} onModel={onModel} anchorKey={storageKey(instance,'anchor',active.key,selection.sessionId)}/> :
           <div className="thread-empty"><Icon name="chat" size={28}/><h2>在 {projectName(active.project)} 开始对话</h2><p>消息将交给 {engineLabel(active.engine)}。</p></div>}
-        <Composer instance={instance} target={selection} label={engineLabel(active.engine)} sessions={history} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
+        <Composer instance={instance} target={{agentKey:selection.agentKey,sessionId:selection.sessionId}} label={engineLabel(active.engine)} sessions={history} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
       </div> : <div className="thread-empty">{error || !active || !available(active) || caps.get(active.key)?.data?.sharedSessions === false ?
         <LinkSetup stage={error ? 'disconnected' : !active ? 'empty' : !active.enabled ? 'disabled' : !active.running ? 'stopped' : 'unsupported'}
           detail={error} instance={instance}/> :

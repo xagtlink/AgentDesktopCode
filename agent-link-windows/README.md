@@ -107,3 +107,8 @@ While the tray is running, a signed update channel also checks daily with jitter
 If the committed build is withdrawn or its payload is damaged, the launcher can repair it from the configured channel. Open Agent Link again or run the installed launcher with `--repair`. Repair requires a higher eligible signed build, and checks a copy of the local state before selecting it. If no eligible repair is available, the launch status shows `repair-required`. The launcher retains the current and previous trusted payloads and cleans abandoned extraction directories. Pairings, projects and gateway data stay in the per-user state root.
 
 The preview supports an explicitly attached Worker, direct connectivity, and — in connector builds — the member relay lane. Managed CLI configuration, firewall setup, and release signing are tracked in the Windows Agent Link design and handoff in EnterpriseDevopsAI.
+### Bundled Sage Pi for Windows
+
+Build the native worker archive with `packaging/build-sage-pi.ps1 -Worker <AgentWorkersCode/pi> -NodeArchive <node-v24.18.0-win-x64.zip> -MinGitArchive <MinGit-2.56.1.2-64-bit.zip> -Output <new-archive.zip>`. Pass that archive to the existing Windows build as `-SagePiArchive`. Pass `-CliBridge <AgentWorkersCode/cli-bridge/host.mjs>` from the matching Worker revision to include approval receipts for vendor sessions.
+
+Set `MODEL_BASE_URL`, `MODEL_NAME` and `MODEL_API_KEY` in the Link process environment. The opencode.ai endpoint also uses `LLM_HEADER_x_opencode_session`. The user enables the worker from Sage Code. Link verifies the archive digest, initializes a private workspace and manages the lifetime of the worker.

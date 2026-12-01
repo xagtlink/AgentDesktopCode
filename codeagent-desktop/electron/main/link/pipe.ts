@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 const maxFrame = 131072;
 export interface HostRequest {
   operation: 'managedAgents' | 'localUsage' | 'agentSessionList' | 'agentSessionTranscript' | 'agentSessionSend'
+    | 'sagePiStatus' | 'startSagePi'
     | 'agentWorkbenchCapabilities' | 'agentWorkbenchSend' | 'agentWorkbenchRun' | 'agentWorkbenchReview' | 'agentWorkbenchAction';
   id?: string;
   args?: Record<string, unknown>;

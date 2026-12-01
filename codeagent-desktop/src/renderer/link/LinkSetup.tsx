@@ -21,6 +21,10 @@ export function LinkSetup({stage,detail,instance}:Props) {
   const client = useQueryClient();
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
+  const pi = useQuery({queryKey:['link-pi-setup',instance], enabled:stage !== 'disconnected', queryFn:async () => {
+    const result = await window.agentLink.sagePiStatus();
+    return result.ok ? result.data : 'missing';
+  },retry:false,refetchInterval:3000});
   const install = useQuery({queryKey:['link-installation'], queryFn:async () => {
     const result = await window.agentLink.installed();
     if (!result.ok) throw new Error(errorText(result.error));
@@ -39,6 +43,17 @@ export function LinkSetup({stage,detail,instance}:Props) {
 
   const missing = stage === 'disconnected' && install.data === false;
   const openError = missing ? '无法打开下载页，请在浏览器访问 steercrew.com/downloads。' : errorText('LINK_OPEN_FAILED');
+  async function startPi() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await window.agentLink.startSagePi();
+      if (!result.ok) setMessage(errorText(result.error));
+      await pi.refetch();
+      await refresh();
+    } catch { setMessage(errorText('LINK_UNAVAILABLE')); }
+    finally { setBusy(false); }
+  }
   async function open() {
     setBusy(true);
     setMessage('');
@@ -61,6 +76,9 @@ export function LinkSetup({stage,detail,instance}:Props) {
     {install.error && <small role="status">{install.error.message}</small>}
     {message && <small role="alert">{message}</small>}
     <div className="setup-actions">
+      {pi.data && pi.data !== 'missing' && <button type="button" disabled={busy || pi.data === 'preparing'} onClick={() => void startPi()}>
+        {pi.data === 'preparing' ? '正在准备 Sage Pi…' : '启用本机 Sage Pi'}
+      </button>}
       {(missing || install.data === true) && <button type="button" disabled={busy} onClick={() => void open()}>
         {missing ? '查看官方下载页' : '打开 Agent Link'}
       </button>}

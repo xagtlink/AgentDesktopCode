@@ -659,6 +659,8 @@ internal sealed class ManagedAgents : IDisposable
         }
         if (operation == "review" && args?["turnId"]?.GetValue<string>() is { Length: > 0 and < 129 } turn)
             query += "&turnId=" + Uri.EscapeDataString(turn);
+        if (operation == "run" && args?["taskId"]?.GetValue<string>() is { Length: > 0 and < 129 } task)
+            query += "&taskId=" + Uri.EscapeDataString(task);
         using var request = BridgeRequest(child, operation == "action" ? HttpMethod.Post : HttpMethod.Get, path + query);
         if (operation == "action") request.Content = System.Net.Http.Json.JsonContent.Create(args);
         using var response = await sessionClient.SendAsync(request, cancellation);
