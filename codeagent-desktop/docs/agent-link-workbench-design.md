@@ -109,7 +109,7 @@ npm start
 
 Windows 无参数启动直接加载 `link.html` 和专用 preload。默认 profile 名为 `link-workbench`，显式指定的 profile 优先。`npm run start:link` 是显式 Link 入口。需要 ACS / Service 时使用 `npm run start:service` 或原有 Service 专项启动器，它们传入 `--service-workbench`。macOS、Linux 无参数启动仍使用 Service 工作台。
 
-Windows 工作台、Host 和打包内的 CLI Bridge 共同交付新能力。开发验证使用独立的状态目录与桌面 profile。升级部署时需要一并更新三端。独立安装包发布与 macOS/Linux Host 适配另行安排。
+Windows 工作台、Host 和 Link 安装包内的 CLI Bridge 共同提供会话能力。Sage Code 现有独立 Windows x64 安装包构建入口，首次运行会检测本机 Link，并提示注册或启用工作区。[安装与验证](../README.md) 开发验证使用独立的状态目录与桌面 profile。各组件按所需能力升级；macOS/Linux 的新 Host 适配另行安排。
 
 ## 8. 模型、运行控制与轮次审阅
 

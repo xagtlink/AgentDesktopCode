@@ -2,7 +2,11 @@
 
 ## Sage Code（Windows）
 
-Windows 默认打开 Sage Code。运行本机 Agent Link 后，在本目录执行 `npm run build` 和 `npm start`。
+Windows x64 预览包名为 `Sage Code Setup <版本>.exe`。安装后从开始菜单打开 **Sage Code**。未发现本机 Agent Link 时，工作台提供[官方下载页](https://steercrew.com/downloads)。已有 Agent Link 的用户可以直接打开它，在「配置管理」选择「注册工作区」，选好引擎和目录后应用配置。返回 Sage Code 将重新读取工作区。新会话的第一条消息发送给所选工作区的 Agent；原生历史仍由 Link 读取。
+
+从源码运行使用锁定版本的 pnpm，在本目录执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm start`。Windows 上执行 `pnpm package:windows` 可生成当前用户安装包，产物位于 `release/`。Sage Code 和 Agent Link 分别安装。安装包更新沿用 Sage Code 的用户数据目录；开发版使用独立的 dev profile。
+
+验证发行包时，将 `SAGE_CODE_TEST_EXECUTABLE` 设为 `release/win-unpacked/Sage Code.exe` 的绝对路径，再执行 `node scripts/link-workbench-e2e.mjs`。测试使用独立 profile 和模拟 Host，依次覆盖首次连接、注册工作区、打开历史与发送恢复。增加 `--live-readonly` 可核对真实 Link 会话列表和正文。
 左栏可以按 Agent 筛选会话，查看待答复和暂停的任务。按 Ctrl+K 搜索会话或操作。回复生成时可上翻、选择文字，也可打开「执行记录」并排查看工具输出。
 点击右上角「变更」审阅本轮记录或当前工作树，支持按文件、差异块暂存并提交，获取远端、快进拉取、推送、查看提交历史和切换工作树。打开 TUI 后，可从左栏停靠或弹出同一终端。用量面板显示 CC Switch 每日请求和账户可用额度。[查看工作台界面](docs/workbench-concepts/git-review/desktop.png)
 此入口直接连接当前用户的 Link Host，使用独立的默认桌面 profile。

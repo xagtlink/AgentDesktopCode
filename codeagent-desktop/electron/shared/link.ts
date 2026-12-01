@@ -100,6 +100,9 @@ export interface LinkCatalog {
 
 export type LinkResult<T> = {ok: true; data: T} | {ok: false; error: string};
 export interface LinkApi extends WorkbenchGitApi {
+  installed(): Promise<LinkResult<boolean>>;
+  openLink(): Promise<LinkResult<boolean>>;
+  openDownloads(): Promise<LinkResult<boolean>>;
   usage(days: 1 | 7): Promise<LinkResult<LinkUsage>>;
   usageTrend():Promise<LinkResult<UsageTrend>>;
   quota(): Promise<LinkResult<AccountQuota[]>>;

@@ -10,6 +10,7 @@ import { ReviewPanel, useWorkspaceGit } from './ReviewPanel';
 import { WorkbenchSearch, type WorkbenchCommand } from './WorkbenchSearch';
 import { AttentionQueue } from './AttentionQueue';
 import { DockedTerminal } from './DockedTerminal';
+import { LinkSetup } from './LinkSetup';
 import { available, engineLabel, errorText, projectKey, projectName, readLocal, runLabel, sameSelection, storageKey, writeLocal, type Selection } from './state';
 
 async function unwrap<T>(promise: Promise<LinkResult<T>>): Promise<T> {
@@ -20,9 +21,9 @@ async function unwrap<T>(promise: Promise<LinkResult<T>>): Promise<T> {
 
 export function LinkWorkbench() {
   const catalog = useQuery({queryKey:['link-catalog'],queryFn:() => unwrap(window.agentLink.catalog()),refetchInterval:12000});
-  if (!catalog.data) return <div className="launch-screen"><Icon name="panel" size={32}/><h1>Sage Code</h1>
-    <p role="status">{catalog.error?.message ?? '正在连接本机 Agent Link…'}</p>
-    {catalog.isError && <button onClick={() => void catalog.refetch()}>重新连接</button>}</div>;
+  if (!catalog.data) return <main className="launch-screen"><h1>Sage Code</h1>
+    {catalog.isError ? <LinkSetup stage="disconnected" detail={catalog.error.message}/> :
+      <p role="status">正在连接本机 Agent Link…</p>}</main>;
   return <Workbench key={catalog.data.instance} catalog={catalog.data} error={catalog.error?.message}
     reconnect={() => void catalog.refetch()}/>;
 }
@@ -280,8 +281,10 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
           engine={engineLabel(active.engine)} onModel={onModel} anchorKey={storageKey(instance,'anchor',active.key,selection.sessionId)}/> :
           <div className="thread-empty"><Icon name="chat" size={28}/><h2>在 {projectName(active.project)} 开始对话</h2><p>消息将交给 {engineLabel(active.engine)}。</p></div>}
         <Composer instance={instance} target={selection} label={engineLabel(active.engine)} sessions={history} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
-      </div> : <div className="thread-empty"><Icon name="folder" size={28}/><p>{error || (active && (caps.get(active.key)?.error?.message || histories.get(active.key)?.error?.message)) || (active && !available(active) ?
-        '请在 Agent Link 中启用支持共享会话的工作区。' : '从左侧选择会话，或在已运行的工作区新建会话。')}</p>
+      </div> : <div className="thread-empty">{error || !active || !available(active) || caps.get(active.key)?.data?.sharedSessions === false ?
+        <LinkSetup stage={error ? 'disconnected' : !active ? 'empty' : !active.enabled ? 'disabled' : !active.running ? 'stopped' : 'unsupported'}
+          detail={error} instance={instance}/> :
+        <p role="status">{caps.get(active.key)?.error?.message || histories.get(active.key)?.error?.message || '正在读取工作区会话…'}</p>}
         {active && (caps.get(active.key)?.isError || histories.get(active.key)?.isError) && <button className="history-button" onClick={() => {
           void caps.get(active.key)?.refetch(); refresh();
         }}>重新读取会话</button>}</div>}

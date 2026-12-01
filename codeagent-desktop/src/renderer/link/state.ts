@@ -45,6 +45,7 @@ const errors: Record<string,string> = {
   MODEL_REF_UNKNOWN:'模型目录已更新，请重新选择。', MODEL_EFFORT_UNSUPPORTED:'当前模型不支持这个推理强度。',
   NATIVE_INPUT_EXPIRED:'这项请求已经结束，请查看最新状态。', NATIVE_TARGET_CHANGED:'当前轮次已结束或切换，请核对最新状态。',
   LINK_COMPONENT_MISSING:'未找到 Agent Link 桌面组件，请检查本机 Windows 安装。',
+  LINK_OPEN_FAILED:'无法打开 Agent Link，请从 Windows 开始菜单启动。',
   QUOTA_UNAVAILABLE:'Agent Link 账户额度读取失败，请检查本机账户连接后刷新。',
   REVIEW_TOO_LARGE:'这份压缩记录太大，无法载入轮次变更。',
   WINDOWS_REQUIRED:'此入口需要 Windows Agent Link。',

@@ -1,0 +1,28 @@
+appId: com.steercrew.sagecode
+productName: Sage Code
+directories:
+  output: release
+files:
+  - dist/renderer/**/*
+  - dist-electron/**/*
+  - package.json
+extraResources:
+  - from: ../LICENSE
+    to: SAGE-CODE-LICENSE.txt
+asarUnpack:
+  - node_modules/node-pty/**/*
+# Use the locked Windows ConPTY prebuild and its companion binaries.
+npmRebuild: false
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  grantFileProtocolExtraPrivileges: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: false

@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { LinkApi } from '../shared/link';
 
 const api: LinkApi = {
+  installed: () => ipcRenderer.invoke('link/installed'),
+  openLink: () => ipcRenderer.invoke('link/open-app'),
+  openDownloads: () => ipcRenderer.invoke('link/downloads'),
   gitStatus:target => ipcRenderer.invoke('link/git-status',target),
   gitRefs:target => ipcRenderer.invoke('link/git-refs',target),
   gitDiff:request => ipcRenderer.invoke('link/git-diff',request),

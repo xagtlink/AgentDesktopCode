@@ -6,6 +6,7 @@ import { personalDefinition, createPersonalHandler } from './ipc/personal';
 import { personalAccessDefinition, createPersonalAccessHandler } from './ipc/personalAccess';
 import { PersonalAccessSession } from './personal-access/session';
 import { LinkHost } from './link/pipe';
+import { linkComponent, linkInstalled } from './link/install';
 import { TerminalWindows } from './link/terminalWindows';
 import { readAccountQuotas } from './link/usage';
 import { readUsageTrend } from './link/usageTrend';
@@ -3094,6 +3095,15 @@ void app.whenReady().then(() => {
     app.once('before-quit',()=>terminals.dispose());
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
     const routes = {
+      'link/installed': () => linkInstalled(),
+      'link/open-app': async () => {
+        if (await shell.openPath(linkComponent('AgentLink.exe'))) throw new Error('LINK_OPEN_FAILED');
+        return true;
+      },
+      'link/downloads': async () => {
+        await shell.openExternal('https://steercrew.com/downloads');
+        return true;
+      },
       'link/git-status': (value: unknown) => workbenchGit.status(value as GitTarget),
       'link/git-refs': (value: unknown) => workbenchGit.refs(value as GitTarget),
       'link/git-diff': (value: unknown) => workbenchGit.diff(value as GitDiffRequest),

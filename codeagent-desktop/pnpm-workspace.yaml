@@ -1,2 +1,4 @@
+allowBuilds:
+  node-pty: true
 minimumReleaseAgeExclude:
   - '@testing-library/react@16.3.3'

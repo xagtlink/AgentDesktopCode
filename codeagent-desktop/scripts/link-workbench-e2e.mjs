@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { _electron, expect } from '@playwright/test';
+import { _electron, chromium, expect } from '@playwright/test';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(fileURLToPath(new URL('../',import.meta.url)));
@@ -15,6 +17,11 @@ const scratch = await mkdtemp(path.join(tmpdir(),'link-workbench-e2e-'));
 const env = {...process.env,CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(scratch,'profiles'),CODEAGENT_DESKTOP_PROFILE:'link-test'};
 delete env.ELECTRON_RUN_AS_NODE;
 const real = process.argv.includes('--live-readonly');
+const packagedExe = process.env.SAGE_CODE_TEST_EXECUTABLE;
+if (!real) {
+  env.AGENT_LINK_WINDOWS_STATE = path.join(scratch,'host');
+  env.LOCALAPPDATA = path.join(scratch,'local');
+}
 const project = path.join(scratch,'orbit-web');
 const git = (...args) => execFileSync('git',args,{cwd:project,encoding:'utf8',windowsHide:true});
 const agents = ['codex','claude'].map(engine => ({key:engine+'-a',engine,project,enabled:true,running:true}));
@@ -23,15 +30,17 @@ const threads = new Map(agents.map(a => [a.key,[{id:'shared-id',title:threadTitl
 const requests = new Map();
 const writes = [];
 let server, app, page;
+let registered = false;
+let sharedSessions = true;
 let dropReply = true;
 const run = {taskId:'t',generation:'g',commandId:'c',state:'RUNNING',stop:true,
   requests:[{id:'q',title:'Apply test change?',method:'confirm',options:[],createdAt:'2026-12-01T00:00:00Z'}]};
 
 function handle({operation,id,args = {}}) {
-  if (operation === 'managedAgents') return agents;
+  if (operation === 'managedAgents') return registered ? agents : [];
   const sessions = threads.get(id);
   assert(sessions);
-  if (operation === 'agentWorkbenchCapabilities') return {sharedSessions:true,models:[{modelRef:'fixture-model',efforts:['medium']}],
+  if (operation === 'agentWorkbenchCapabilities') return {sharedSessions,models:[{modelRef:'fixture-model',efforts:['medium']}],
     controls:id === 'codex-a',review:id === 'codex-a'};
   if (operation === 'agentWorkbenchRun') return {sessionId:args.sessionId,run};
   if (operation === 'agentWorkbenchReview') return {sessionId:args.sessionId,turnId:'turn',turns:[{id:'turn',at:'2026-12-01'}],
@@ -81,7 +90,6 @@ async function fixtureHost() {
   git('config','commit.gpgSign','false');
   await writeFile(path.join(project,'search.ts'),'export const search = true;\n');
   await writeFile(path.join(project,'README.md'),'Other work.\n');
-  env.AGENT_LINK_WINDOWS_STATE = path.join(scratch,'host');
   const user = execFileSync(path.join(process.env.SystemRoot,'System32','whoami.exe'),['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true});
   const sid = user.match(/"(S-1-[\d-]+)"\s*$/i)[1];
   const instance = createHash('sha256').update(sid+'\n'+env.AGENT_LINK_WINDOWS_STATE.toUpperCase()).digest('hex').slice(0,24).toUpperCase();
@@ -106,9 +114,46 @@ async function fixtureHost() {
     server.listen('\\\\.\\pipe\\Steercrew.AgentLink.'+instance,resolve);
   });
 }
+// Packaged builds disable the main-process inspector. Exercise their actual
+// renderer through a loopback DevTools port and an isolated desktop profile.
+async function launchPackaged(exe) {
+  const child = spawn(exe,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],{
+    cwd:path.dirname(exe),env,windowsHide:true,stdio:['ignore','ignore','pipe']
+  });
+  const exited = once(child,'exit');
+  const lines = createInterface({input:child.stderr});
+  try {
+    const endpoint = await new Promise((resolve,reject) => {
+      const timer = setTimeout(() => reject(new Error('Packaged renderer did not start')),25000);
+      lines.on('line',line => {
+        const url = line.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
+        if (url) { clearTimeout(timer); resolve(url); }
+      });
+      exited.then(() => {clearTimeout(timer); reject(new Error('Packaged app exited'));},
+        error => {clearTimeout(timer); reject(error);});
+    });
+    const browser = await chromium.connectOverCDP(endpoint);
+    const context = browser.contexts()[0];
+    page = context.pages()[0] ?? await context.waitForEvent('page',{timeout:25000});
+    app = {close:async () => {
+      try { await page.close(); }
+      finally {
+        try { await Promise.race([exited, new Promise(resolve => setTimeout(resolve,3000).unref())]); }
+        finally { if (child.exitCode === null) child.kill(); await exited; await browser.close(); }
+      }
+    }};
+  } catch (error) {
+    child.kill();
+    await exited.catch(() => {});
+    throw error;
+  } finally { lines.close(); child.stderr.resume(); }
+}
 async function launch() {
+  if (packagedExe) return launchPackaged(packagedExe);
   app = await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env,timeout:25000});
   page = await app.firstWindow();
+}
+async function expectWorkbench() {
   await expect(page.getByRole('group',{name:'选择 Agent'})).toBeVisible({timeout:25000});
   await expect(page).toHaveTitle('Sage Code');
   await expect(page.locator('.brand')).toHaveText('Sage Code');
@@ -167,6 +212,7 @@ async function exercise() {
   await expect(button('用原请求重试')).toBeVisible();
   await app.close();
   await launch();
+  await expectWorkbench();
   await expect(button('用原请求重试')).toBeVisible();
   assert.equal(writes.length,1);
   await button('用原请求重试').click();
@@ -185,8 +231,29 @@ async function exercise() {
 }
 
 try {
-  if (!real) await fixtureHost();
   await launch();
+  if (!real) {
+    await expect(page.getByRole('button',{name:'查看官方下载页'})).toBeVisible({timeout:25000});
+    if (process.env.LINK_SETUP_SCREENSHOT) await page.screenshot({path:process.env.LINK_SETUP_SCREENSHOT});
+    await fixtureHost();
+    await page.getByRole('button',{name:'重新连接'}).click();
+    await expect(page.getByRole('heading',{name:'添加第一个工作区'})).toBeVisible();
+    registered = true;
+    const reconnect = page.getByRole('button',{name:'重新连接'});
+    for (const agent of agents) { agent.enabled = false; agent.running = false; }
+    await reconnect.click();
+    await expect(page.getByText(/在 Agent Link 中启用这个 Agent/)).toBeVisible();
+    for (const agent of agents) agent.enabled = true;
+    await reconnect.click();
+    await expect(page.getByText(/这个工作区的 Worker 未运行/)).toBeVisible();
+    sharedSessions = false;
+    for (const agent of agents) agent.running = true;
+    await reconnect.click();
+    await expect(page.getByText(/这个 Agent 未提供共享会话/)).toBeVisible();
+    sharedSessions = true;
+    await reconnect.click();
+  }
+  await expectWorkbench();
   if (real) {
     // Read from an existing history only; do not log its title, path or body.
     const rows = page.locator('.session-row');
@@ -195,7 +262,7 @@ try {
     console.log('Live Host: catalog, session list and transcript rendered.');
   } else {
     await exercise();
-    console.log('Fixture: filter, pagination, draft isolation, restart, lost receipt, creation and continuation passed.');
+    console.log('Fixture: missing Link, empty registry, disabled/stopped/unsupported workspaces, reconnection, drafts, restart, lost receipt and continuation passed.');
   }
 } finally {
   if (app) await app.close();
