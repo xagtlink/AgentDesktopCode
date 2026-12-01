@@ -15,6 +15,8 @@ Windows x64 预览包名为 `Sage Code Setup <版本>.exe`。安装后从开始�
 联验真实首条回复时，设置 `SAGE_CODE_TEST_EXECUTABLE`、`SAGE_LINK_TEST_HOST` 和模型环境，使用支持 `node:sqlite` 的 Node 运行 `node scripts/sage-pi-first-reply-e2e.mjs`。它用独立测试身份启用内置 Worker，发送随机标记，关闭并重新打开桌面，然后核对 Worker 的回复与任务 ID。可用 `SAGE_CODE_EVIDENCE_DIR` 指定截图与结果目录。
 
 跨端审批联验复用这个入口。先设置 `SAGE_APPROVAL_TEST_CONFIG` 为本机临时目录下一个尚未存在的 JSON 文件路径。桌面准备好后会创建短期测试配置。在 AgentMobileCode 的 `agent-control-mobile` 中运行 `flutter test -d <Android设备> --dart-define-from-file=<测试配置路径> integration_test/sage_code_approval_test.dart`，并事先用 `adb reverse tcp:<测试端口> tcp:<测试端口>` 将同一台设备接入桌面输出的回环测试端口。Control 使用正常配对、任务授权和 HTTPS 接口，测试配置只用于协调两端点击顺序。两端通过后核对 `approval-evidence.json` 的运行平台、原请求 ID 和决定。
+
+Android 联验设置环境变量 `PAC_ANDROID_ACCEPTANCE=true` 使用独立验收包名。也可以在 Windows 开发机运行 `flutter test --dart-define-from-file=<测试配置路径> test/sage_code_approval_host_test.dart` 执行同一套 Control 页面和协议。此时证据的平台字段为 `windows`。
 左栏可以按 Agent 筛选会话，查看待答复和暂停的任务。按 Ctrl+K 搜索会话或操作。回复生成时可上翻、选择文字，也可打开「执行记录」并排查看工具输出。
 点击右上角「变更」审阅本轮记录或当前工作树，支持按文件、差异块暂存并提交，获取远端、快进拉取、推送、查看提交历史和切换工作树。打开 TUI 后，可从左栏停靠或弹出同一终端。用量面板显示 CC Switch 每日请求和账户可用额度。[查看工作台界面](docs/workbench-concepts/git-review/desktop.png)
 此入口直接连接当前用户的 Link Host，使用独立的默认桌面 profile。

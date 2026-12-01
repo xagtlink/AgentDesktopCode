@@ -15,6 +15,7 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
     internal string Key { get; } = Prefix + Convert.ToHexStringLower(
         SHA256.HashData(Encoding.UTF8.GetBytes(store + "\n" + projectId)));
     internal object CatalogRow => new { key = Key, engine = "sage-pi", project, enabled = true, running = true };
+    private bool legacyDirectory;
     private static bool ValidId(string? id) => id is not null && Regex.IsMatch(id, @"\A[A-Za-z0-9._-]{1,128}\z");
 
     private async Task<JsonNode> Call(string route, CancellationToken ct, JsonObject? body = null,
@@ -69,7 +70,7 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
                 string? cursor = null;
                 do
                 {
-                    var page = await Call("/local/v1/tasks?limit=50" + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)), ct);
+                    var page = await DirectoryPage(cursor, ct);
                     waiting ??= page["pendingTasks"] as JsonArray;
                     foreach (var row in page["items"]!.AsArray())
                     {
@@ -89,7 +90,7 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
                     var id = (string?)row["taskId"];
                     if ((string?)row["engineId"] != "sage-pi" || (string?)row["projectId"] != projectId || !ValidId(id)
                         || rows.Any(item => (string?)item?["id"] == id)) continue;
-                    rows.Add(new JsonObject { ["id"] = id, ["taskId"] = id, ["title"] = id,
+                    rows.Add(new JsonObject { ["id"] = id, ["taskId"] = id, ["title"] = (string?)row["title"] ?? id,
                         ["at"] = (string?)row["createdAt"], ["runState"] = "WAITING_INPUT", ["live"] = true });
                 }
                 return new JsonObject { ["items"] = rows };
@@ -143,6 +144,17 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
         && number >= min && number <= 9007199254740991 ? number : throw new IOException("INVALID_REQUEST");
 
     private static bool Active(string? state) => state is "QUEUED" or "PREPARING" or "RUNNING" or "WAITING_INPUT";
+
+    private async Task<JsonNode> DirectoryPage(string? cursor, CancellationToken ct)
+    {
+        var query = "?limit=50" + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
+        if (!legacyDirectory)
+        {
+            try { return await Call("/local/v1/workbench-sessions" + query + "&projectId=" + Uri.EscapeDataString(projectId), ct); }
+            catch (IOException e) when (e.Message == "FIXED_LOCAL_ROUTE_REQUIRED") { legacyDirectory = true; }
+        }
+        return await Call("/local/v1/tasks" + query, ct);
+    }
 
     private async Task<JsonNode> Run(string? session, string? inputId, CancellationToken ct)
     {
