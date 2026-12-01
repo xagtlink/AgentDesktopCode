@@ -69,6 +69,8 @@ export async function checkPhoneApproval({page,state,root,reopen,config}) {
     opened=true;
     await card.getByText('已处理 · 拒绝',{exact:true}).waitFor({timeout:150000});
     assert.equal(await card.getByRole('button').count(),0);
+    await page.locator('.attention-item').filter({hasText:title}).waitFor({state:'detached',timeout:20000});
+    await page.locator('.session-row[aria-current="true"]').filter({hasText:'等待答复'}).waitFor({state:'detached',timeout:20000});
     await page.screenshot({path:path.join(root,'desktop-result.png')});
     for(let i=0;i<120 && !mobile;i++) await delay(250);
     assert(mobile,'Missing mobile acknowledgement');
