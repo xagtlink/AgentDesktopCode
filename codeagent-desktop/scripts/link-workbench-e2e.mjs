@@ -38,8 +38,9 @@ const run = {taskId:'t',generation:'g',commandId:'c',state:'RUNNING',stop:true,
 
 function handle({operation,id,args = {}}) {
   if (operation === 'managedAgents') return registered ? agents : [];
+  if (operation === 'sagePiStatus') return 'missing';
   const sessions = threads.get(id);
-  assert(sessions);
+  assert(sessions,operation);
   if (operation === 'agentWorkbenchCapabilities') return {sharedSessions,models:[{modelRef:'fixture-model',efforts:['medium']}],
     controls:id === 'codex-a',review:id === 'codex-a'};
   if (operation === 'agentWorkbenchRun') return {sessionId:args.sessionId,run};

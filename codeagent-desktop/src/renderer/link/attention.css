@@ -10,6 +10,8 @@
 .attention-group>small span {opacity:.6}
 .attention-item {justify-content:space-between;padding:4px 6px;font-size:12px}
 .attention-item span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.attention-item em {display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:10px;font-style:normal}
 .attention-item small {font-size:11px;white-space:nowrap;color:var(--warning)}
 .request-card.selected-request {outline:2px solid var(--warning);outline-offset:-2px}
 .request-actions {display:contents}
+.thread-requests {max-height:35vh;overflow:auto;flex-shrink:0;scrollbar-width:thin}

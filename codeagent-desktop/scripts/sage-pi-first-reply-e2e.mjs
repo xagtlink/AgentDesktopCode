@@ -90,6 +90,12 @@ try {
   const result = {engine:task.engineId,model:task.configuredModel,taskId:task.taskId,reply:marker,reopened:true};
   await writeFile(path.join(root,'evidence.json'),JSON.stringify(result,null,2));
   console.log(JSON.stringify(result));
+  if (process.env.SAGE_APPROVAL_TEST_CONFIG) {
+    assert(!tray,'Use the isolated QA Link profile for cross-device approval testing');
+    const {checkPhoneApproval}=await import('./sage-pi-approval-e2e.mjs');
+    await checkPhoneApproval({page,state,root,config:process.env.SAGE_APPROVAL_TEST_CONFIG,
+      reopen:async()=>{await close();await open();return page;}});
+  }
 } catch (error) {
   if (page) {
     await page.screenshot({path:path.join(root,'failure.png')}).catch(()=>{});

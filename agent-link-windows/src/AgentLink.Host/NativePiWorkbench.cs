@@ -65,10 +65,12 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
                 return await Respond(session, args!, ct);
             case "agentSessionList":
                 var rows = new JsonArray();
+                JsonArray? waiting = null;
                 string? cursor = null;
                 do
                 {
                     var page = await Call("/local/v1/tasks?limit=50" + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)), ct);
+                    waiting ??= page["pendingTasks"] as JsonArray;
                     foreach (var row in page["items"]!.AsArray())
                     {
                         if ((string?)row?["engineId"] != "sage-pi" || (string?)row["projectId"] != projectId) continue;
@@ -82,6 +84,14 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
                     }
                     cursor = (string?)page["nextCursor"];
                 } while (cursor is not null && rows.Count < 30);
+                foreach (var row in waiting?.OfType<JsonObject>() ?? [])
+                {
+                    var id = (string?)row["taskId"];
+                    if ((string?)row["engineId"] != "sage-pi" || (string?)row["projectId"] != projectId || !ValidId(id)
+                        || rows.Any(item => (string?)item?["id"] == id)) continue;
+                    rows.Add(new JsonObject { ["id"] = id, ["taskId"] = id, ["title"] = id,
+                        ["at"] = (string?)row["createdAt"], ["runState"] = "WAITING_INPUT", ["live"] = true });
+                }
                 return new JsonObject { ["items"] = rows };
             case "agentSessionTranscript":
                 var detail = await Detail(session, ct);

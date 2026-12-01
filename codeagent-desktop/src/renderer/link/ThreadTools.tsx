@@ -49,6 +49,7 @@ export function ThreadTools({instance,target,caps,approval,focusVersion}:Props) 
     {run.data?.stop && <RunAction key={run.data.commandId} instance={instance} target={target} run={run.data} refresh={refresh}/>}
   </div>
   {approval && run.isSuccess && !selected && <p role="status" className="link-notice">源端已无这条审批记录。</p>}
+  {(pending.length > 0 || history.length > 0) && <div className="thread-requests" aria-label="会话审批">
   {pending.map(q => <ApprovalCard key={JSON.stringify([run.data!.generation,run.data!.commandId,q.id])}
     selected={matches(q.id,run.data!.generation,run.data!.commandId)} focusVersion={focusVersion}>
     <RunAction instance={instance} target={target} run={run.data!} question={q} refresh={refresh}/>
@@ -57,7 +58,7 @@ export function ThreadTools({instance,target,caps,approval,focusVersion}:Props) 
     selected={matches(q.id,q.generation,q.commandId)} focusVersion={focusVersion}>
     <strong>{q.title}</strong><span role="status">{receiptText(q)}</span>
     {q.respondedAt && <small>{new Date(q.respondedAt).toLocaleString()}</small>}
-  </ApprovalCard>)}</>;
+  </ApprovalCard>)}</div>}</>;
 }
 
 function RunAction({instance,target,run,question,refresh}:{instance:string;target:LinkTarget;run:LinkRun;

@@ -579,7 +579,20 @@ internal sealed class ManagedAgents : IDisposable
             $"local/v1/history?engine={Uri.EscapeDataString(entry.Engine)}"
             + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=30");
         using var response = await sessionClient.SendAsync(request, cancellation);
-        return await BridgeJsonAsync(response, cancellation);
+        var history = await BridgeJsonAsync(response, cancellation);
+        if (history?["items"] is not JsonArray sessions) return history;
+        using var attention = BridgeRequest(child, HttpMethod.Get,
+            $"local/v1/workbench/attention?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}");
+        using var active = await sessionClient.SendAsync(attention, cancellation);
+        if (active.IsSuccessStatusCode && (await BridgeJsonAsync(active, cancellation))?["items"] is JsonArray waiting)
+            foreach (var row in waiting.OfType<JsonObject>())
+            {
+                if (row["id"]?.GetValue<string>() is not { } sessionId) continue;
+                var known = sessions.FirstOrDefault(s => (string?)s?["id"] == sessionId);
+                if (known is null) sessions.Add(row.DeepClone());
+                else known["runState"] = "WAITING_INPUT";
+            }
+        return history;
     }
 
     /// <summary>One page of a session's normalized transcript —
