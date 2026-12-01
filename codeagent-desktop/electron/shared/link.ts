@@ -53,7 +53,12 @@ export interface PageRequest extends LinkTarget {
   liveSeq?: number;
 }
 
+export interface LinkMaterial { name:string; materialRef:string; sha256:string }
 export interface LinkCapabilities {
+  desktopComposer?: boolean;
+  policyModes?:string[];
+  materials?:boolean;
+  extensions?:boolean;
   sharedSessions: boolean;
   models: {modelRef: string; efforts: string[]}[];
   controls: boolean;
@@ -91,6 +96,8 @@ export interface SendRequest {
   text: string;
   model?: string;
   effort?: string;
+  accessMode?:string;
+  materials?:LinkMaterial[];
 }
 
 export interface LinkCatalog {
@@ -99,7 +106,23 @@ export interface LinkCatalog {
 }
 
 export type LinkResult<T> = {ok: true; data: T} | {ok: false; error: string};
+export type StudioCommand =
+  | {op:'list'|'member'|'login'}
+  | {op:'pause';ruleId:string;revision:number;paused:boolean}
+  | {op:'bot'|'schedule';agentKey:string;requestKey:string;instruction:string;deviceId?:string;timezone?:string;schedule?:{kind:string;at?:string;everySeconds?:number;timeOfDay?:string;dayOfWeek?:number}};
+export interface StudioResult {
+  signedIn?:boolean; memberId?:string; plan?:string; credits?:string; fileBytes?:string; relayBytes?:string; userCode?:string;
+  bots?:{id:string;title:string;state:string;children:number}[];
+  rules?:{id:string;title:string;revision:number;paused:boolean;next?:string}[];
+  devices?:{id:string;label:string}[];
+}
 export interface LinkApi extends WorkbenchGitApi {
+  studio(command:StudioCommand):Promise<LinkResult<StudioResult>>;
+  image(agent:string,relative:string):Promise<LinkResult<string>>;
+  attach(agentKey:string):Promise<LinkResult<LinkMaterial | null>>;
+  voice():Promise<LinkResult<string>>;
+  files(query:{agentKey:string;sessionId?:string;query:string}):Promise<LinkResult<string[]>>;
+  extensions(agentKey:string):Promise<LinkResult<{skills:string[];commands:string[];servers:string[]}>>;
   usage(days: 1 | 7): Promise<LinkResult<LinkUsage>>;
   usageTrend():Promise<LinkResult<UsageTrend>>;
   quota(): Promise<LinkResult<AccountQuota[]>>;

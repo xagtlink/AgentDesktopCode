@@ -554,6 +554,7 @@ export interface GatewayContext {
   approvals?: GatewayApprovals;
   /** Undefined → GET /personal/v1/usage 404s and capabilities.usageReports is absent. */
   usage?: GatewayUsage;
+  desktopUsage?: () => Promise<unknown>;
   /** Undefined → POST /api/xagt/v1/read and xagt owner routes fail. */
   xagt?: GatewayXagt;
   xagtOfflineOrigin?: OfflineOrigin;

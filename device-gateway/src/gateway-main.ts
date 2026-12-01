@@ -1011,6 +1011,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   } : devices);
   ctx.approvals = approvals;
   ctx.usage = new GatewayUsage();
+  ctx.desktopUsage = async () => (await import('./desktop-account-usage.js')).desktopAccountUsage();
   if (opts.localCliOnly) {
     ctx.updatePreparation = new UpdatePreparation(config.bootId, transport, () =>
       approvals.pending().items.length > 0);

@@ -29,6 +29,7 @@
  * configured owner client token; X-CodeAgent-Client-Token (Java's wire name)
  * is accepted as an alias by the listener.
  */
+import {workbenchMember} from './workbench-member.js';
 import { constantEqual, exact, fail, GatewayError, id, isRecord, resourceKey, text } from './protocol.js';
 import type { LaunchScope, LocalScheduleGrant, Resource } from './protocol.js';
 import { checkedLaunchScopes, checkedResources } from './scope.js';
@@ -401,6 +402,24 @@ export async function handleOwnerRoute(
       } finally { finished?.(); }
     }
 
+    if (method === 'GET' && path === `${ROOT}/workbench-member` && ctx.member) {
+      await ctx.member.refresh();
+      return {status:200,body:await workbenchMember(()=>ctx.member!.current())};
+    }
+    if (method === 'GET' && path === `${ROOT}/account-usage` && ctx.usage) {
+      return { status:200, body: ctx.desktopUsage ? await ctx.desktopUsage() : await ctx.usage.list(false) };
+    }
+    if (ctx.botTasks && path === `${ROOT}/workbench-bots`) {
+      if (method === 'GET') return { status:200, body:ctx.botTasks.ownerDirectory() };
+      if (method === 'POST') {
+        const { deviceId, request } = exact(jsonBody(req), 'deviceId','request');
+        if (typeof deviceId !== 'string') fail('INVALID_REQUEST',400);
+        id(deviceId);
+        const finish = ctx.updatePreparation?.admit();
+        try { return { status:201, body:await ctx.botTasks.create({deviceId}, request) }; }
+        finally { finish?.(); }
+      }
+    }
     const scheduleRoot = `${ROOT}/local-schedules`;
     const scheduler = ctx.localSchedules;
     if (ctx.scheduleOwnershipDirectory && path === `${ROOT}/schedule-ownership` && method === 'GET') {

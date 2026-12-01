@@ -42,6 +42,12 @@ export function readOutgoing(key: string, target: Selection): Outgoing | null {
 }
 
 const errors: Record<string,string> = {
+  VOICE_UNAVAILABLE:'本机听写未取得结果，请检查输入设备和已安装的 Windows 语音语言。',
+  DEVICE_SCOPE_DENIED:'关联手机没有此工作区的执行权限。', PREFLIGHT_CHANGED:'工作区已变化，请重新核对后创建。',
+  MEMBER_ACCOUNT_CHANGED:'会员账号已切换，请刷新。', MEMBER_ACCOUNT_UNAVAILABLE:'暂时无法读取会员权益。',
+  BOT_COORDINATOR_UNSUPPORTED:'请选择 Codex 工作区作为 Bot 主控。', INVALID_SCHEDULE:'请检查定时任务的重复方式和时间。',
+  MATERIAL_TOO_LARGE:'请选择 20 MiB 以内的非空文件。', ACCESS_POLICY_REQUIRES_IDLE:'此会话由终端占用，请在终端释放会话后再更改权限。',
+  MODEL_OVERRIDE_REQUIRES_IDLE:'请先结束当前运行，再更改模型。', WORKBENCH_POLICY_UNAVAILABLE:'执行端无法落实所选权限，请更新连接端。',
   MODEL_REF_UNKNOWN:'模型目录已更新，请重新选择。', MODEL_EFFORT_UNSUPPORTED:'当前模型不支持这个推理强度。',
   NATIVE_INPUT_EXPIRED:'这项请求已经结束，请查看最新状态。', NATIVE_TARGET_CHANGED:'当前轮次已结束或切换，请核对最新状态。',
   LINK_COMPONENT_MISSING:'未找到 Agent Link 桌面组件，请检查本机 Windows 安装。',

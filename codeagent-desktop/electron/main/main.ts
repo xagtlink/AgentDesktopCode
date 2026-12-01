@@ -8,6 +8,8 @@ import { PersonalAccessSession } from './personal-access/session';
 import { LinkHost } from './link/pipe';
 import { TerminalWindows } from './link/terminalWindows';
 import { readAccountQuotas } from './link/usage';
+import {workspaceImage} from './link/workspaceImage';
+import { localDictation } from './link/dictation';
 import { readUsageTrend } from './link/usageTrend';
 import { LinkOperations, linkResult } from './link/operations';
 import { WorkbenchGit } from './link/workbenchGit';
@@ -3094,6 +3096,19 @@ void app.whenReady().then(() => {
     app.once('before-quit',()=>terminals.dispose());
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
     const routes = {
+      'link/attach': async (key:unknown) => {
+        if (!mainWindow || typeof key!=='string') throw new Error('INVALID_REQUEST');
+        const pick=await dialog.showOpenDialog(mainWindow,{properties:['openFile'],title:'选择要发送的文件或图片'});
+        return pick.canceled || !pick.filePaths[0] ? null : ops.attachment(key,pick.filePaths[0]);
+      },
+      'link/studio': (command:unknown) => ops.studio(command),
+      'link/image': (value:unknown) => {
+        const data=value as {agent?:unknown;relative?:unknown} | null;
+        return workspaceImage(()=>ops.catalog(),data?.agent,data?.relative);
+      },
+      'link/voice': () => localDictation(),
+      'link/files': (query:unknown) => ops.files(query),
+      'link/extensions': (key:unknown) => ops.extensions(key),
       'link/git-status': (value: unknown) => workbenchGit.status(value as GitTarget),
       'link/git-refs': (value: unknown) => workbenchGit.refs(value as GitTarget),
       'link/git-diff': (value: unknown) => workbenchGit.diff(value as GitDiffRequest),

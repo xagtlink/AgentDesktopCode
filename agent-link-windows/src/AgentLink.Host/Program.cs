@@ -428,7 +428,7 @@ internal sealed class LinkHost : IDisposable
         req.Headers.Authorization = new("Bearer", identity!.OwnerToken);
         req.Headers.Add("X-Client-Session", identity.ClientToken);
         if (body is not null) req.Content = System.Net.Http.Json.JsonContent.Create(body);
-        var client = route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
+        var client = route is "workbench-member" or "workbench-bots" or "local-schedules" || route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
             ? scheduleOwner : owner;
         using var response = await client.SendAsync(req, cancellation);
         var text = await response.Content.ReadAsStringAsync(cancellation);
@@ -651,7 +651,8 @@ internal sealed class LinkHost : IDisposable
                 try
                 {
                     var request = await LinkProtocol.ReadAsync<LinkRequest>(channel, deadline.Token);
-                    if (LinkProtocol.IsScheduleTransfer(request.Operation)) deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate") deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                    if (request.Operation == "agentWorkbenchAttach") deadline.CancelAfter(TimeSpan.FromSeconds(110));
                     LinkReply reply;
                     try { reply = await HandleAsync(request, deadline.Token); }
                     catch (HttpRequestException error) { reply = new(false, error.Message); }
@@ -824,10 +825,29 @@ internal sealed class LinkHost : IDisposable
                     return new(true, Data: await managed.WorkbenchAsync(reviewKey, "review", request.Args, cancellation));
                 case "agentWorkbenchAction" when request.Id is { } actionKey:
                     return new(true, Data: await managed.WorkbenchAsync(actionKey, "action", request.Args, cancellation));
-                case "agentWorkbenchSend" when request.Id is { } sendKey && request.Args is { } sendArgs:
+                case "studioMember":
+                {
+                    var view=await OwnerAsync(HttpMethod.Get,"workbench-member",null,cancellation) as JsonObject ?? throw new IOException("LINK_PROTOCOL");
+                    view["userCode"]=connector.GetSnapshot().UserCode;
+                    return new(true,Data:view);
+                }
+                case "studioBots": return new(true, Data:await OwnerAsync(HttpMethod.Get,"workbench-bots",null,cancellation));
+                case "studioSchedules": return new(true, Data:await OwnerAsync(HttpMethod.Get,"local-schedules",null,cancellation));
+                case "studioBotCreate" or "studioScheduleCreate" when request.Id is { } jobKey && request.Args is { } job:
+                    return new(true,Data:await managed.CreateStudioJobAsync(jobKey,request.Operation=="studioBotCreate"?"bot":"schedule",job,cancellation));
+                case "studioSchedulePause" when request.Id is { } rule && System.Text.RegularExpressions.Regex.IsMatch(rule,@"^[\w-]{1,128}$") && request.Args is { } changes:
+                    return new(true,Data:await OwnerAsync(HttpMethod.Put,"local-schedules/"+rule, new {expectedRevision=changes["revision"]?.GetValue<int>(),paused=changes["paused"]?.GetValue<bool>()},cancellation));
+                case "agentWorkbenchFiles" when request.Id is { } fileKey:
+                    return new(true, Data: await managed.WorkbenchAsync(fileKey,"files",request.Args,cancellation));
+                case "agentWorkbenchExtensions" when request.Id is { } extKey:
+                    return new(true, Data: await managed.WorkbenchAsync(extKey,"extensions",null,cancellation));
+                case "agentWorkbenchAttach" when request.Id is { } attachmentKey && request.Args is { } attachArgs:
+                    var attachmentPath = attachArgs["path"]?.GetValue<string>() ?? throw new IOException("INVALID_REQUEST");
+                    return new(true, Data: await managed.AttachAsync(attachmentKey,attachmentPath,cancellation));
+                case "agentWorkbenchSend" or "agentWorkbenchCompose" when request.Id is { } sendKey && request.Args is { } sendArgs:
                     return new(true, Data: await managed.SessionSendAsync(sendKey, sendArgs["sessionId"]?.GetValue<string>(),
                         sendArgs["text"]?.GetValue<string>(), sendArgs["requestKey"]?.GetValue<string>(), cancellation,
-                        sendArgs["model"]?.GetValue<string>(), sendArgs["effort"]?.GetValue<string>()));
+                        sendArgs["model"]?.GetValue<string>(), sendArgs["effort"]?.GetValue<string>(),sendArgs["accessMode"]?.GetValue<string>(),sendArgs["materials"] as JsonArray));
                 case "agentSessionList" when request.Id is { } slKey:
                     return new(true, Data: await managed.SessionListAsync(slKey, cancellation));
                 case "agentSessionTranscript" when request.Id is { } trKey && request.Args is { } trArgs:

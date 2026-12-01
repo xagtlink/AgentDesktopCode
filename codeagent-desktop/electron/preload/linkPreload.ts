@@ -2,6 +2,12 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { LinkApi } from '../shared/link';
 
 const api: LinkApi = {
+  studio:command=>ipcRenderer.invoke('link/studio',command),
+  image:(key,relative)=>ipcRenderer.invoke('link/image',{agent:key,relative}),
+  attach:key=>ipcRenderer.invoke('link/attach',key),
+  voice:()=>ipcRenderer.invoke('link/voice'),
+  files:q=>ipcRenderer.invoke('link/files',q),
+  extensions:key=>ipcRenderer.invoke('link/extensions',key),
   gitStatus:target => ipcRenderer.invoke('link/git-status',target),
   gitRefs:target => ipcRenderer.invoke('link/git-refs',target),
   gitDiff:request => ipcRenderer.invoke('link/git-diff',request),

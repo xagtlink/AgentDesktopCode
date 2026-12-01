@@ -18,8 +18,8 @@ interface Props extends LinkTarget {
 }
 
 const activityLabels = new Map([['thinking','思考过程'],['tool_use','工具调用'],['tool_result','工具结果']]);
-const TranscriptMessage = memo(function TranscriptMessage({row,engine,writing,expanded,toggle}:{
-  row: TranscriptRow; engine: string; writing: boolean; expanded: boolean; toggle(key: string): void;
+const TranscriptMessage = memo(function TranscriptMessage({row,agent,engine,writing,expanded,toggle}:{
+  row: TranscriptRow; agent:string; engine: string; writing: boolean; expanded: boolean; toggle(key: string): void;
 }) {
   const isUser = row.role === 'user';
   const environment = isUser && /^\s*<environment_context>[\s\S]*<\/environment_context>\s*$/.test(row.text);
@@ -31,7 +31,7 @@ const TranscriptMessage = memo(function TranscriptMessage({row,engine,writing,ex
     {row.truncated && <small>来源已截断</small>}</details>;
   return <article className={'message ' + (isUser ? 'from-user' : 'from-agent')} data-writing={writing || undefined}>
     <small>{isUser ? '你' : engine}{writing ? ' · 回复中' : row.error ? ' · 错误' : ''}</small>
-    <ContentRenderer text={row.text}/>{row.truncated && <small>来源已截断</small>}
+    <ContentRenderer text={row.text} workspace={agent}/>{row.truncated && <small>来源已截断</small>}
   </article>;
 });
 
@@ -177,7 +177,7 @@ function SessionTimeline(props: Props) {
   },[split,view.rows]);
   const renderRow = (row: TranscriptRow) => <TranscriptMessage
     row={row}
-    engine={props.engine} writing={row.id === 'live' && view.live && !row.done && !error}
+    agent={props.agentKey} engine={props.engine} writing={row.id === 'live' && view.live && !row.done && !error}
     expanded={expanded.has(row.displayKey)} toggle={toggle}/>;
   const waiting = props.activeTurn && !view.tail && (!view.stable.length || view.stable.at(-1)?.role === 'user');
   return <div className="stream-timeline">

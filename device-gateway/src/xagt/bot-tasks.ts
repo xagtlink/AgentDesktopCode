@@ -2,7 +2,7 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import type { GatewayStoreView, JsonObject } from '../context.js';
 import type { Devices } from '../devices.js';
 import type { GatewayApprovals } from '../approvals.js';
-import type { LocalTaskAccess } from '../local-tasks.js';
+import { authorizeBotLaunch, type BotLaunchActor, type LocalTaskAccess } from '../local-tasks.js';
 import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunch, text } from '../protocol.js';
 import { continueNative, nativeFacts, nativeReceipt, readReply, type NativeSession } from './native-continuation.js';
 import type { LocalSchedules } from '../local-schedules.js';
@@ -207,7 +207,12 @@ export class BotTasks {
     });
   }
 
-  async create(token: string, value: unknown) {
+  ownerDirectory() {
+    return { items: this.store.list<Bot>(tasks).map(row => ({ ...this.view(row), deviceId:row.deviceId,
+      children:this.saved(row.id).map(d => ({delegationId:d.delegationId,state:d.state,engineId:d.project.engineId})) })) };
+  }
+
+  async create(token: BotLaunchActor, value: unknown) {
     const body = exact(value, 'requestKey','backendStoreId','projectId','engineId','instruction','optionsRevision',
       'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','accessMode');
     const key = text(body, 'requestKey');
@@ -216,7 +221,7 @@ export class BotTasks {
     if (project.engineId !== 'codex') fail('BOT_COORDINATOR_UNSUPPORTED', 409);
     const instruction = bounded(body, 'instruction', 10_000);
     const optionsRevision = text(body, 'optionsRevision');
-    const device = this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
+    const device = await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
     if (!device.actions?.includes('OBSERVE') || !device.actions.includes('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
     const accessMode = body.accessMode ?? 'workspace';
     if (accessMode !== 'workspace' && accessMode !== 'phone' && accessMode !== 'open') fail('INVALID_REQUEST', 400);
@@ -233,7 +238,8 @@ export class BotTasks {
     let row = this.store.get<Bot>(tasks, botId);
     if (row && row.requestHash !== requestHash) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
     if (row?.taskId || row?.state === 'REJECTED') {
-      this.observer(token, row);
+      if (typeof token === 'string') this.observer(token, row);
+      else if (row.taskId) this.auth.authorizeLocalDevice(token.deviceId,row.project.backendStoreId,row.taskId,'OBSERVE');
       return this.view(row);
     }
     if (!row) {
@@ -244,7 +250,7 @@ export class BotTasks {
       if (!offersWorkspace(spec, cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
       const targets = await Promise.all((body.targets as unknown[] | undefined ?? [])
         .map(value => this.validateTarget(token, value, cwd)));
-      this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
+      await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
       row = this.store.get<Bot>(tasks, botId);
       if (row && row.requestHash !== requestHash) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       if (!row) {
@@ -401,11 +407,11 @@ export class BotTasks {
       isRecord(item) && typeof item.id === 'string' && item.engine === project.engineId && item.cwd === cwd);
   }
 
-  private async validateTarget(token: string, value: unknown, cwd: string): Promise<Target> {
+  private async validateTarget(token: BotLaunchActor, value: unknown, cwd: string): Promise<Target> {
     const input = exact(value, 'backendStoreId', 'projectId', 'engineId', 'sessionId');
     const target = projectOf(input);
     id(input.sessionId);
-    this.auth.authorizeLaunch(token, target.backendStoreId, target.projectId, target.engineId);
+    await authorizeBotLaunch(this.auth, token, target.backendStoreId, target.projectId, target.engineId);
     const sessionId = text(input, 'sessionId');
     const found = (await this.history(target, cwd, sessionId)).find(item => item.id === sessionId);
     if (!isRecord(found)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);

@@ -171,7 +171,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   if (searchOpen) {
     if (active) commands.push({id:'changes',label:'审阅变更',detail:projectName(active.project),icon:'branch',run:() => { setReviewOpen(true); setShowUsage(false); }});
     if (active && selection?.sessionId && canChat(active)) commands.push({id:'terminal',label:'在 TUI 窗口打开',detail:engineLabel(active.engine),icon:'terminal',run:() => void openTerminal()});
-    commands.push({id:'usage',label:'用量与额度',icon:'chart',run:() => setShowUsage(true)});
+    commands.push({id:'usage',label:'会员、Bot、定时任务与用量',icon:'chart',run:() => setShowUsage(true)});
     commands.push({id:'activity',label:activityView==='inline'?'并行观察执行记录':'正文内显示执行记录',icon:'panel',run:toggleActivity});
     for (const agent of agents) {
       const sessions = queryClient.getQueryData<LinkSession[]>(['link-sessions',instance,agent.key]) ?? [];
@@ -244,7 +244,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
         }}><Icon name="terminal" size={14}/><span>{win.title}</span><small>{engineLabel(win.engine)}</small></button>
           <button aria-label={'停靠 '+win.title} title="停靠到工作台" aria-pressed={dockId===win.id}
             onClick={() => {setDockId(win.id);setRailOpen(false);}}><Icon name="panel" size={14}/></button></div>)}</div>}
-      <div className="rail-footer"><button ref={usageToggle} className="usage-toggle" aria-expanded={showUsage} onClick={() => { setRailOpen(false); setShowUsage(!showUsage); }}><Icon name="chart"/>用量与额度</button>
+      <div className="rail-footer"><button ref={usageToggle} className="usage-toggle" aria-expanded={showUsage} onClick={() => { setRailOpen(false); setShowUsage(!showUsage); }}><Icon name="chart"/>工作区工具</button>
         <button className="theme-toggle" title={theme==='dark'?'切换浅色主题':'切换深色主题'} aria-label={theme==='dark'?'切换浅色主题':'切换深色主题'} onClick={() => {
           const next=theme==='dark'?'light':'dark'; setTheme(next); writeLocal('sage.theme',next);
         }}>◐</button></div>
@@ -265,7 +265,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
         </div>
       </header>
       {windowError && <p className="window-error" role="alert">{windowError}</p>}
-      {showUsage && <UsagePanel instance={instance} close={closeUsage}/>}
+      {showUsage && <UsagePanel instance={instance} agent={active} close={closeUsage}/>}
       <div className={'desk-panes'+(reviewOpen && active?' reviewing':'')}><div className="conversation-pane">
       <header className="thread-head"><div className="thread-heading">
         <h1 title={selectedSession?.title}>{selection?.sessionId ? selectedSession?.title || '历史会话' : active ? '新会话' : '工作区会话'}</h1>
@@ -279,7 +279,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
           refreshToken={refreshToken} activeTurn={selectedSession?.runState==='RUNNING' || selectedSession?.runState==='PREPARING'} activityView={activityView}
           engine={engineLabel(active.engine)} onModel={onModel} anchorKey={storageKey(instance,'anchor',active.key,selection.sessionId)}/> :
           <div className="thread-empty"><Icon name="chat" size={28}/><h2>在 {projectName(active.project)} 开始对话</h2><p>消息将交给 {engineLabel(active.engine)}。</p></div>}
-        <Composer instance={instance} target={selection} label={engineLabel(active.engine)} sessions={history} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
+        <Composer instance={instance} target={selection} label={engineLabel(active.engine)} sessions={history} caps={caps.get(active.key)?.data ?? undefined} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
       </div> : <div className="thread-empty"><Icon name="folder" size={28}/><p>{error || (active && (caps.get(active.key)?.error?.message || histories.get(active.key)?.error?.message)) || (active && !available(active) ?
         '请在 Agent Link 中启用支持共享会话的工作区。' : '从左侧选择会话，或在已运行的工作区新建会话。')}</p>
         {active && (caps.get(active.key)?.isError || histories.get(active.key)?.isError) && <button className="history-button" onClick={() => {

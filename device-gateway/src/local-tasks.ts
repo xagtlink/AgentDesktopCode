@@ -55,6 +55,16 @@ import { LocalTransportError } from './local-transport';
 import type { GatewayAuth, GatewayStoreView } from './context';
 
 type Json = Record<string, unknown>;
+// Constructed only by the authenticated local-owner route. Both callers retain the device's live scope.
+export type BotLaunchActor = string | { readonly deviceId: string };
+export async function authorizeBotLaunch(auth: Pick<LocalAuthLike, 'activeDevice' | 'authorizeLaunch'>, actor: BotLaunchActor,
+    backend: string, project: string, engine: string) {
+  if (typeof actor === 'string') return auth.authorizeLaunch(actor, backend, project, engine);
+  const device = await auth.activeDevice(actor.deviceId);
+  if (device.id !== actor.deviceId || !device.actions?.includes('LAUNCH') || !permitsLaunch(device, backend, project, engine)) fail('DEVICE_SCOPE_DENIED', 403);
+  return device;
+}
+
 type MaybePromise<T> = T | Promise<T>;
 
 // ---------------------------------------------------------------------------
@@ -1663,15 +1673,15 @@ export class LocalTaskAccess {
     }
   }
 
-  recoverBotLaunch(token: string, backend: string, key: string): Promise<LocalResult> {
+  recoverBotLaunch(token: BotLaunchActor, backend: string, key: string): Promise<LocalResult> {
     return this.recoverLaunch(token, backend, key);
   }
 
-  async launchBot(token: string, backend: string, body: unknown, key: string, botMcp: Json): Promise<LocalResult> {
+  async launchBot(token: BotLaunchActor, backend: string, body: unknown, key: string, botMcp: Json): Promise<LocalResult> {
     return this.launch(token, backend, body, key, botMcp);
   }
 
-  private async launch(token: string, backend: string, body: unknown, key: string | null, botMcp?: Json): Promise<LocalResult> {
+  private async launch(token: BotLaunchActor, backend: string, body: unknown, key: string | null, botMcp?: Json): Promise<LocalResult> {
     const office = isRecord(body) && 'nativeWorkSpec' in body;
     // model/effort are optional per-task selections; exact() is strict both
     // ways, so they ride alongside the required envelope and forward verbatim
@@ -1800,7 +1810,7 @@ export class LocalTaskAccess {
     if (typeof instruction !== 'string'
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
-    let device = await this.auth.authorizeLaunch(token, backend, project, engine);
+    let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
     const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
       ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
 
@@ -1846,7 +1856,7 @@ export class LocalTaskAccess {
 
     // Java synchronized(auth): re-authorize + find-or-create + DISPATCHED + flight.
     // Awaits happen before the transaction; the section below is synchronous.
-    device = await this.auth.authorizeLaunch(token, backend, project, engine);
+    device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
     const sourceKey = await this.sourceKey(device.id, key!);
     const previous = this.find(LAUNCH, device.id, key!);
     let binding: Awaited<ReturnType<TaskFileBinding>> | undefined;
@@ -1856,7 +1866,7 @@ export class LocalTaskAccess {
       } catch (error) {
         if (!(error instanceof GatewayError) || error.code !== 'LINK_FILE_ATTACHMENT_UNAVAILABLE') throw error;
       }
-      device = await this.auth.authorizeLaunch(token, backend, project, engine);
+      device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
     }
     const [request, recover] = this.store.transaction((): [DeviceRequest, boolean] => {
       let record = this.find(LAUNCH, device.id, key!);
@@ -1947,18 +1957,19 @@ export class LocalTaskAccess {
     this.save(LAUNCH, r);
   }
 
-  private async launchView(token: string, r: DeviceRequest): Promise<LocalResult> {
+  private async launchView(token: BotLaunchActor, r: DeviceRequest): Promise<LocalResult> {
     if (r.taskId !== undefined) {
-      await this.auth.authorizeLocal(token, r.backendStoreId!, r.taskId, 'OBSERVE');
+      if (typeof token === 'string') await this.auth.authorizeLocal(token, r.backendStoreId!, r.taskId, 'OBSERVE');
+      else await this.auth.authorizeLocalDevice(token.deviceId, r.backendStoreId!, r.taskId, 'OBSERVE');
     } else {
-      await this.auth.authorizeLaunch(token, r.backendStoreId!, r.projectId!, r.engineId!);
+      await authorizeBotLaunch(this.auth, token, r.backendStoreId!, r.projectId!, r.engineId!);
     }
     return { status: 200, body: this.requestView(r) };
   }
 
-  private async recoverLaunch(token: string, backend: string, key: string): Promise<LocalResult> {
+  private async recoverLaunch(token: BotLaunchActor, backend: string, key: string): Promise<LocalResult> {
     // Java synchronized(auth): authenticate + find + flight dedup.
-    const device = await this.auth.authenticate(token);
+    const device = await (typeof token === 'string' ? this.auth.authenticate(token) : this.auth.activeDevice(token.deviceId));
     const flight = `launch:${LocalTaskAccess.recordKey(device.id, key)}`;
     const r = this.store.transaction((): DeviceRequest | undefined => {
       const record = this.find(LAUNCH, device.id, key);
@@ -1979,7 +1990,7 @@ export class LocalTaskAccess {
         }
         return view;
       }
-      await this.auth.authorizeLaunch(token, backend, r.projectId!, r.engineId!);
+      await authorizeBotLaunch(this.auth, token, backend, r.projectId!, r.engineId!);
       if (r.state !== 'SAVED' && r.state !== 'REJECTED') {
         try {
           const result = await this.source(backend, 'GET', `/task-requests/${r.sourceKey}`);

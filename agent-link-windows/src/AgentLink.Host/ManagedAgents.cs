@@ -615,7 +615,7 @@ internal sealed class ManagedAgents : IDisposable
     /// without one it launches a fresh session — that's the "new session"
     /// path. Errors surface as the bridge's {code}.</summary>
     internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
-        string? instruction, string? requestKey, CancellationToken cancellation, string? model = null, string? effort = null)
+        string? instruction, string? requestKey, CancellationToken cancellation, string? model = null, string? effort = null, string? accessMode = null, JsonArray? materials = null)
     {
         var (entry, child) = Running(key);
         if (sessionId is { Length: >= 129 })
@@ -634,7 +634,13 @@ internal sealed class ManagedAgents : IDisposable
             ["instruction"] = text,
             ["sharedSession"] = true,
         };
-        if ((model != null || effort != null) && sessionId != null) throw new IOException("INVALID_REQUEST");
+        if (accessMode != null)
+        {
+            if (accessMode is not ("workspace" or "phone" or "open")) throw new IOException("INVALID_REQUEST");
+            body["workbenchPolicy"] = true;
+            body["accessMode"] = accessMode;
+        }
+        if (materials != null) body["materials"] = materials.DeepClone();
         if (model != null) body["model"] = model;
         if (effort != null) body["effort"] = effort;
         if (sessionId is { Length: > 0 }) body["adoptSessionId"] = sessionId;
@@ -650,7 +656,15 @@ internal sealed class ManagedAgents : IDisposable
         var (entry, child) = Running(key);
         var query = $"?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}";
         var path = "local/v1/workbench/" + operation;
-        if (operation != "capabilities")
+        if (operation == "files")
+        {
+            var needle = args?["query"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(needle) || needle.Length > 256) throw new IOException("INVALID_REQUEST");
+            path = "local/v1/projects/" + Uri.EscapeDataString(ProjectId(entry.Project)) + "/file-search";
+            query += "&q=" + Uri.EscapeDataString(needle);
+            if (args?["sessionId"]?.GetValue<string>() is { Length: > 0 } sid) query += "&sessionId="+Uri.EscapeDataString(sid);
+        }
+        else if (operation is not ("capabilities" or "extensions"))
         {
             if (args?["sessionId"]?.GetValue<string>() is not { Length: > 0 and < 129 } id
                 || !System.Text.RegularExpressions.Regex.IsMatch(id, @"^[\w-][\w.-]*$"))
@@ -662,7 +676,71 @@ internal sealed class ManagedAgents : IDisposable
         using var request = BridgeRequest(child, operation == "action" ? HttpMethod.Post : HttpMethod.Get, path + query);
         if (operation == "action") request.Content = System.Net.Http.Json.JsonContent.Create(args);
         using var response = await sessionClient.SendAsync(request, cancellation);
-        return await BridgeJsonAsync(response, cancellation);
+        var result = await BridgeJsonAsync(response, cancellation);
+        if (operation == "capabilities" && result is JsonObject cap) cap["desktopComposer"] = true;
+        return result;
+    }
+
+    internal async Task<JsonNode?> CreateStudioJobAsync(string key, string kind, JsonNode args, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        if (child.StoreId is not { Length: > 0 } store) throw new IOException("WORKSPACE_OFFLINE");
+        var project = ProjectId(entry.Project);
+        var target = new JsonObject { ["backendStoreId"]=store, ["projectId"]=project, ["engineId"]=entry.Engine };
+        var instruction = args["instruction"]?.GetValue<string>();
+        var requestKey = args["requestKey"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(instruction) || instruction.Length>10000 || string.IsNullOrWhiteSpace(requestKey)) throw new IOException("INVALID_REQUEST");
+        if (kind == "bot")
+        {
+            if(entry.Engine!="codex") throw new IOException("BOT_COORDINATOR_UNSUPPORTED");
+            using var check=BridgeRequest(child,HttpMethod.Post,"local/v1/task-preflights");
+            check.Content=System.Net.Http.Json.JsonContent.Create(new {projectId=project,engineId=entry.Engine});
+            using var reply=await sessionClient.SendAsync(check,cancellation);
+            var spec=await BridgeJsonAsync(reply,cancellation);
+            target["optionsRevision"]=spec?["optionsRevision"]?.DeepClone();
+            target["requestKey"]=requestKey; target["instruction"]=instruction; target["accessMode"]="workspace";
+            return await owner(HttpMethod.Post,"workbench-bots",new {deviceId=args["deviceId"]?.GetValue<string>(),request=target},cancellation);
+        }
+        return await owner(HttpMethod.Post,"local-schedules",new {requestKey,instruction,target,
+            timezone=args["timezone"]?.GetValue<string>(),schedule=args["schedule"]},cancellation);
+    }
+
+    internal async Task<JsonNode?> AttachAsync(string key, string path, CancellationToken cancellation)
+    {
+        var (entry, child) = Running(key);
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) throw new IOException("INVALID_REQUEST");
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var length = file.Length;
+        if (length <= 0 || length > 20 * 1024 * 1024) throw new IOException("MATERIAL_TOO_LARGE");
+        var hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(file,cancellation));
+        file.Position = 0;
+        var upload = Guid.NewGuid().ToString("N");
+        var name = Path.GetFileName(path);
+        var mime = Path.GetExtension(path).ToLowerInvariant() switch { ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp", _ => "application/octet-stream" };
+        async Task<JsonNode> Post(string tail, object body)
+        {
+            using var req = BridgeRequest(child,HttpMethod.Post,"local/v1/material-uploads"+tail);
+            req.Content = System.Net.Http.Json.JsonContent.Create(body);
+            using var reply = await sessionClient.SendAsync(req,cancellation);
+            var r = await BridgeJsonAsync(reply,cancellation) ?? throw new IOException("LINK_PROTOCOL");
+            if (r["uploadKey"]?.GetValue<string>() != upload || r["sha256"]?.GetValue<string>() != hash) throw new IOException("LINK_PROTOCOL");
+            return r;
+        }
+        await Post("",new {uploadKey=upload,name,mediaType=mime,sizeBytes=length,sha256=hash,target=new {projectId=ProjectId(entry.Project),engineId=entry.Engine}});
+        try
+        {
+            var buf = new byte[196608]; int n; long offset=0;
+            while ((n=await file.ReadAsync(buf,cancellation)) > 0)
+            {
+                var digest=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(buf.AsSpan(0,n)));
+                var r=await Post($"/{upload}/chunks/{offset}",new {chunkDigest=digest,dataBase64=Convert.ToBase64String(buf,0,n)});
+                offset+=n; if(r["nextOffset"]?.GetValue<long>()!=offset) throw new IOException("LINK_PROTOCOL");
+            }
+            var seal=await Post($"/{upload}/seal",new {sha256=hash});
+            if(seal["state"]?.GetValue<string>()!="SEALED") throw new IOException("LINK_PROTOCOL");
+            return new JsonObject {["name"]=name,["materialRef"]=seal["materialRef"]?.DeepClone(),["sha256"]=hash};
+        }
+        catch { try { await Post($"/{upload}/cancel", new {}); } catch (Exception) {} throw; }
     }
 
     private (Entry Entry, Child Child) Running(string key)

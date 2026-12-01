@@ -1,5 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 
+import {StudioImage,StudioMarkup} from '../link/StudioPreview';
+
 const MAX_MARKDOWN_CHARS = 50_000;
 const MAX_CODE_CHARS = 30_000;
 const MAX_TABLE_ROWS = 200;
@@ -237,20 +239,26 @@ function sameBlock(left: MarkdownBlock, right: MarkdownBlock): boolean {
   }
 }
 
-const Block = memo(function Block(props: { block: MarkdownBlock }): React.JSX.Element {
+const Block = memo(function Block(props: { block: MarkdownBlock; workspace?: string }): React.JSX.Element {
   const block = props.block;
   switch (block.kind) {
     case 'heading': return <div className={`content-heading level-${block.level}`}><InlineText text={block.text} /></div>;
-    case 'paragraph': return <p><InlineText text={block.text} /></p>;
+    case 'paragraph': {
+      const picture=props.workspace && /^!\[([^\]]*)\]\(([^()\n]+)\)$/.exec(block.text.trim());
+      if (props.workspace && picture) return <StudioImage agent={props.workspace} path={picture[2]!} alt={picture[1]!}/>;
+      return <p><InlineText text={block.text} /></p>;
+    }
     case 'quote': return <blockquote><InlineText text={block.text} /></blockquote>;
     case 'list': { const List = block.ordered ? 'ol' : 'ul'; return <List>{block.items.map((item, index) => <li key={index}><InlineText text={item} /></li>)}</List>; }
     case 'table': {
       return <div className="content-table-wrap"><table><thead><tr>{block.headers.map((header, headerIndex) => <th key={headerIndex}><InlineText text={header} /></th>)}</tr></thead><tbody>{block.rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={`${index}-${cellIndex}`}><InlineText text={cell} /></td>)}</tr>)}</tbody></table></div>;
     }
-    case 'code': return block.language.toLowerCase() === 'mermaid' ? <DiagramBlock source={block.source} /> : block.language.toLowerCase() === 'chart' || block.language.toLowerCase() === 'vega-lite' ? <ChartBlock source={block.source} /> : block.language.toLowerCase() === 'math' || block.language.toLowerCase() === 'latex' ? <div className="content-math-block"><span className="content-block-label">数学 · 安全文本</span><code>{block.source}</code></div> : <CodeBlock language={block.language} source={block.source} closed={block.closed} />;
+    case 'code':
+      if(props.workspace && block.closed && ['svg','html'].includes(block.language.toLowerCase()))return <StudioMarkup language={block.language.toLowerCase()} source={block.source}/>;
+      return block.language.toLowerCase() === 'mermaid' ? <DiagramBlock source={block.source} /> : block.language.toLowerCase() === 'chart' || block.language.toLowerCase() === 'vega-lite' ? <ChartBlock source={block.source} /> : block.language.toLowerCase() === 'math' || block.language.toLowerCase() === 'latex' ? <div className="content-math-block"><span className="content-block-label">数学 · 安全文本</span><code>{block.source}</code></div> : <CodeBlock language={block.language} source={block.source} closed={block.closed} />;
     case 'unsupported': return <div className="content-fallback-block"><span className="content-block-label">不支持的内容</span><span>{block.reason}</span><pre><code>{block.source}</code></pre></div>;
   }
-}, (previous, next) => sameBlock(previous.block, next.block));
+}, (previous, next) => previous.workspace===next.workspace && sameBlock(previous.block, next.block));
 
 /**
  * Memoized safe-subset Markdown renderer (2026-09-05 design §9.2). The parse
@@ -260,9 +268,9 @@ const Block = memo(function Block(props: { block: MarkdownBlock }): React.JSX.El
  * message content is rendered inline without an automatic fold.
  */
 export const ContentRenderer = memo(function ContentRenderer(
-  props: { text: string; className?: string }
+  props: { text: string; className?: string; workspace?:string }
 ): React.JSX.Element {
   const source = typeof props.text === 'string' ? props.text : '';
   const blocks = useMemo(() => parseMarkdown(source), [source]);
-  return <div className={`content-renderer${props.className ? ` ${props.className}` : ''}`}>{blocks.map((block, index) => <Block block={block} key={index} />)}</div>;
+  return <div className={`content-renderer${props.className ? ` ${props.className}` : ''}`}>{blocks.map((block, index) => <Block block={block} workspace={props.workspace} key={index} />)}</div>;
 });

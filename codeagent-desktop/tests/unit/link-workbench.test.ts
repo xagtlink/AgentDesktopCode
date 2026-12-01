@@ -53,7 +53,9 @@ describe('Agent Link desktop contract', () => {
     const send = fixture({ok:true,data:{taskId:'task-1'}});
     await send.api.send({agentKey:'a',text:'hello',model:'m:1',effort:'medium',requestKey:'k'});
     expect(send.call.mock.calls[0]?.[0]).toMatchObject({operation:'agentWorkbenchSend',args:{model:'m:1',effort:'medium'}});
-    await expect(send.api.send({agentKey:'a',sessionId:'old',text:'hello',model:'m:1',requestKey:'k'})).rejects.toThrow('INVALID_REQUEST');
+    await send.api.send({agentKey:'a',sessionId:'old',text:'hello',model:'m:1',accessMode:'phone',requestKey:'k'});
+    expect(send.call.mock.calls.at(-1)?.[0]).toMatchObject({operation:'agentWorkbenchCompose',args:{sessionId:'old',model:'m:1',accessMode:'phone'}});
+    await expect(send.api.send({agentKey:'a',text:'hello',accessMode:'unknown',requestKey:'k'})).rejects.toThrow('INVALID_REQUEST');
   });
   it('rejects a receipt from a different input request and a review from a different turn', async () => {
     const action = fixture({ok:true,data:{taskId:'t',requestKey:'k',state:'ACKNOWLEDGED',inputRequestId:'other'}});

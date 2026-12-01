@@ -216,9 +216,14 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     unblockLaunch!();
     pauseLaunch = undefined;
     const a = await creating;
-    const b = await bots.create('phone', { ...first, requestKey: 'request-b', instruction: '另做一件事', childAccessPolicy: 'inherit' });
+    const b = await bots.create({deviceId:owner.id}, { ...first, requestKey: 'request-b', instruction: '另做一件事', childAccessPolicy: 'inherit' });
     expect(a.taskId).not.toBe(b.taskId);
     expect(await bots.create('phone', { ...first, engineId: first.engineId })).toEqual(a);
+    expect(await bots.create({deviceId:owner.id}, first)).toEqual(a);
+    expect(bots.ownerDirectory().items).toEqual(expect.arrayContaining([expect.objectContaining({botId:b.botId,deviceId:owner.id})]));
+    expect(JSON.stringify(bots.ownerDirectory())).not.toContain(tokens[0]);
+    await expect(bots.create({deviceId:owner.id}, {...first, projectId:'ungranted'})).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    await expect(bots.create({deviceId:'revoked'}, first)).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
     expect(count).toBe(2);
     expect((await bots.list('phone')).items).toHaveLength(2);
     expect((await bots.list('other')).items).toEqual([]);
