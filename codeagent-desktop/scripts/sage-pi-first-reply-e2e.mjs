@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -106,7 +106,7 @@ try {
         await writeFile(process.env.SAGE_TEST_DEVICE_CODE_FILE,await code.innerText(),{flag:'wx'});
       await form.getByLabel('会员模型').selectOption(process.env.MODEL_NAME,{timeout:120000});
     }
-    await page.screenshot({path:path.join(root,'model-setup.png'),mask:[form.locator('input[type=password]')]});
+    await page.screenshot({path:path.join(root,'model-setup.png'),mask:[form.locator('input[type=password]')],maskColor:'#35414a'});
     await form.getByRole('button',{name:'保存并启用 Sage Pi'}).click();
   }
   await page.getByRole('button',{name:'Sage Pi',exact:true}).click({timeout:180000});
@@ -176,5 +176,8 @@ try {
 } finally {
   await close();
   if (tray) host.unref();
-  else await stopHost();
+  else {
+    await stopHost();
+    if (funding !== 'environment') await rm(path.join(state,'sage-pi','model.dpapi'),{force:true});
+  }
 }

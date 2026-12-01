@@ -784,6 +784,10 @@ internal sealed class LinkHost : IDisposable
                     await worker.ReserveModelChange(cancellation);
                 }
                 await bundledPi.StopAsync();
+                // A request arriving during restart must not see the stopped
+                // worker as a ready workspace, even before the next poll.
+                if (registered.Remove("builtin-sage-pi"))
+                    await OwnerAsync(HttpMethod.Delete, "worker-registrations/builtin-sage-pi", null, cancellation);
                 next.Save();
                 bundledPi.Enable(stop.Token);
                 return new(true, Data: JsonValue.Create(true));

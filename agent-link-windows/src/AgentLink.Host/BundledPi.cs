@@ -28,6 +28,8 @@ internal sealed class BundledPi(string installRoot)
         session?.Dispose();
         session = null;
         run = null;
+        failure = null;
+        retryAfter = default;
     }
 
     internal int OwnerPort { get; set; }

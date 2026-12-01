@@ -234,7 +234,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
               </>}
             </section>;
           })}
-          {!agents.length && <p className="rail-note">请先在 Agent Link 中注册工作区。</p>}
+          {!agents.length && <p className="rail-note">暂无工作区</p>}
         </nav>
       </div>
       {!!windows.data?.length && <div className="window-list"><div className="section-label window-heading">终端窗口 · {windows.data.length}
