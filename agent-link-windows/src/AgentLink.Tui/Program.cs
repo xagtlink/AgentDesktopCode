@@ -20,6 +20,8 @@ internal static class Program
     private static volatile bool inputActive;
     private static string agentKey = "";
     private static string agentLabel = "";
+    private static string? engine;
+    private static ManagedAgent? managedAgent;
     private static string sessionId = "";
     private static string sessionTitle = "";
     private static string? earlierCursor;
@@ -34,12 +36,15 @@ internal static class Program
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         var agent = Arg(args, "--agent");
+        engine = Arg(args, "--engine");
         sessionId = Arg(args, "--session") ?? "";
 
         if (agent is null)
         {
-            agent = await PickAgentAsync();
-            if (agent is null) return 1;
+            try { agent = await PickAgentAsync(); }
+            catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException)
+            { AnsiConsole.WriteLine("无法连接 Link 后台：" + error.Message); }
+            if (agent is null) return await OfferNativeAsync();
         }
         agentKey = agent;
         agentLabel = await AgentLabelAsync(agent);
@@ -47,12 +52,12 @@ internal static class Program
         if (sessionId.Length == 0)
         {
             var picked = await PickSessionAsync();
-            if (picked is null) return 1;
+            if (picked is null) return await OfferNativeAsync();
             (sessionId, sessionTitle) = picked.Value;
         }
         sessionTitle = Clean(sessionTitle);
 
-        if (!await OpenSessionAsync()) return 1;
+        if (!await OpenSessionAsync()) return await OfferNativeAsync();
 
         var poll = Task.Run(PollLoopAsync);
         if (Console.IsInputRedirected)
@@ -72,6 +77,39 @@ internal static class Program
 
     // MARK: - Args & pickers
 
+    private static async Task<int> OfferNativeAsync()
+    {
+        if (Console.IsInputRedirected) return 1;
+        AnsiConsole.WriteLine("按 R 用原生 CLI 继续，按其他键退出。");
+        return Console.ReadKey(true).Key == ConsoleKey.R && await OpenNativeAsync() ? 0 : 1;
+    }
+
+    private static async Task<bool> OpenNativeAsync()
+    {
+        try
+        {
+            var catalog = await new NativeSessions().RefreshAsync();
+            var options = catalog.Sessions.Where(row => row.Engine is "claude" or "codex" or "opencode")
+                .Where(row => (engine is null || row.Engine == engine) && (sessionId.Length == 0 || row.Id == sessionId))
+                .OrderByDescending(row => row.Updated).ToArray();
+            if (options.Length == 0)
+            {
+                AnsiConsole.WriteLine("本机索引中找不到可恢复的原生 CLI 会话。");
+                return false;
+            }
+            var row = options.Length == 1 ? options[0] : AnsiConsole.Prompt(new SelectionPrompt<NativeSession>()
+                .Title("选择要继续的本机会话").AddChoices(options).UseConverter(r =>
+                    Markup.Escape($"{NativeSessions.Name(r.Engine)} · {Clean(r.Title)} · {r.Directory}")));
+            NativeSessions.Open(row.Engine, row, managedAgent is null ? [] : [managedAgent]);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        {
+            AnsiConsole.WriteLine("打开原生 CLI 失败：" + error.Message);
+            return false;
+        }
+    }
+
     private static string? Arg(string[] args, string name)
     {
         for (var i = 0; i + 1 < args.Length; i++)
@@ -84,7 +122,7 @@ internal static class Program
         List<ManagedAgent>? agents = null;
         await AnsiConsole.Status().StartAsync("读取工作区…", async _ =>
         {
-            var reply = await LinkProtocol.CallAsync(new("managedAgents"));
+            var reply = await CallAsync(new("managedAgents"));
             if (reply.Ok) agents = reply.Data?.Deserialize<List<ManagedAgent>>(LinkProtocol.Json);
         });
         if (agents is not { Count: > 0 })
@@ -104,9 +142,11 @@ internal static class Program
     {
         try
         {
-            var reply = await LinkProtocol.CallAsync(new("managedAgents"));
+            var reply = await CallAsync(new("managedAgents"));
             var agents = reply.Data?.Deserialize<List<ManagedAgent>>(LinkProtocol.Json);
             var hit = agents?.FirstOrDefault(a => a.Key == key);
+            managedAgent = hit;
+            engine ??= hit?.Engine;
             return hit is null ? key : $"{EngineName(hit.Engine)} · {hit.Project}";
         }
         catch { return key; }
@@ -120,7 +160,7 @@ internal static class Program
         {
             try
             {
-                var reply = await LinkProtocol.CallAsync(new("agentSessionList", agentKey));
+                var reply = await CallAsync(new("agentSessionList", agentKey));
                 if (!reply.Ok) { error = reply.Error; return; }
                 items = (reply.Data as JsonObject)?["items"] as JsonArray;
             }
@@ -179,14 +219,14 @@ internal static class Program
     {
         try
         {
-            var reply = await LinkProtocol.CallAsync(new("agentSessionTranscript", agentKey,
+            var reply = await CallAsync(new("agentSessionTranscript", agentKey,
                 new JsonObject { ["sessionId"] = sessionId }));
             if (!reply.Ok)
             {
                 AnsiConsole.MarkupLine($"[red]会话不可用：{Markup.Escape(reply.Error ?? "读取失败")}[/]");
                 return false;
             }
-            ApplyPage(reply.Data);
+            ApplyPage(reply.Data, initial: true);
             return true;
         }
         catch (Exception e)
@@ -207,6 +247,7 @@ internal static class Program
     {
         while (!quit)
         {
+            if (inputActive || !Renders.IsEmpty) { await Task.Delay(100); continue; }
             try
             {
                 // Plain poll, no long-poll `wait` — a held request keeps the
@@ -220,11 +261,11 @@ internal static class Program
                         ["liveSeq"] = liveSeq,
                     }));
                 if (e != epoch) continue; // session switched mid-flight — drop the stale page
-                if (reply.Ok) ApplyPage(reply.Data);
+                if (reply.Ok) Renders.Enqueue(() => { if (e == epoch) ApplyPage(reply.Data); });
                 else if (reply.Error is "SESSION_NOT_FOUND" or "INVALID_REQUEST")
                 {
                     StatusLine($"会话已失效（{reply.Error}）");
-                    return;
+                    while (e == epoch && !quit) await Task.Delay(150);
                 }
                 else StatusLine($"同步中断：{reply.Error}（重试中…）");
             }
@@ -238,11 +279,11 @@ internal static class Program
         }
     }
 
-    private static void ApplyPage(JsonNode? data)
+    private static void ApplyPage(JsonNode? data, bool initial = false)
     {
         if (data is not JsonObject page) return;
         live = page["live"]?.GetValue<bool>() == true;
-        earlierCursor = page["before"]?.GetValue<string>() ?? earlierCursor;
+        if (initial) earlierCursor = page["before"]?.GetValue<string>();
         if (page["items"] is not JsonArray items) { UpdateTitle(); return; }
         foreach (var node in items)
         {
@@ -259,7 +300,7 @@ internal static class Program
             if (!long.TryParse(id, out var numeric) || numeric <= lastId) continue;
             lastId = numeric;
             Messages.Add(item);
-            Renders.Enqueue(() => Render(item));
+            if (!initial) Render(item);
         }
         UpdateTitle();
     }
@@ -285,7 +326,7 @@ internal static class Program
             Justification = Justify.Left,
         };
         AnsiConsole.Write(rule);
-        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(agentLabel)}   i 输入 · n 新建 · e 更早 · s 切换 · q 退出[/]");
+        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(agentLabel)}   i 输入 · n 新建 · e 更早 · s 切换 · r 原生 CLI · q 退出[/]");
         AnsiConsole.WriteLine();
     }
 
@@ -469,7 +510,10 @@ internal static class Program
                     quit = true;
                     return;
                 case ConsoleKey.E:
-                    _ = LoadEarlierAsync();
+                    LoadEarlierAsync().GetAwaiter().GetResult();
+                    break;
+                case ConsoleKey.R:
+                    if (OpenNativeAsync().GetAwaiter().GetResult()) { quit = true; return; }
                     break;
                 case ConsoleKey.S:
                     SwitchSession();
@@ -590,20 +634,11 @@ internal static class Program
                 AnsiConsole.MarkupLine($"[red]发送失败：{Markup.Escape(reply.Error ?? "")}[/]");
                 return;
             }
-            // Fresh pull right after a successful send — the own message and
-            // any early stream land now instead of on the next poll tick.
-            var fresh = CallAsync(new("agentSessionTranscript", agentKey,
-                new JsonObject
-                {
-                    ["sessionId"] = sessionId,
-                    ["after"] = lastId.ToString(),
-                    ["liveSeq"] = liveSeq,
-                })).GetAwaiter().GetResult();
-            if (fresh.Ok) ApplyPage(fresh.Data);
+            AnsiConsole.MarkupLine("[green]已送达[/]");
         }
         catch (Exception e)
         {
-            AnsiConsole.MarkupLine($"[red]发送失败：{Markup.Escape(e.Message)}[/]");
+            AnsiConsole.MarkupLine($"[yellow]送达未确认，请先核对会话记录：{Markup.Escape(e.Message)}[/]");
         }
         finally { inputActive = false; }
     }

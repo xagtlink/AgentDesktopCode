@@ -154,11 +154,11 @@ internal sealed class SessionsWindow : Window
     private void LaunchTui(string sessionId)
     {
         var tui = Path.Combine(AppContext.BaseDirectory, "AgentLink.Tui.exe");
-        var args = $"--agent \"{agent.Key}\" --session \"{sessionId}\"";
         try
         {
             if (File.Exists(tui))
-                Process.Start(new ProcessStartInfo(tui, args) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(tui) { UseShellExecute = true,
+                    ArgumentList = { "--agent", agent.Key, "--engine", agent.Engine, "--session", sessionId } });
             else
                 status.Text = "缺少 AgentLink.Tui.exe（与 AgentLink.exe 同目录）";
         }
