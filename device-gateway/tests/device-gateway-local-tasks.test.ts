@@ -533,7 +533,7 @@ function makeDevice(): Device {
   };
 }
 
-function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3], connectionId = STORE) {
+function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3], connectionId = STORE, cloudCheckout = false) {
   fx.reset();
   const devices = new Map<string, Device>([['dev1', makeDevice()]]);
   const auth = new Auth(devices);
@@ -549,7 +549,7 @@ function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3], con
     },
   };
   const transport = new LocalTransport(registry, (ref) => (ref === 'tok1' ? TOKEN : undefined));
-  const access = new LocalTaskAccess(auth, transport, store, binding);
+  const access = new LocalTaskAccess(auth, transport, store, binding, undefined, cloudCheckout);
   return { devices, store, transport, access };
 }
 
@@ -605,6 +605,22 @@ describe('Sage Link task file', () => {
     fileDevice = undefined;
     expect((await preflight()).body).not.toHaveProperty('sageLinkFileDeviceId');
     expect(fx.posts('/local/v1/tasks')).toHaveLength(0);
+  });
+
+  it.each([true, false])('preserves the checkout ID while namespacing hosted launches (%s)', async enabled => {
+    const { access, devices } = harness(undefined, STORE, enabled);
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'sage-pi' }];
+    fx.launchReply = { status: 200, body: { taskId: 'native-new1', engineId: 'sage-pi' } };
+    const key = '38f6dba9-436d-40fb-9ec3-7e259290ca91';
+    const path = `/personal/v1/local-tasks/${STORE}/tasks`;
+    const body = { ...base, requestKey: key };
+    await remote(access, 'POST', path, body, key);
+    await remote(access, 'POST', path, body, key);
+    const posts = fx.posts('/local/v1/tasks');
+    expect(posts).toHaveLength(1);
+    expect(posts[0].body).toMatchObject({ requestKey: expect.stringMatching(/^mobile-[a-f0-9]{64}$/) });
+    if (enabled) expect(posts[0].body).toHaveProperty('cloudDevOperation', key);
+    else expect(posts[0].body).not.toHaveProperty('cloudDevOperation');
   });
 
   it('dispatches only the local MCP binding and reuses the launch receipt', async () => {

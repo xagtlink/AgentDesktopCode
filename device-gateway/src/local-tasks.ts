@@ -242,6 +242,7 @@ export class LocalTaskAccess {
     private readonly store: LocalStoreLike,
     private readonly taskFileBinding?: TaskFileBinding,
     private readonly launchDeadline?: () => number,
+    private readonly cloudCheckout = false,
   ) {}
 
   // ---- store/ledger plumbing -------------------------------------------------
@@ -1892,6 +1893,9 @@ export class LocalTaskAccess {
         this.historyLimit(LAUNCH, device.id);
         const wire = deepCopy(parsed);
         wire.requestKey = sourceKey;
+        if (this.cloudCheckout && engine === 'sage-pi' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key!)) {
+          wire.cloudDevOperation = key;
+        }
         if (botMcp) wire.botMcp = botMcp;
         if (binding) {
           wire.mcpServers = [binding];

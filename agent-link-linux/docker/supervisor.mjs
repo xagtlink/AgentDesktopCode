@@ -232,6 +232,7 @@ const gateway = spawnLogged('gateway', 'node', ['/app/device-gateway.mjs'], {
   ...(hostedPi ? {
     DEVICE_GATEWAY_PROFILE: 'LOCAL_CLI',
     DEVICE_GATEWAY_HOSTED_PI: '1',
+    ...(process.env.SAGE_PI_CLOUD_DEV === '1' ? { SAGE_PI_CLOUD_DEV: '1' } : {}),
     DEVICE_GATEWAY_HOSTED_MODEL_KEY: modelKey,
     DEVICE_GATEWAY_HOSTED_MODEL_PORT: String(hostedModelPort),
     // Loopback file lane: the compiled Dart worker does member-side E2E,

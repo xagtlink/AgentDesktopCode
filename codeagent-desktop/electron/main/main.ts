@@ -3097,7 +3097,9 @@ void app.whenReady().then(() => {
     app.once('before-quit',()=>terminals.dispose());
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
     let cloudWindow: BrowserWindow | null = null;
-    const cloudUrl = 'https://api.steercrew.com/api/daily/v1/cloud-dev/';
+    const memberOrigin = process.env.AGENT_LINK_MEMBER_ORIGIN ?? '';
+    const localTestOrigin = !app.isPackaged && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?\/?$/.test(memberOrigin);
+    const cloudUrl = new URL('/api/daily/v1/cloud-dev/', localTestOrigin ? memberOrigin : 'https://api.steercrew.com').href;
     async function openCloudDevelopment() {
       if (cloudWindow && !cloudWindow.isDestroyed()) {
         cloudWindow.show();
