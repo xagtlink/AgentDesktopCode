@@ -105,19 +105,38 @@ try {
       await form.getByRole('button',{name:'登录会员',exact:true}).click();
       const code = form.locator('strong');
       await code.waitFor({timeout:45000});
+      if (process.send) process.send({memberUserCode:await code.innerText()});
       if (process.env.SAGE_TEST_DEVICE_CODE_FILE)
         await writeFile(process.env.SAGE_TEST_DEVICE_CODE_FILE,await code.innerText(),{flag:'wx'});
       await form.getByLabel('会员模型').selectOption(initialModel,{timeout:120000});
     }
-    await page.screenshot({path:path.join(root,'model-setup.png'),mask:[form.locator('input[type=password]')],maskColor:'#35414a'});
+    await page.screenshot({path:path.join(root,'model-setup.png'),mask:[form.locator('input[type=password],strong')],maskColor:'#35414a'});
     await form.getByRole('button',{name:'保存并启用 Sage Pi'}).click();
   }
-  await page.getByRole('button',{name:'Sage Pi',exact:true}).click({timeout:180000});
+  await page.getByRole('button',{name:'Sage Pi',exact:true}).click({timeout:420000});
   await page.getByRole('button',{name:'新会话',exact:true}).click();
-  await page.getByRole('textbox',{name:'消息'}).fill('Reply exactly '+marker+'. Do not use tools.');
+  const checkLive = process.env.SAGE_PI_TEST_LIVE_REPLY === '1';
+  if (checkLive) {
+    await page.evaluate(() => {
+      const lengths = new Set();
+      const observer = new MutationObserver(() => {
+        const row = document.querySelector('.message.from-agent[data-writing]');
+        const length = row?.querySelector(':scope > :not(small)')?.textContent?.trim().length;
+        if (length) lengths.add(length);
+      });
+      observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+      window.readLiveLengths = () => { observer.disconnect(); return [...lengths]; };
+    });
+  }
+  const prompt = checkLive
+    ? 'Write 350 words about how leaves change color, then finish with the exact marker '+marker+'. Do not use tools.'
+    : 'Reply exactly '+marker+'. Do not use tools.';
+  await page.getByRole('textbox',{name:'消息'}).fill(prompt);
   await page.getByRole('button',{name:'发送',exact:true}).click();
-  const reply = () => page.locator('.message.from-agent').filter({hasText:marker});
+  const reply = () => page.locator('[data-vrow-id]:not([data-vrow-id="live"]) .message.from-agent').filter({hasText:marker});
   await reply().waitFor({timeout:150000});
+  const liveLengths = checkLive ? await page.evaluate(() => window.readLiveLengths()) : [];
+  if (checkLive) assert(liveLengths.length >= 2,'Expected multiple visible lengths before the durable reply');
   if (funding === 'custom') assert.match(await page.locator('.thread-head').innerText(), /自配模型/);
   await page.screenshot({path:path.join(root,'first-reply.png')});
   await close();
@@ -144,8 +163,10 @@ try {
   try {task = JSON.parse(db.prepare('SELECT value FROM tasks').get().value);} finally {db.close();}
   assert.equal(task.engineId,'sage-pi');
   assert.equal(task.configuredModel,initialModel);
-  assert(task.publicMessages.some(m=>m.role==='assistant' && m.text.trim()===marker));
-  const result = {funding,engine:task.engineId,model:task.configuredModel,taskId:task.taskId,reply:marker,reopened:true,restartedLink:restartLink};
+  const matching = task.publicMessages.filter(m=>m.role==='assistant' && (checkLive ? m.text.includes(marker) : m.text.trim()===marker));
+  assert.equal(matching.length,1);
+  if (checkLive || task.modelBinding?.funding) assert.equal(task.modelBinding?.funding,funding);
+  const result = {funding,engine:task.engineId,model:task.configuredModel,taskId:task.taskId,reply:marker,actualModel:task.actualModel,visibleLengths:liveLengths.length,reopened:true,restartedLink:restartLink};
   if (switchToCustom) {
     if (process.env.SAGE_TEST_BILLING_CHECKPOINT) {
       const checkpoint = process.env.SAGE_TEST_BILLING_CHECKPOINT;
@@ -187,8 +208,8 @@ try {
   }
 } catch (error) {
   if (page) {
-    await page.screenshot({path:path.join(root,'failure.png')}).catch(()=>{});
-    console.error('Desktop status:',await page.locator('.link-setup,.link-notice,.rail-note,.composer small').allTextContents().catch(()=>[]));
+    await page.screenshot({path:path.join(root,'failure.png'),mask:[page.locator('input[type=password],.link-setup strong')]}).catch(()=>{});
+    console.error('Desktop status:',await page.locator('.link-notice,.rail-note,.composer small').allTextContents().catch(()=>[]));
   }
   console.error('Evidence directory:',root);
   throw error;
