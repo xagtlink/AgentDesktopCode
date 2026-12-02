@@ -1,0 +1,20 @@
+export interface PiGuard { generation:string; nativeSessionId:string|null; nativeTurnId:string|null; targetCommandId:string }
+export interface PiActivity {cursor:string; kind:string; toolName?:string; detail?:string; result?:string; isError?:boolean; requestKey?:string}
+export interface PiView extends PiGuard {
+  taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
+  cursor:number; canSteer:boolean; preview:string; messages:{role:string;text:string}[]; activity:PiActivity[];
+  questions:{inputRequestId:string; method:'input'|'confirm'|'select'; title:string; message?:string; options?:string[]}[];
+}
+export interface PiReview {taskId:string; turn:string; baseline:string; digest:string; bounded:boolean;
+  files:{path:string;patch:string;status:string}[]; tests:{id:string;command:string;status:string;output:string}[]}
+export interface PiPush {taskId:string; status?:string; refresh?:boolean; deltas?:{cursor:number;text:string}[]}
+export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; question?:string; answer?:string|boolean}
+export interface PiApi {
+  list():Promise<{selected?:string;items:{taskId:string;projectId:string;state:string}[]}>;
+  snapshot(taskId:string):Promise<PiView>;
+  watch(taskId:string,cursor:number):Promise<void>;
+  review(taskId:string):Promise<PiReview>;
+  submit(input:PiAction):Promise<{state:string;requestKey:string}>;
+  receipt(taskId:string,key:string):Promise<{state:string;requestKey:string}>;
+  onPush(cb:(event:PiPush)=>void):()=>void;
+}
