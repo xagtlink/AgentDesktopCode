@@ -58,7 +58,7 @@ export const INVITE_TTL = 30 * 60_000;
 export const FAMILY_TTL = 30 * 86_400_000;
 export const IDLE_TTL = 7 * 86_400_000;
 
-const MAX_ACTIVE_DEVICES = 4;
+const MAX_ACTIVE_DEVICES = 10;
 const MAX_PENDING_INVITES = 4;
 const MAX_PENDING_DISCOVERY = 8;
 const DEVICE_HISTORY_LIMIT = 128;
