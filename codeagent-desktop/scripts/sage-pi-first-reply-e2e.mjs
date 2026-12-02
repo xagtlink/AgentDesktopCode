@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 
 // Runs either against installed Windows products or candidate installer images.
 // A new Link identity and desktop profile isolate each run from the owner's data.
@@ -137,7 +137,7 @@ try {
   await reply().waitFor({timeout:150000});
   const liveLengths = checkLive ? await page.evaluate(() => window.readLiveLengths()) : [];
   if (checkLive) assert(liveLengths.length >= 2,'Expected multiple visible lengths before the durable reply');
-  if (funding === 'custom') assert.match(await page.locator('.thread-head').innerText(), /自配模型/);
+  if (funding === 'custom') await expect(page.locator('.compose-caption')).toContainText('自配模型');
   await page.screenshot({path:path.join(root,'first-reply.png')});
   await close();
   const restartLink = funding !== 'environment' && !tray;

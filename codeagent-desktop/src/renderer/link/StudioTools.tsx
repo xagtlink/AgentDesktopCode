@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {LinkCapabilities,LinkMaterial} from '../../../electron/shared/link';
 import {errorText,type Selection} from './state';
+import {Icon} from '../app/Icon';
 
 export interface StudioInput {mode:string;files:LinkMaterial[]}
 type Props={target:Selection;label:string;caps:LinkCapabilities;options:StudioInput;save:(v:StudioInput)=>void;
@@ -42,10 +43,10 @@ export function StudioTools({target,label,caps,options,save,text,update,notice,w
   }
   return <fieldset disabled={working || locked} className="studio-input-tools">
     <div className="compose-actions">
-      {caps.materials && <button type="button" disabled={options.files.length>=8} onClick={()=>void attach()}>附件 / 图片</button>}
-      <button type="button" onClick={()=>void voice()}>语音输入</button>
-      <button type="button" onClick={()=>{setSearch(search===null?'':null);setTools([])}}>@ 文件</button>
-      {caps.extensions && <button type="button" onClick={()=>void extensions()}>/ 命令与扩展</button>}
+      {caps.materials && <button type="button" title="附件 / 图片" aria-label="附件 / 图片" disabled={options.files.length>=8} onClick={()=>void attach()}><Icon name="paperclip"/></button>}
+      <button type="button" title="语音输入" aria-label="语音输入" onClick={()=>void voice()}><Icon name="mic"/></button>
+      <button type="button" title="@ 文件" aria-label="@ 文件" aria-expanded={search!==null} onClick={()=>{setSearch(search===null?'':null);setTools([])}}>@</button>
+      {caps.extensions && <button type="button" title="/ 命令与扩展" aria-label="/ 命令与扩展" onClick={()=>void extensions()}><Icon name="puzzle"/></button>}
       {!!caps.policyModes?.length && <select aria-label="权限模式" value={options.mode} onChange={e=>e.target.value==='open'?setOpen(true):save({...options,mode:e.target.value})}>
         {caps.policyModes.map(m=><option key={m} value={m}>{modes[m] ?? m}</option>)}</select>}
     </div>

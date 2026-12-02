@@ -45,7 +45,7 @@ export function ThreadTools({instance,target,caps,approval,focusVersion}:Props) 
   const selected = pending.some(q=>matches(q.id,run.data?.generation,run.data?.commandId)) || history.some(q=>matches(q.id,q.generation,q.commandId));
   return <><div className="thread-tools">
     <span>{run.error?.message || (run.data && (run.data.requests.length ? '等待答复' :
-      (run.data.stop ? '' : 'Link 最近一轮 · ') + runLabel(run.data.state)))}</span>
+      (run.data.stop ? '' : '上一轮 · ') + runLabel(run.data.state)))}</span>
     {run.data?.stop && <RunAction key={run.data.commandId} instance={instance} target={target} run={run.data} refresh={refresh}/>}
   </div>
   {approval && run.isSuccess && !selected && <p role="status" className="link-notice">源端已无这条审批记录。</p>}

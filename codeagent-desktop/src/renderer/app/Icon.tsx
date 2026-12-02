@@ -2,9 +2,13 @@ export type IconName = 'spark' | 'folder' | 'chat' | 'play' | 'shield' | 'plus' 
   | 'settings' | 'external' | 'chevron' | 'check' | 'paperclip' | 'send'
   | 'code' | 'list' | 'file' | 'terminal' | 'clock' | 'x' | 'alert' | 'panel'
   | 'branch' | 'refresh' | 'archive' | 'stop' | 'chart' | 'pin' | 'thinking'
-  | 'more' | 'loader' | 'pause' | 'puzzle' | 'download';
+  | 'more' | 'loader' | 'pause' | 'puzzle' | 'download' | 'sun' | 'moon' | 'arrow-up' | 'mic';
 
 const ICON_PATHS: Record<IconName, string[]> = {
+  sun: ['M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z', 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19'],
+  moon: ['M20 14.2a8.4 8.4 0 0 1-10.2-10.3A8.5 8.5 0 1 0 20 14.2z'],
+  'arrow-up': ['M12 19V5', 'M6 11l6-6 6 6'],
+  mic: ['M9 6a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0z','M5 11v1a7 7 0 0 0 14 0v-1','M12 19v3'],
   spark: ['M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8L12 2z', 'M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z'],
   folder: ['M3 6.5A1.5 1.5 0 014.5 5h5l2 2h8A1.5 1.5 0 0121 8.5v9A1.5 1.5 0 0119.5 19h-15A1.5 1.5 0 013 17.5v-11z'],
   chat: ['M5 5.5A2.5 2.5 0 017.5 3h9A2.5 2.5 0 0119 5.5v6a2.5 2.5 0 01-2.5 2.5H11l-4.5 3v-3.2A2.5 2.5 0 015 11.5v-6z'],

@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LinkTarget } from '../../../electron/shared/link';
 import { ContentRenderer } from '../app/ContentRenderer';
+import { Icon } from '../app/Icon';
+import { SageMark } from './SageMark';
 import { VirtualMessageWindow } from '../app/conversation/VirtualMessageWindow';
 import { writeLocal } from './state';
 import type { ReadDirection, TranscriptRow } from './transcript';
@@ -18,8 +20,8 @@ interface Props extends LinkTarget {
 }
 
 const activityLabels = new Map([['thinking','思考过程'],['tool_use','工具调用'],['tool_result','工具结果']]);
-const TranscriptMessage = memo(function TranscriptMessage({row,agent,engine,writing,expanded,toggle}:{
-  row: TranscriptRow; agent:string; engine: string; writing: boolean; expanded: boolean; toggle(key: string): void;
+const TranscriptMessage = memo(function TranscriptMessage({row,agent,engine,writing,continuation,expanded,toggle}:{
+  row: TranscriptRow; agent:string; engine: string; writing: boolean; continuation:boolean; expanded: boolean; toggle(key: string): void;
 }) {
   const isUser = row.role === 'user';
   const environment = isUser && /^\s*<environment_context>[\s\S]*<\/environment_context>\s*$/.test(row.text);
@@ -27,10 +29,11 @@ const TranscriptMessage = memo(function TranscriptMessage({row,agent,engine,writ
   if (detail) return <details className="activity" open={expanded}><summary onClick={event => {
     event.preventDefault();
     toggle(row.displayKey);
-  }}>{row.tool || detail}</summary><pre>{row.text}</pre>
+  }}><Icon name={row.kind === 'thinking' ? 'thinking' : environment ? 'settings' : 'terminal'} size={14}/>{row.tool || detail}<Icon name="chevron" size={12}/></summary><pre>{row.text}</pre>
     {row.truncated && <small>来源已截断</small>}</details>;
-  return <article className={'message ' + (isUser ? 'from-user' : 'from-agent')} data-writing={writing || undefined}>
-    <small>{isUser ? '你' : engine}{writing ? ' · 回复中' : row.error ? ' · 错误' : ''}</small>
+  return <article className={'message ' + (isUser ? 'from-user' : 'from-agent')} data-writing={writing || undefined}
+    data-continuation={continuation && !writing && !row.error || undefined}>
+    <small className="message-author">{!isUser && <SageMark/>}{isUser ? '你' : engine}{writing && <span className="writing-label">回复中</span>}{row.error && ' · 错误'}</small>
     <ContentRenderer text={row.text} workspace={agent}/>{row.truncated && <small>来源已截断</small>}
   </article>;
 });
@@ -175,8 +178,9 @@ function SessionTimeline(props: Props) {
     }
     return {messages,activities};
   },[split,view.rows]);
-  const renderRow = (row: TranscriptRow) => <TranscriptMessage
+  const renderRow = (row: TranscriptRow, previous?:TranscriptRow) => <TranscriptMessage
     row={row}
+    continuation={row.role === 'assistant' && previous?.role === 'assistant' && !previous.error && !activityLabels.has(previous.kind)}
     agent={props.agentKey} engine={props.engine} writing={row.id === 'live' && view.live && !row.done && !error}
     expanded={expanded.has(row.displayKey)} toggle={toggle}/>;
   const waiting = props.activeTurn && !view.tail && (!view.stable.length || view.stable.at(-1)?.role === 'user');
@@ -190,8 +194,8 @@ function SessionTimeline(props: Props) {
             {loading && <p className="empty-line">正在读取会话…</p>}
             {!loading && !error && !view.rows.length && !props.activeTurn && <p className="empty-line">这个会话还没有消息。</p>}
             <VirtualMessageWindow messages={messages} containerRef={scroll} followEnd={follow} rowKey={row => row.displayKey}
-              renderRow={renderRow}/>
-            {waiting && <small className="live-label">{props.engine} · 等待首段回复</small>}
+              renderRow={(row,index) => renderRow(row,messages[index-1])}/>
+            {waiting && <small className="live-label" role="status"><i aria-hidden="true"/>{props.engine} · 等待首段回复</small>}
           </div>
         </div>
         {away && <button className="to-latest" onClick={jump}>{unread ? '有新内容 · ' : ''}↓ 回到最新</button>}
@@ -200,7 +204,7 @@ function SessionTimeline(props: Props) {
         <header>执行记录 <small>{activities.length}</small></header>
         <div className="activity-scroll" ref={activityScroll} tabIndex={0}>
           {!activities.length && <p className="empty-line">暂无工具记录</p>}
-          <VirtualMessageWindow messages={activities} containerRef={activityScroll} rowKey={row => row.displayKey} renderRow={renderRow}/>
+          <VirtualMessageWindow messages={activities} containerRef={activityScroll} rowKey={row => row.displayKey} renderRow={row => renderRow(row)}/>
         </div>
       </aside>}
     </div>

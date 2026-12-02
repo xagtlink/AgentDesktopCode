@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useReducer, useRef, useState, type RefObject } from 'react';
 import type { LinkCapabilities, LinkSession, SendRequest } from '../../../electron/shared/link';
 import { StudioTools, type StudioInput } from './StudioTools';
-import { Icon } from '../app/Icon';
+import { Icon, type IconName } from '../app/Icon';
 import { errorText, readLocal, readOutgoing, storageKey, writeLocal, type Selection } from './state';
 
 // One in-flight mutation per binding, including across unmount/remount.
@@ -12,6 +12,7 @@ interface Props {
   instance: string;
   target: Selection;
   label: string;
+  modelDetail?: string;
   sessions: LinkSession[];
   models: LinkCapabilities['models'];
   caps?:LinkCapabilities;
@@ -20,7 +21,14 @@ interface Props {
   openSession(sessionId: string): void;
 }
 
-export function Composer({instance,target,label,sessions,models,caps,appendQuote,refresh,openSession}: Props) {
+const starters: {icon:IconName; label:string; prompt:string}[] = [
+  {icon:'folder',label:'了解项目',prompt:'请带我了解这个项目，先说入口、主要模块和本地运行方式。'},
+  {icon:'branch',label:'审阅改动',prompt:'请审阅工作区里的改动，列出值得注意的问题和需要补充的测试。'},
+  {icon:'thinking',label:'梳理思路',prompt:'我想和你一起梳理一个实现思路。我的目标是：'}
+];
+
+export function Composer({instance,target,label,modelDetail,sessions,models,caps,appendQuote,refresh,openSession}: Props) {
+  const input = useRef<HTMLTextAreaElement>(null);
   const parts = [target.agentKey,target.sessionId ?? ''];
   const draftKey = storageKey(instance,'draft',...parts);
   const outKey = storageKey(instance,'outgoing',...parts);
@@ -126,7 +134,7 @@ export function Composer({instance,target,label,sessions,models,caps,appendQuote
     invalidate();
   }
   return <div className="composer-area"><form onSubmit={event => { event.preventDefault(); void submit(); }}>
-    <textarea aria-label="消息" placeholder={target.sessionId ? '继续这段对话…' : '想在这个工作区做什么？'}
+    <textarea ref={input} rows={1} aria-label="消息" placeholder={target.sessionId ? '继续这段对话…' : '描述任务，或从下面选一个起点…'}
       value={pending?.request.text ?? text} readOnly={!!pending || working} onChange={event => update(event.target.value)}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -134,7 +142,7 @@ export function Composer({instance,target,label,sessions,models,caps,appendQuote
         }
       }}/>
     {caps?.desktopComposer && <StudioTools target={target} label={label} caps={caps} options={options} save={saveOptions} text={text} update={update} notice={setNotice} working={working} setWorking={setWorking} locked={!!pending}/>}
-    <div className="compose-actions"><small><Icon name="terminal"/> {label} · 本机</small>
+    <div className="compose-actions compose-footer"><small className="composer-engine"><Icon name="terminal" size={14}/>{label}</small>
       {(caps?.desktopComposer || !target.sessionId) && models.length > 0 && <div className="model-picks">
         <select aria-label="模型" value={pending?.request.model ?? model?.modelRef ?? ''} disabled={!!pending}
           onChange={e => selectModel(e.target.value,'')}><option value="">选择模型</option>
@@ -143,10 +151,14 @@ export function Composer({instance,target,label,sessions,models,caps,appendQuote
           onChange={e => selectModel(model.modelRef,e.target.value)}><option value="">选择思考强度</option>
           {model.efforts.map(e => <option key={e}>{e}</option>)}</select>}
       </div>}
-      <button className="send" type="submit" disabled={busy || working || !!taskId || !(pending?.request.text ?? text).trim()}>
-        <Icon name="send"/>{busy ? '发送中' : taskId ? '已提交' : pending ? '用原请求重试' : '发送'}
+      <button className="send" type="submit" title="发送 (Ctrl / ⌘ + Enter)" disabled={busy || working || !!taskId || !(pending?.request.text ?? text).trim()}>
+        <span>{busy ? '发送中' : taskId ? '已提交' : pending ? '用原请求重试' : '发送'}</span><Icon name="arrow-up" size={16}/>
       </button>
     </div></form>
+    <div className="compose-caption"><span>{modelDetail || '本机工作区'}</span><span>{navigator.platform.startsWith('Mac')?'⌘':'Ctrl'} + Enter 发送</span></div>
+    {!target.sessionId && <div className="draft-starters" data-inactive={!!text || !!pending || undefined}>{starters.map(starter =>
+      <button type="button" key={starter.label} onClick={() => { update(starter.prompt); input.current?.focus(); }}>
+        <Icon name={starter.icon} size={14}/>{starter.label}</button>)}</div>}
     <div className="composer-status" role="status">{[notice, taskId ? '正在等待新会话出现在 Link 历史中…' :
       pending && !busy ? '上次提交的结果待确认，重试会沿用原请求。' : ''].filter(Boolean).join(' ')}</div>
     {pending && !busy && <div className="pending-actions">

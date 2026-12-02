@@ -33,6 +33,8 @@ let server, app, page;
 let registered = false;
 let sharedSessions = true;
 let dropReply = true;
+let streamStep = 0;
+const streamReply = ['我在核对键盘路径。','关闭搜索后，焦点已经回到原按钮。'];
 const run = {taskId:'t',generation:'g',commandId:'c',state:'RUNNING',stop:true,
   requests:[{id:'q',title:'Apply test change?',method:'confirm',options:[],createdAt:'2026-12-01T00:00:00Z'}]};
 
@@ -76,10 +78,14 @@ function handle({operation,id,args = {}}) {
     {id:'26',role:'assistant',kind:'tool_use',tool:'读取文件 · search.ts',text:'查看 closeSearch 和触发按钮的引用。'},
     {id:'27',role:'assistant',text:'搜索面板关闭时，原按钮仍在页面里。可以在关闭面板后恢复焦点。\n\n```ts\nsetOpen(false);\ntriggerRef.current?.focus();\n```'},
     {id:'28',role:'assistant',text:'键盘回归用例已通过。切换到右侧工作区可以核对这次提交包含的文件。'});
+  const streamHere = id === 'codex-a' && args.sessionId === 'shared-id';
+  if (streamHere && streamStep === 3) rows.push({id:'29',role:'assistant',text:streamReply.join('')});
   const end = args.before ? Number(args.before)-1 : rows.length;
   const start = args.after ? Number(args.after) : Math.max(0,end-20);
   const items = rows.slice(start,Math.min(end,start+20));
-  return {schemaVersion:'worker-vendor-transcript/1',sessionId:args.sessionId,items,
+  const live = streamHere && streamStep > 0 && streamStep < 3 && !args.before;
+  if (live) items.push({id:'live',role:'assistant',text:streamReply.slice(0,streamStep).join(''),seq:streamStep,done:false});
+  return {schemaVersion:'worker-vendor-transcript/1',sessionId:args.sessionId,items,live,
     ...(start > 0 && args.after === undefined ? {before:String(start+1)} : {})};
 }
 
@@ -172,6 +178,12 @@ async function exercise() {
   await expect(page.locator('.request-card')).toHaveCount(0);
   await button('停止本轮').click();
   await expect(button('停止本轮')).toHaveCount(0);
+  if (process.env.LINK_CONVERSATION_SCREENSHOT) {
+    const latest = page.getByRole('button',{name:/回到最新/});
+    if (await latest.isVisible()) await latest.click();
+    await expect(page.locator('.message').last()).toBeInViewport();
+    await page.screenshot({path:process.env.LINK_CONVERSATION_SCREENSHOT});
+  }
   await page.locator('.review-toggle').click();
   await button('暂存 search.ts').click();
   await page.getByLabel('提交说明',{exact:true}).fill('Add search');
@@ -194,6 +206,23 @@ async function exercise() {
   await page.getByRole('button',{name:'执行记录',exact:true}).click();
   await expect(page.getByRole('button',{name:'执行记录',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByLabel('消息',{exact:true})).toHaveValue('codex draft');
+  streamStep = 1;
+  await page.getByRole('button',{name:'刷新 Link 连接和会话'}).click();
+  const live = page.locator('.message[data-writing]');
+  await expect(live).toContainText(streamReply[0]);
+  streamStep = 2;
+  await expect(live).toContainText(streamReply.join(''));
+  streamStep = 3;
+  await expect(page.locator('[data-vrow-id="29"]')).toContainText(streamReply.join(''));
+  await expect(live).toHaveCount(0);
+  await expect(page.locator('.content-renderer').filter({hasText:streamReply.join('')})).toHaveCount(1);
+  const size = await page.evaluate(() => ({width:innerWidth,height:innerHeight}));
+  await page.setViewportSize({width:740,height:size.height});
+  await button('工作区导航').click();
+  await expect(button('新会话')).toBeVisible();
+  await button('收起导航').click({position:{x:650,y:100}});
+  await expect(page.getByLabel('消息',{exact:true})).toHaveValue('codex draft');
+  await page.setViewportSize(size);
   await page.keyboard.press('Control+k');
   await page.getByRole('combobox',{name:'搜索会话、Agent 或操作'}).fill(threadTitles.codex);
   await page.keyboard.press('Enter');
@@ -206,6 +235,16 @@ async function exercise() {
   await button('全部 Agent').click();
   await button('新会话').click();
   await page.locator('.target-picker').getByRole('button',{name:/Claude Code/}).click();
+  await expect(page.getByRole('heading',{name:'从哪里开始？'})).toBeVisible();
+  await expect(page.getByLabel('消息',{exact:true})).toBeFocused();
+  if (process.env.LINK_DRAFT_SCREENSHOT) await page.screenshot({path:process.env.LINK_DRAFT_SCREENSHOT});
+  await button('了解项目').click();
+  await expect(page.getByLabel('消息',{exact:true})).toHaveValue(/项目.*入口/);
+  await expect(page.getByLabel('消息',{exact:true})).toBeFocused();
+  assert.equal(writes.length,0);
+  await button('切换深色主题').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+  await expect(page.getByLabel('消息',{exact:true})).toHaveValue(/项目.*入口/);
   await page.getByLabel('模型',{exact:true}).selectOption('fixture-model');
   await page.getByLabel('推理强度').selectOption('medium');
   await page.getByLabel('消息',{exact:true}).fill('New Claude thread');
@@ -214,6 +253,7 @@ async function exercise() {
   await app.close();
   await launch();
   await expectWorkbench();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   await expect(button('用原请求重试')).toBeVisible();
   assert.equal(writes.length,1);
   await button('用原请求重试').click();
@@ -263,7 +303,7 @@ try {
     console.log('Live Host: catalog, session list and transcript rendered.');
   } else {
     await exercise();
-    console.log('Fixture: missing Link, empty registry, disabled/stopped/unsupported workspaces, reconnection, drafts, restart, lost receipt and continuation passed.');
+    console.log('Fixture passed: setup, history, approvals, Git, stream settlement, narrow layout, editable starters, themes, drafts and continuation.');
   }
 } finally {
   if (app) await app.close();

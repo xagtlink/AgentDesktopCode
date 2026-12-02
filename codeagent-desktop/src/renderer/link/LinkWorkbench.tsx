@@ -11,6 +11,7 @@ import { WorkbenchSearch, type WorkbenchCommand } from './WorkbenchSearch';
 import { AttentionQueue } from './AttentionQueue';
 import { DockedTerminal } from './DockedTerminal';
 import { LinkSetup } from './LinkSetup';
+import { SageMark } from './SageMark';
 import { available, engineLabel, errorText, projectKey, projectName, readLocal, runLabel, sameSelection, storageKey, writeLocal, type Selection } from './state';
 
 async function unwrap<T>(promise: Promise<LinkResult<T>>): Promise<T> {
@@ -21,7 +22,7 @@ async function unwrap<T>(promise: Promise<LinkResult<T>>): Promise<T> {
 
 export function LinkWorkbench() {
   const catalog = useQuery({queryKey:['link-catalog'],queryFn:() => unwrap(window.agentLink.catalog()),refetchInterval:12000});
-  if (!catalog.data) return <main className="launch-screen"><h1>Sage Code</h1>
+  if (!catalog.data) return <main className="launch-screen"><div className="launch-brand"><SageMark/><h1>Sage Code</h1></div>
     {catalog.isError ? <LinkSetup stage="disconnected" detail={catalog.error.message}/> :
       <p role="status">正在连接本机 Agent Link…</p>}</main>;
   return <Workbench key={catalog.data.instance} catalog={catalog.data} error={catalog.error?.message}
@@ -48,7 +49,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   const [searchOpen,setSearchOpen] = useState(false);
   const [railOpen,setRailOpen] = useState(false);
   const [activityView,setActivityView] = useState<'inline'|'side'>(() => readLocal('sage.activityView')==='side'?'side':'inline');
-  const [theme,setTheme] = useState<'dark'|'light'>(() => readLocal('sage.theme')==='light'?'light':'dark');
+  const [theme,setTheme] = useState<'dark'|'light'>(() => readLocal('sage.theme')==='dark'?'dark':'light');
   const [refreshToken,setRefreshToken] = useState(0);
   const [focusVersion,setFocusVersion] = useState(0);
   const [dockId,setDockId] = useState<number|null>(null);
@@ -158,9 +159,13 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
       && (last.sessionId === undefined || typeof last.sessionId === 'string');
     select(valid ? last : keep ? selection : null,next);
   }
+  function startWithAgent(agent:LinkAgent) {
+    select({agentKey:agent.key});
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.new-conversation textarea')?.focus({preventScroll:true}));
+  }
   function start(candidates: LinkAgent[]) {
     const options = candidates.filter(canChat);
-    if (options.length === 1) select({agentKey:options[0]!.key});
+    if (options.length === 1) startWithAgent(options[0]!);
     else setChoices(options);
   }
   async function openTerminal() {
@@ -190,21 +195,22 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   return <div className={'link-shell'+(railOpen?' rail-open':'')}>
     {railOpen && <button className="rail-scrim" aria-label="收起导航" onClick={() => setRailOpen(false)}/>}
     <aside className="link-rail" id="workspace-navigation">
-      <div className="brand"><span aria-hidden="true"></span>Sage Code</div>
-      <button className="search-toggle" onClick={() => setSearchOpen(true)}><Icon name="search"/>搜索工作台<kbd>Ctrl K</kbd></button>
+      <div className="rail-masthead"><div className="brand"><SageMark/>Sage Code</div>
+        <button className="rail-search" title="搜索工作台 (Ctrl K)" aria-label="搜索工作台" onClick={() => setSearchOpen(true)}><Icon name="search" size={18}/></button>
+      </div>
+      <button className="new-thread" disabled={!!error || !newTargets.some(canChat)} onClick={() => start(newTargets)}><Icon name="plus"/>新会话</button>
+      {choices.length > 0 && <div className="target-picker" role="group" aria-label="选择新会话的 Agent 和工作区">
+        <div className="section-heading"><small>选择执行 Agent</small><button aria-label="取消选择" onClick={() => setChoices([])}><Icon name="x"/></button></div>
+        {choices.filter(a => visible.some(v => v.key === a.key && canChat(v)) && !error).map(a =>
+          <button key={a.key} onClick={() => startWithAgent(a)}>{engineLabel(a.engine)}<small>{projectName(a.project)}</small></button>)}
+      </div>}
       <div className="rail-scroll">
         <div className="section-label">Agent</div>
         <div className="filters" role="group" aria-label="选择 Agent">
           {['',...engines].map(engine => <button key={engine} aria-pressed={filter === engine} onClick={() => changeFilter(engine)}>
-            {engine ? <span className={'engine-mark engine-'+engine.split('-')[0]} aria-hidden="true">{engine.startsWith('claude')?'✳':'›_'}</span> : <Icon name="list"/>}{engine ? engineLabel(engine) : '全部 Agent'}
+            <Icon name={!engine?'list':engine.startsWith('claude')?'spark':engine.includes('pi')?'puzzle':'terminal'} size={14}/>{engine ? engineLabel(engine) : '全部 Agent'}
           </button>)}
         </div>
-        <button className="new-thread" disabled={!!error || !newTargets.some(canChat)} onClick={() => start(newTargets)}><Icon name="plus"/>新会话</button>
-        {choices.length > 0 && <div className="target-picker" role="group" aria-label="选择新会话的 Agent 和工作区">
-          <div className="section-heading"><small>选择执行 Agent</small><button aria-label="取消选择" onClick={() => setChoices([])}><Icon name="x"/></button></div>
-          {choices.filter(a => visible.some(v => v.key === a.key && canChat(v)) && !error).map(a =>
-            <button key={a.key} onClick={() => select({agentKey:a.key})}>{engineLabel(a.engine)}<small>{projectName(a.project)}</small></button>)}
-        </div>}
         <AttentionQueue instance={instance} entries={visible.flatMap(agent=>(histories.get(agent.key)?.data ?? []).map(session=>({
           agent,session,controls:!error && !!caps.get(agent.key)?.data?.controls
         })))} select={next => {setDockId(null);setFocusVersion(v=>v+1);select(next);}}/>
@@ -227,7 +233,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
               {!collapsed.has(project) && <>
                 {rows.map(({agent,session}) => <button className="session-row" aria-current={sameSelection(selection,{agentKey:agent.key,sessionId:session.id})}
                   key={agent.key + ':' + session.id} onClick={() => select({agentKey:agent.key,sessionId:session.id})}>
-                  <span>{session.title}</span><small>{[!filter && engineLabel(agent.engine),runLabel(session.runState) || (session.paused ? '暂停' : session.live && '活动中')].filter(Boolean).join(' · ')}</small></button>)}
+                  <Icon name="chat" size={14}/><span title={session.title}>{session.title}</span><small>{[!filter && engineLabel(agent.engine),runLabel(session.runState) || (session.paused ? '暂停' : session.live && '活动中')].filter(Boolean).join(' · ')}</small></button>)}
                 {group.map(a => {
                   const q = histories.get(a.key)!;
                   const note = caps.get(a.key)?.data?.sharedSessions === false ? '暂不支持共享会话' : !available(a) ? '工作区未运行' : caps.get(a.key)?.error?.message ??
@@ -254,17 +260,18 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
       <div className="rail-footer"><button ref={usageToggle} className="usage-toggle" aria-expanded={showUsage} onClick={() => { setRailOpen(false); setShowUsage(!showUsage); }}><Icon name="chart"/>工作区工具</button>
         <button className="theme-toggle" title={theme==='dark'?'切换浅色主题':'切换深色主题'} aria-label={theme==='dark'?'切换浅色主题':'切换深色主题'} onClick={() => {
           const next=theme==='dark'?'light':'dark'; setTheme(next); writeLocal('sage.theme',next);
-        }}>◐</button></div>
+        }}><Icon name={theme==='dark'?'sun':'moon'} size={16}/></button></div>
       <div className="connection"><span className={error ? 'dot offline' : 'dot'}/>{error ? 'Link 连接中断' : '本机 Link 已连接'}
         <button aria-label="刷新 Link 连接和会话" onClick={() => { reconnect(); refresh(); }}><Icon name="refresh"/></button></div>
     </aside>
     <main className="link-main">
       <header className="workbench-bar">
         <button className="rail-toggle" aria-label="工作区导航" aria-expanded={railOpen} aria-controls="workspace-navigation" onClick={() => setRailOpen(!railOpen)}><Icon name="panel"/></button>
-        <div className="location" title={active?.project}><Icon name="folder"/><span>{active ? projectName(active.project) : '本机工作区'}</span>
-          {active && <><i>/</i><b>{engineLabel(active.engine)}</b></>}</div>
+        <div className="workbench-context"><div className="location" title={active?.project}><Icon name="folder" size={14}/><span>{active ? projectName(active.project) : '本机工作区'}</span>
+          {git.data && <><i>/</i><span className="git-branch" title={git.data.root}><Icon name="branch" size={13}/>{git.data.branch ?? git.data.head?.slice(0,8) ?? '新仓库'}</span></>}</div>
+          <h1 title={selectedSession?.title}>{selection?.sessionId ? selectedSession?.title || '历史会话' : selection ? '新会话' : '工作区会话'}</h1></div>
         <div className="bar-actions">
-          {git.data && <span className="git-branch" title={git.data.root}><Icon name="branch" size={14}/>{git.data.branch ?? git.data.head?.slice(0,8) ?? '新仓库'}</span>}
+          {selection?.sessionId && <button className="activity-choice" aria-label="执行记录" aria-pressed={activityView==='side'} title={activityView==='inline'?'并行观察执行记录':'正文内显示执行记录'} onClick={toggleActivity}><Icon name="list"/><span>执行记录</span></button>}
           <button ref={gitToggle} className="review-toggle" aria-expanded={!!active && reviewOpen} disabled={!active} onClick={toggleReview}>
             <Icon name="branch"/>变更{git.data && <span>{git.data.files.length}</span>}</button>
           {active?.engine !== 'sage-pi' && <button className="open-tui" aria-label="在 TUI 窗口打开" title="在 TUI 窗口打开" disabled={opening || !selection?.sessionId || !active || !canChat(active) || !!error}
@@ -274,24 +281,22 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
       {windowError && <p className="window-error" role="alert">{windowError}</p>}
       {showUsage && <UsagePanel instance={instance} agent={active} close={closeUsage}/>}
       <div className={'desk-panes'+(reviewOpen && active?' reviewing':'')}><div className="conversation-pane">
-      <header className="thread-head"><div className="thread-heading">
-        <h1 title={selectedSession?.title}>{selection?.sessionId ? selectedSession?.title || '历史会话' : active ? '新会话' : '工作区会话'}</h1>
-        {active && <small><span className={'engine-dot engine-'+active.engine.split('-')[0]}></span>{engineLabel(active.engine)}{funding && (funding === 'member' ? ' · 会员额度' : ' · 自配模型')}{actualModel ? ' · '+actualModel : configured ? ' · 已选 '+configured : ''}{actualEffort && ' · '+actualEffort}</small>}</div>
-        {selection?.sessionId && <button className="activity-choice" aria-pressed={activityView==='side'} title={activityView==='inline'?'并行观察执行记录':'正文内显示执行记录'} onClick={toggleActivity}><Icon name="list"/><span>执行记录</span></button>}
-      </header>
-      {active && selection && canChat(active) ? <div className="thread-body" key={JSON.stringify([selection.agentKey,selection.sessionId])}>
+      {active && selection && canChat(active) ? <div className={'thread-body'+(selection.sessionId?'':' new-conversation')} key={JSON.stringify([selection.agentKey,selection.sessionId])}>
         {error && <p role="status" className="link-notice">{error}</p>}
         {selection.sessionId && <ThreadTools instance={instance} target={{agentKey:active.key,sessionId:selection.sessionId}}
           caps={caps.get(active.key)?.data} approval={selection.approval} focusVersion={focusVersion}/>}
         {selection.sessionId ? <Timeline agentKey={active.key} sessionId={selection.sessionId}
           refreshToken={refreshToken} activeTurn={selectedSession?.runState==='RUNNING' || selectedSession?.runState==='PREPARING'} activityView={activityView}
           engine={engineLabel(active.engine)} onModel={onModel} anchorKey={storageKey(instance,'anchor',active.key,selection.sessionId)}/> :
-          <div className="thread-empty"><Icon name="chat" size={28}/><h2>在 {projectName(active.project)} 开始对话</h2><p>消息将交给 {engineLabel(active.engine)}。</p></div>}
-        <Composer instance={instance} target={{agentKey:selection.agentKey,sessionId:selection.sessionId}} label={engineLabel(active.engine)} sessions={history} caps={caps.get(active.key)?.data ?? undefined} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
+          <div className="welcome"><SageMark/><h2>从哪里开始？</h2><p><strong>{engineLabel(active.engine)}</strong> 将在 {projectName(active.project)} 中协助你。</p></div>}
+        <Composer instance={instance} target={{agentKey:selection.agentKey,sessionId:selection.sessionId}} label={engineLabel(active.engine)}
+          modelDetail={[actualModel || (configured && '已选 '+configured), actualEffort, funding && (funding === 'member' ? '会员额度' : '自配模型')].filter(Boolean).join(' · ')}
+          sessions={history} caps={caps.get(active.key)?.data ?? undefined} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
       </div> : <div className="thread-empty">{error || !active || !available(active) || caps.get(active.key)?.data?.sharedSessions === false ?
         <LinkSetup stage={error ? 'disconnected' : !active ? 'empty' : !active.enabled ? 'disabled' : !active.running ? 'stopped' : 'unsupported'}
           detail={error} instance={instance}/> :
-        <p role="status">{caps.get(active.key)?.error?.message || histories.get(active.key)?.error?.message || '正在读取工作区会话…'}</p>}
+        <><SageMark/><h2>{caps.get(active.key)?.isError || histories.get(active.key)?.isError ? '暂时无法读取会话' : '正在打开工作区'}</h2>
+          <p role="status">{caps.get(active.key)?.error?.message || histories.get(active.key)?.error?.message || '正在读取工作区会话…'}</p></>}
         {active && (caps.get(active.key)?.isError || histories.get(active.key)?.isError) && <button className="history-button" onClick={() => {
           void caps.get(active.key)?.refetch(); refresh();
         }}>重新读取会话</button>}</div>}
