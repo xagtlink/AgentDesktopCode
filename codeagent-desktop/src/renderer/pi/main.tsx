@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { PiApi, PiAction, PiView, PiReview } from '../../../electron/shared/piWorkbench';
+import type { PiApi, PiAction, PiView } from '../../../electron/shared/piWorkbench';
+import {Icon} from '../app/Icon';
+import {ReviewPane,restoreSelection,type Selection} from './ReviewPane';
+import {TurnTranscript} from './TurnTranscript';
 import './style.css';
 
 declare global { interface Window { sagePi:PiApi } }
@@ -24,10 +27,10 @@ function App() {
     return ()=>{live=false;};
   },[reload]);
   return <div className="layout">
-    <header><b>Sage Code</b><span>本机 Pi 工作台</span></header>
-    <aside><div className="heading"><h2>任务</h2><button onClick={()=>setReload(n=>n+1)}>刷新</button></div>
+    <header><span className="brand-mark"><Icon name="code" size={18}/></span><b>Sage Code</b><span className="header-divider"/><span>本机工作台</span></header>
+    <aside><div className="heading"><h2><Icon name="list" size={15}/>任务</h2><button className="icon" aria-label="刷新任务" onClick={()=>setReload(n=>n+1)}><Icon name="refresh" size={14}/></button></div>
       {tasks.map(t=><button className={'thread '+(id===t.taskId?'selected':'')} key={t.taskId} onClick={()=>select(t.taskId)}>
-        <strong>{t.projectId}</strong><code>{t.taskId}</code></button>)}
+        <strong><Icon name="folder" size={16}/>{t.projectId}</strong><code>{t.taskId.slice(0,15)}</code></button>)}
       {error && <p role="alert">{error}</p>}</aside>
     {id ? <Thread key={id} taskId={id}/> : <main><h1>等待本机任务</h1><p>通过 Sage Pi CLI 发起任务后刷新列表。</p></main>}
   </div>;
@@ -38,8 +41,18 @@ function Thread({taskId}:{taskId:string}) {
   const [preview,setPreview]=useState('');
   const [status,setStatus]=useState('连接中');
   const [error,setError]=useState('');
-  const [loadedReview,setReview]=useState<PiReview|null>(null);
-  const [pinnedTurn,setPinnedTurn]=useState('');
+  const key=view ? 'sage.pi.review/2/'+view.storeId+'/'+taskId : '';
+  const restored=useMemo(()=>restoreSelection(key),[key]);
+  const [chosen,setChosen]=useState<{key:string;value:Selection}|null>(null);
+  const selection=chosen?.key===key ? chosen.value : restored;
+  const choose=useCallback((value:Selection)=>{
+    setChosen({key,value});
+    try {if(key)localStorage.setItem(key,JSON.stringify(value));} catch { /* Optional UI preferences. */ }
+  },[key]);
+  const open=useCallback((turn:string,path?:string)=>choose({scope:'turn',turn,file:path || null}),[choose]);
+  const input=useRef<HTMLTextAreaElement>(null);
+  const transcript=useRef<HTMLDivElement>(null);
+  const followTail=useRef(true);
   const [draft,setDraft]=useState('');
   const [answer,setAnswer]=useState('');
   const [receipt,setReceipt]=useState('');
@@ -86,20 +99,17 @@ function Thread({taskId}:{taskId:string}) {
     return ()=>{live=false;off();};
   },[taskId,revision]);
 
-  const settled=view?.state==='SUCCEEDED'||view?.state==='FAILED'||view?.state==='CANCELLED';
-  const turnHistory = view?.reviewTurns;
-  const selectedTurn = pinnedTurn || view?.targetCommandId;
-  const canReview = !!selectedTurn && (selectedTurn !== view?.targetCommandId || settled);
-  const review = canReview && loadedReview?.turn === selectedTurn ? loadedReview : null;
-  const supportsTurnReview = Array.isArray(turnHistory);
   useEffect(()=>{
-    let live=true;
-    setReview(null);
-    if(!canReview)return;
-    api.review(taskId,supportsTurnReview ? selectedTurn : undefined)
-      .then(r=>{if(live)setReview(r);}).catch(e=>{if(live)setError(errorText(e));});
-    return ()=>{live=false;};
-  },[taskId,canReview,supportsTurnReview,selectedTurn,revision]);
+    const el=transcript.current;
+    if(el && followTail.current)el.scrollTop=el.scrollHeight;
+  },[view?.cursor,preview]);
+  const quote=useCallback((line:string)=>{
+    const turn=selection.turn ?? view?.targetCommandId;
+    const ordinal=view?.reviewTurns?.indexOf(turn ?? '') ?? -1;
+    const origin=selection.scope==='workspace'?'工作区':ordinal>=0?'第 '+(ordinal+1)+' 轮':'本轮';
+    setDraft(text=>(text?text+'\n\n':'')+origin+' · '+line+'\n');
+    requestAnimationFrame(()=>input.current?.focus());
+  },[selection.scope,selection.turn,view?.targetCommandId,view?.reviewTurns]);
   async function submit(question?:string,value?:string|boolean) {
     if(!view||busy)return;
     const {generation,nativeSessionId,nativeTurnId,targetCommandId}=view;
@@ -118,36 +128,25 @@ function Thread({taskId}:{taskId:string}) {
     finally{setBusy(false);update(n=>n+1);}
   }
   return <>
-    <main><div className="heading"><h1>{view?.projectId||'任务'}</h1><span className="status">{view ? labels[view.state]||view.state : status}</span></div>
-      <p className="goal">{view?.goal}</p>
-      <details className="identity"><summary>会话身份 · {status}</summary><code data-testid="identity">{JSON.stringify({taskId,storeId:view?.storeId,turn:view?.targetCommandId,segment:view?.segmentId,session:view?.nativeSessionId,model:view?.model},null,2)}</code></details>
-      <section aria-label="执行时间线"><h2>执行时间线</h2>{view?.activity.map(e=><div className="event" key={e.cursor}>
-        <span>{e.kind==='TOOL_START'?'执行':e.kind==='TOOL_END'?(e.isError?'失败':'返回'):e.kind}</span>
-        <b>{e.toolName}</b> {e.detail || (e.kind==='INPUT_ACCEPTED'?e.requestKey:'')}</div>)}</section>
-      <section aria-label="消息">{view?.messages.map((m,i)=><div className="message" key={i}><b>{m.role==='user'?'你':'Sage Pi'}</b><p>{m.text}</p></div>)}
-        {preview && <p className="live">{preview}</p>}</section>
+    <main className="conversation"><div className="conversation-head"><div><span className="context-title"><Icon name="chat" size={14}/>会话</span><h1>{view?.projectId||'任务'}</h1></div><span className="status">{view ? labels[view.state]||view.state : status}</span></div>
+      <div ref={transcript} className="transcript" onScroll={e=>{const el=e.currentTarget;followTail.current=el.scrollHeight-el.clientHeight-el.scrollTop<52;}}>
+        {view && !view.messages.length && <p>{view.goal}</p>}
+        {view && <TurnTranscript view={view} preview={preview} open={open}/>}
+      </div>
+      <div className="compose-area">
       {view?.questions.map(q=><section className="question" key={q.inputRequestId}><h2>{q.title}</h2><p>{q.message}</p>
         {q.method==='confirm'?<><button disabled={busy} onClick={()=>submit(q.inputRequestId,true)}>确认继续</button> <button disabled={busy} onClick={()=>submit(q.inputRequestId,false)}>拒绝</button></>:
         q.method==='select'?(q.options||[]).map(o=><button disabled={busy} key={o} onClick={()=>submit(q.inputRequestId,o)}>{o}</button>):
         <><input aria-label="答复" value={answer} onChange={e=>setAnswer(e.target.value)}/><button disabled={busy||!answer.trim()} onClick={()=>submit(q.inputRequestId,answer)}>提交答复</button></>}</section>)}
       <form onSubmit={e=>{e.preventDefault();void submit();}}><label htmlFor="steer">{view?.canFollowUp?'继续同一会话':'补充当前轮'}</label>
-        <textarea id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={!view?.canSteer&&!view?.canFollowUp}/>
+        <textarea ref={input} rows={2} id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={!view?.canSteer&&!view?.canFollowUp}/>
         <button className="primary" disabled={busy||(!view?.canSteer&&!view?.canFollowUp)||!draft.trim()}>{view?.canFollowUp?'发送下一轮':'发送纠偏'}</button> <span data-testid="receipt">{receipt}</span></form>
+      <details className="identity"><summary>会话信息 · {status}</summary><code data-testid="identity">{JSON.stringify({taskId,storeId:view?.storeId,turn:view?.targetCommandId,segment:view?.segmentId,session:view?.nativeSessionId,model:view?.model},null,2)}</code></details>
       {view?.reason&&<p>{view.reason}</p>}{error&&<p role="alert">{error} <button onClick={()=>update(n=>n+1)}>重连</button></p>}
+      </div>
     </main>
-    <article><div className="heading"><h2>工作区审阅</h2><button onClick={()=>update(n=>n+1)}>刷新</button></div>
-      {supportsTurnReview && <label>审阅轮次 <select aria-label="审阅轮次" value={selectedTurn || ''} onChange={e=>setPinnedTurn(e.target.value === view?.targetCommandId ? '' : e.target.value)}>
-        {turnHistory.map((turn,i)=><option key={turn} value={turn}>第 {i+1} 轮{turn===view?.targetCommandId?' · 当前':''}</option>)}
-      </select></label>}
-      <h3>测试结果</h3><div data-testid="tests">{review?.tests.map(t=><details key={t.id}><summary><b>{labels[t.status]||t.status}</b> · {t.command}</summary><pre>{t.output}</pre></details>)}
-        {!review?.tests.length&&<p>{review?'本轮没有已记录的测试命令':canReview?'正在读取本轮测试记录':'完成后显示本轮的测试命令及输出'}</p>}</div>
-      <h3>Diff</h3>{review && <small>{review.scope==='TURN'?'本轮开始至结束':'相对任务起点'} {review.baseline.slice(0,10)}{review.bounded || review.coverage==='PARTIAL'?' · 采集范围受限':''}</small>}
-      <div data-testid="diff">{review?.files.map(f=><details key={f.path} open><summary>{f.path}</summary><pre>{f.patch ? f.patch.split('\n').map((line,index) => {
-        const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined;
-        return <span key={index} className={kind}>{line}{'\n'}</span>;
-      }) : f.status}</pre></details>)}
-        {!review?.files.length&&<p>{review?.coverage==='UNAVAILABLE'?'此轮缺少可核验的边界快照':review?.coverage==='PENDING'?'本轮正在执行':review?'无可显示的文件变更':'等待本轮审阅结果'}</p>}</div>
-    </article>
+    {view && <ReviewPane api={api} view={view} selection={selection} choose={choose} onQuote={view.canSteer||view.canFollowUp?quote:undefined}/>}
+
   </>;
 }
 createRoot(document.getElementById('pi-root')!).render(<App/>);

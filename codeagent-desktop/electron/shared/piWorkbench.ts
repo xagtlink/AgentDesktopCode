@@ -1,8 +1,12 @@
 export interface PiGuard { generation:string; nativeSessionId:string|null; nativeTurnId:string|null; targetCommandId:string }
 export interface PiActivity {cursor:string; kind:string; toolName?:string; detail?:string; result?:string; isError?:boolean; requestKey?:string}
+export interface PiReviewSummary {
+  turn:string; digest:string; coverage:string; files:number; added:number; removed:number;
+  paths:string[]; tests:number; latestTest?:string;
+}
 export interface PiView extends PiGuard {
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
-  cursor:number; canSteer:boolean; canFollowUp?:boolean; reviewTurns?:string[]; preview:string; messages:{role:string;text:string}[]; activity:PiActivity[];
+  cursor:number; canSteer:boolean; canFollowUp?:boolean; reviewTurns?:string[]; reviewSummaries?:PiReviewSummary[]; preview:string; messages:{role:string;text:string;turn?:string}[]; activity:PiActivity[];
   questions:{inputRequestId:string; method:'input'|'confirm'|'select'; title:string; message?:string; options?:string[]}[];
 }
 export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:string; baseline:string; digest:string; bounded:boolean;
