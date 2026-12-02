@@ -9,7 +9,7 @@ namespace AgentLink;
 // The desktop speaks in sessions. An attached native Pi workspace speaks in
 // tasks. Keep its bearer, store guard and native command guards inside Link.
 internal sealed class NativePiWorkbench(HttpClient client, string origin, string token,
-    string store, string projectId, string project)
+    string store, string projectId, string project, string? configuredModel = null, string? funding = null)
 {
     internal const string Prefix = "native-pi.";
     internal string Key { get; } = Prefix + Convert.ToHexStringLower(
@@ -65,7 +65,8 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
         {
             case "agentWorkbenchCapabilities":
                 return new JsonObject { ["sharedSessions"] = true, ["models"] = new JsonArray(),
-                    ["controls"] = true, ["review"] = false };
+                    ["controls"] = true, ["review"] = false, ["taskSharing"] = true,
+                    ["configuredModel"] = configuredModel, ["funding"] = funding };
             case "agentWorkbenchRun":
                 if (args?["taskId"] is { } pinned && (string?)pinned != session) throw new IOException("SESSION_NOT_FOUND");
                 return await Run(session, (string?)args?["inputId"], ct);
@@ -136,9 +137,22 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
                     else messages.Add(row);
                     bytes += size;
                 }
+                // The preview and durable rows come from the same Worker snapshot.
+                var preview = pageData["livePreview"];
+                var reached = after is not null ? Cursor(after, 0) : 0;
+                if (messages.LastOrDefault()?["id"] is { } last) reached = Cursor((string?)last ?? "", 1);
+                if (before is null && preview is JsonObject tail && (long?)tail["afterMessages"] == reached)
+                {
+                    var row = new JsonObject { ["id"] = "live", ["kind"] = "live", ["role"] = "assistant",
+                        ["text"] = (string?)tail["text"], ["seq"] = (long?)tail["seq"], ["done"] = false,
+                        ["truncated"] = (bool?)tail["truncated"] == true };
+                    if (bytes + Encoding.UTF8.GetByteCount(row.ToJsonString(LinkProtocol.Json)) < 120000) messages.Add(row);
+                }
                 return new JsonObject { ["schemaVersion"] = "worker-vendor-transcript/1", ["sessionId"] = session,
                     ["items"] = messages, ["before"] = earlier, ["live"] = Active((string?)detail["state"]),
-                    ["actualModel"] = (string?)detail["configuredModel"] };
+                    ["actualModel"] = (string?)detail["actualModel"], ["configuredModel"] = (string?)detail["configuredModel"],
+                    ["funding"] = (string?)detail["modelBinding"]?["funding"],
+                    ["previewEnded"] = before is null && pageData is JsonObject doc && doc.ContainsKey("livePreview") && preview is null };
             case "agentSessionSend":
                 return await Send(session, args, ct);
             default:
@@ -196,6 +210,51 @@ internal sealed class NativePiWorkbench(HttpClient client, string origin, string
         return new JsonObject { ["sessionId"] = session, ["run"] = new JsonObject {
             ["taskId"] = session, ["commandId"] = (string?)task["currentCommandId"], ["generation"] = (string?)task["generation"],
             ["state"] = (string?)task["state"], ["stop"] = false, ["requests"] = requests, ["history"] = history } };
+    }
+
+    internal async Task<JsonNode> ApprovalPhones(JsonNode args,
+        Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner, CancellationToken ct)
+    {
+        var session = (string?)args["sessionId"];
+        var input = (string?)args["inputId"];
+        if (!ValidId(input) || session != (string?)args["taskId"]) throw new IOException("INVALID_REQUEST");
+        var run = (await Run(session, input, ct))["run"]!;
+        if ((string?)run["generation"] != (string?)args["generation"] ||
+            (string?)run["commandId"] != (string?)args["commandId"] ||
+            !run["requests"]!.AsArray().Any(q => (string?)q?["id"] == input))
+            throw new IOException("NATIVE_TARGET_CHANGED");
+
+        var devices = await owner(HttpMethod.Get, "devices", null, ct) as JsonArray ?? throw new IOException("LINK_PROTOCOL");
+        var result = new JsonArray();
+        var selected = (string?)args["deviceId"];
+        foreach (var device in devices.OfType<JsonObject>())
+        {
+            var id = (string?)device["deviceGrantId"];
+            if (!ValidId(id) || (bool?)device["grantActive"] != true ||
+                device["resources"] is not JsonArray resources || device["actions"] is not JsonArray actions) continue;
+            var resource = resources.FirstOrDefault(r => (string?)r?["kind"] == "WORKER_LOCAL" &&
+                (string?)r["backendStoreId"] == store && (string?)r["taskId"] == session);
+            var capable = actions.Any(x => (string?)x == "APPROVE") && actions.Any(x => (string?)x == "OBSERVE");
+            if (selected == id)
+            {
+                var enabled = (bool?)args["enabled"] ?? throw new IOException("INVALID_REQUEST");
+                if (enabled && !capable) throw new IOException("DEVICE_SCOPE_DENIED");
+                if ((resource is not null) == enabled) return JsonValue.Create(true)!;
+                if ((string?)device["grantRevision"] != (string?)args["revision"]) throw new IOException("GRANT_REVISION_CONFLICT");
+                if (enabled) resources.Add(new JsonObject { ["kind"] = "WORKER_LOCAL", ["backendStoreId"] = store, ["taskId"] = session });
+                else resources.Remove(resource);
+                await owner(HttpMethod.Put, $"devices/{Uri.EscapeDataString(id!)}/scope", new {
+                    requestId = Guid.NewGuid().ToString("N"), expectedGrantRevision = (string?)device["grantRevision"],
+                    resources, launchScopes = device["launchScopes"], actions
+                }, ct);
+                return JsonValue.Create(true)!;
+            }
+            result.Add(new JsonObject { ["id"] = id, ["label"] = (string?)device["label"] ?? id,
+                ["revision"] = (string?)device["grantRevision"], ["shared"] = resource is not null,
+                ["capable"] = capable, ["actions"] = actions.DeepClone() });
+        }
+        if (selected is not null) throw new IOException("DEVICE_SCOPE_DENIED");
+        return result;
     }
 
     private async Task<JsonNode> Respond(string? session, JsonNode args, CancellationToken ct)

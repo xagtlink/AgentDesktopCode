@@ -18,6 +18,10 @@ function input(value: unknown, fields: string[]): RecordValue {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !fields.includes(k))) invalid();
   return value as RecordValue;
 }
+function piSessionModel(row: RecordValue): Pick<LinkPage,'configuredModel'|'funding'> {
+  return {configuredModel:bounded(row.configuredModel,256) ? row.configuredModel : undefined,
+    funding:row.funding === 'member' || row.funding === 'custom' ? row.funding : undefined};
+}
 function cursor(value: unknown): value is string {
   return typeof value === 'string' && /^\d{1,16}$/.test(value) && Number.isSafeInteger(Number(value));
 }
@@ -36,7 +40,7 @@ function target(value: unknown, fields: string[] = []) {
 }
 
 const publicErrors = new Set(['INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
-  'MODEL_CONSENT_REQUIRED','MODEL_ENTITLEMENT_REQUIRED','MEMBER_LOGIN_REQUIRED','MEMBER_MODEL_UNAVAILABLE',
+  'GRANT_REVISION_CONFLICT','MODEL_CONSENT_REQUIRED','MODEL_ENTITLEMENT_REQUIRED','MEMBER_LOGIN_REQUIRED','MEMBER_MODEL_UNAVAILABLE',
   'LINK_COMPONENT_MISSING','LINK_OPEN_FAILED','QUOTA_UNAVAILABLE','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','NATIVE_INPUT_EXPIRED','NATIVE_TARGET_CHANGED',
   'SHARED_SESSION_BUSY', 'SESSION_NOT_FOUND', 'GATEWAY_UNAVAILABLE', 'IDEMPOTENCY_PAYLOAD_MISMATCH',
   'MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED','NATIVE_PI_START_FAILED','DEVICE_SCOPE_DENIED','PREFLIGHT_CHANGED','MEMBER_ACCOUNT_CHANGED','MEMBER_ACCOUNT_UNAVAILABLE','BOT_COORDINATOR_UNSUPPORTED','INVALID_SCHEDULE','IMAGE_UNAVAILABLE','MATERIAL_TOO_LARGE','ACCESS_POLICY_REQUIRES_IDLE','MODEL_OVERRIDE_REQUIRES_IDLE','WORKBENCH_POLICY_UNAVAILABLE','VOICE_UNAVAILABLE','LINK_UNSUPPORTED', 'WORKSPACE_OFFLINE', 'LOCAL_SOURCE_UNAVAILABLE', 'SHARED_SESSION_UNSUPPORTED']);
@@ -51,6 +55,29 @@ export async function linkResult<T>(work: () => Promise<T>): Promise<LinkResult<
 
 export class LinkOperations {
   constructor(private readonly host: Pick<LinkHost, 'identity' | 'call'>) {}
+
+  private async approvalPhoneRequest(value:unknown, change:boolean) {
+    const fields = ['taskId','inputId','generation','commandId'];
+    const {agentKey,sessionId,data} = target(value,change ? [...fields,'deviceId','revision','enabled'] : fields);
+    if (!agentKey.startsWith('native-pi.') || sessionId !== data.taskId || !fields.every(k=>id(data[k]))) invalid();
+    if (change && (!id(data.deviceId) || !cursor(data.revision) || typeof data.enabled !== 'boolean')) invalid();
+    const {agentKey:_,...args} = data;
+    return this.read({operation:'piApprovalPhones',id:agentKey,args});
+  }
+  async approvalPhones(value:unknown) {
+    const rows = await this.approvalPhoneRequest(value,false);
+    if (!Array.isArray(rows)) protocol();
+    return rows.map(row=>{
+      const d = object(row);
+      if (!id(d.id) || !cursor(d.revision) || typeof d.shared !== 'boolean' || typeof d.capable !== 'boolean') protocol();
+      return {id:d.id, label:bounded(d.label) ? d.label : d.id, revision:d.revision,
+        shared:d.shared,capable:d.capable,actions:strings(d.actions)};
+    });
+  }
+  async shareApproval(value:unknown) {
+    if (await this.approvalPhoneRequest(value,true) !== true) protocol();
+    return true;
+  }
 
   async sagePiStatus(): Promise<string> {
     const state = await this.read({operation:'sagePiStatus'});
@@ -152,7 +179,7 @@ export class LinkOperations {
         seq:typeof m.seq === 'number' ? m.seq : undefined,
         done:m.id === 'live' && typeof m.done === 'boolean' ? m.done : undefined};
     });
-    return {items, before:cursor(p.before) ? p.before : undefined, live:p.live === true,
+    return {...piSessionModel(p), previewEnded:p.previewEnded === true, items, before:cursor(p.before) ? p.before : undefined, live:p.live === true,
       actualModel:bounded(p.actualModel) ? p.actualModel : undefined, actualEffort:bounded(p.actualEffort) ? p.actualEffort : undefined};
   }
 
@@ -165,7 +192,7 @@ export class LinkOperations {
       if (!bounded(m.modelRef)) protocol();
       return {modelRef:m.modelRef, efforts:strings(m.efforts)};
     });
-    return {sharedSessions:c.sharedSessions, models, ...(c.desktopComposer === true ? {desktopComposer:true,policyModes:strings(c.policyModes),
+    return {...piSessionModel(c), taskSharing:c.taskSharing === true, sharedSessions:c.sharedSessions, models, ...(c.desktopComposer === true ? {desktopComposer:true,policyModes:strings(c.policyModes),
       materials:c.materials===true,extensions:c.extensions===true} : {}), controls:c.controls === true, review:c.review === true};
   }
 

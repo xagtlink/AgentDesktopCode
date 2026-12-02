@@ -53,7 +53,7 @@ function ModelForm({initial,instance,done}:{initial:PiModelView;instance?:string
         ? {mode,endpoint:endpoint.trim(),model:custom.trim(),key:key.trim(),...(openCode ? {session:session.trim()}: {})}
         : {mode,memberId:member.data!.memberId!,model:selected!}));
       setKey(''); setSession('');
-      await Promise.all(['pi-model','link-pi-setup','link-catalog'].map(k=>client.invalidateQueries({queryKey:[k]})));
+      await Promise.all(['pi-model','link-pi-setup','link-catalog','link-capabilities'].map(k=>client.invalidateQueries({queryKey:[k]})));
       done();
     } catch(error) { setNotice((error as Error).message); }
     finally { setBusy(false); }

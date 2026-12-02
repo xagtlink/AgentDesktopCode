@@ -45,6 +45,7 @@ const errors: Record<string,string> = {
   MODEL_BINDING_UNCONFIGURED:'请填写模型名称和 HTTPS 接口地址。本机服务也可使用回环 HTTP 地址。',
   MODEL_AUTH_UNAVAILABLE:'请填写模型供应商提供的 API 密钥。',
   MODEL_HEADER_UNCONFIGURED:'请填写 OpenCode 的会话标识。',
+  GRANT_REVISION_CONFLICT:'设备授权刚刚发生变化，请核对最新状态后重试。',
   MODEL_CONSENT_REQUIRED:'原设备授权未包含模型调用，请在 Agent Link 退出会员后重新登录授权。',
   MODEL_ENTITLEMENT_REQUIRED:'当前会员没有模型权益，可以切换账号或使用自己的模型。',
   MEMBER_LOGIN_REQUIRED:'请先登录并授权本机使用会员模型。',

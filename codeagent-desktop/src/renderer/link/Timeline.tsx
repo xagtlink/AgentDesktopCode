@@ -14,7 +14,7 @@ interface Props extends LinkTarget {
   activeTurn?: boolean;
   refreshToken?: number;
   activityView?: 'inline' | 'side';
-  onModel(sessionId: string, model: string, effort?: string): void;
+  onModel(sessionId: string, model: string, effort?: string, configured?: string, funding?: string): void;
 }
 
 const activityLabels = new Map([['thinking','思考过程'],['tool_use','工具调用'],['tool_result','工具结果']]);

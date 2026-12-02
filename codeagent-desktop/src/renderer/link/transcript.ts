@@ -55,7 +55,7 @@ export function applyTranscriptPage(previous: Transcript, page: LinkPage, direct
     stable.splice(index,sameId ? 1 : 0,{...row,displayKey});
   }
   if (!historical) {
-    if (matching || arrived.some(row => row.role === 'user')) tail = undefined;
+    if (page.previewEnded || matching || arrived.some(row => row.role === 'user')) tail = undefined;
     if (incoming) {
       const fresh = incoming.seq === undefined || incoming.seq >= liveSeq || direction === 'reconnect';
       if (fresh) {

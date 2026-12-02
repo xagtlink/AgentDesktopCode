@@ -4,6 +4,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {LinkWorkbench} from '../../src/renderer/link/LinkWorkbench';
 import type {LinkApi, LinkMessage, LinkPage, LinkResult, PageRequest} from '../../electron/shared/link';
+import {ThreadTools} from '../../src/renderer/link/ThreadTools';
 import {Timeline} from '../../src/renderer/link/Timeline';
 import {applyTranscriptPage,emptyTranscript} from '../../src/renderer/link/transcript';
 
@@ -47,6 +48,25 @@ describe('workbench transcript snapshots',() => {
     const final = applyTranscriptPage(emptyTranscript,page([message('1','好'),message('2','好')],false),'initial');
     expect(final.rows.map(r => r.id)).toEqual(['1','2']);
   });
+});
+
+it('shares only the task selected on the pending Pi approval and reads back revocation',async()=>{
+  const ref={taskId:'task',generation:'gen',commandId:'cmd',inputId:'q'};
+  const target={agentKey:'native-pi.test',sessionId:'task'};
+  let shared=false;
+  const shareApproval=vi.fn(async (request:{enabled:boolean})=>{shared=request.enabled; return {ok:true,data:true};});
+  const value={run:async()=>({ok:true,data:{...ref,requests:[{id:'q',method:'confirm',title:'问题',options:[]}],history:[]}}),
+    approvalPhones:async()=>({ok:true,data:[{id:'phone',label:'我的手机',revision:shared?'2':'1',actions:['APPROVE','OBSERVE'],shared,capable:true}]}),
+    shareApproval};
+  Object.defineProperty(window,'agentLink',{configurable:true,value});
+  render(<QueryClientProvider client={new QueryClient()}><ThreadTools instance="pc" target={target}
+    caps={{sharedSessions:true,controls:true,review:false,models:[],taskSharing:true}} focusVersion={0}/></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole('button',{name:'交给手机处理'}));
+  fireEvent.click(await screen.findByRole('button',{name:'授权此设备'}));
+  expect(shareApproval).toHaveBeenCalledWith({...target,...ref,deviceId:'phone',revision:'1',enabled:true});
+  fireEvent.click(await screen.findByRole('button',{name:'撤回任务授权'}));
+  await screen.findByText('已撤回此任务的授权。');
+  expect(shareApproval).toHaveBeenLastCalledWith({...target,...ref,deviceId:'phone',revision:'2',enabled:false});
 });
 
 const base = {agentKey:'agent',sessionId:'session',engine:'Codex',anchorKey:'sample',onModel:()=>{}};

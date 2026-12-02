@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ApprovalRef, LinkAction, LinkCapabilities, LinkReceipt, LinkResult, LinkRun, LinkTarget } from '../../../electron/shared/link';
+import type { ApprovalPhone, PhoneApprovalTarget, ApprovalRef, LinkAction, LinkCapabilities, LinkReceipt, LinkResult, LinkRun, LinkTarget } from '../../../electron/shared/link';
 import { errorText, readLocal, runLabel, storageKey, writeLocal } from './state';
 
 async function result<T>(pending:Promise<LinkResult<T>>) {
@@ -53,12 +53,44 @@ export function ThreadTools({instance,target,caps,approval,focusVersion}:Props) 
   {pending.map(q => <ApprovalCard key={JSON.stringify([run.data!.generation,run.data!.commandId,q.id])}
     selected={matches(q.id,run.data!.generation,run.data!.commandId)} focusVersion={focusVersion}>
     <RunAction instance={instance} target={target} run={run.data!} question={q} refresh={refresh}/>
+    {caps.taskSharing && !q.externalDecision && <PhoneSharing instance={instance} target={{...target,taskId:run.data!.taskId,generation:run.data!.generation,commandId:run.data!.commandId,inputId:q.id}}/>}
   </ApprovalCard>)}
   {history.map(q => <ApprovalCard key={JSON.stringify([q.generation,q.commandId,q.id])}
     selected={matches(q.id,q.generation,q.commandId)} focusVersion={focusVersion}>
     <strong>{q.title}</strong><span role="status">{receiptText(q)}</span>
     {q.respondedAt && <small>{new Date(q.respondedAt).toLocaleString()}</small>}
   </ApprovalCard>)}</div>}</>;
+}
+
+const actionNames: Record<string,string> = {OBSERVE:'查看',APPROVE:'审批',CONTROL:'运行控制',INTERACT:'发送消息',
+  POLICY:'策略',ASSIGN:'分配',COLLABORATE:'协作',ADOPT:'采纳',HANDOFF:'交接'};
+
+function PhoneSharing({instance,target}:{instance:string;target:PhoneApprovalTarget}) {
+  const [open,setOpen] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [notice,setNotice] = useState('');
+  const phones = useQuery({queryKey:['approval-phones',instance,target],enabled:open,
+    queryFn:()=>result(window.agentLink.approvalPhones(target)),retry:false});
+  async function change(phone:ApprovalPhone) {
+    setBusy(true); setNotice('');
+    try {
+      await result(window.agentLink.shareApproval({...target,deviceId:phone.id,revision:phone.revision,enabled:!phone.shared}));
+      setNotice(phone.shared ? '已撤回此任务的授权。' : '已共享此任务。请在手机 Control 打开原问题。');
+    } catch(e) { setNotice((e as Error).message); }
+    finally { await phones.refetch(); setBusy(false); }
+  }
+  return <div className="approval-phones"><button aria-expanded={open} onClick={()=>setOpen(!open)}>交给手机处理</button>
+    {open && <div><p>共享整个当前任务。设备在此任务上沿用已有权限。</p>
+      {phones.isLoading && <small>正在读取配对设备…</small>}
+      {phones.error && <small role="alert">{phones.error.message}</small>}
+      {phones.data?.length === 0 && <small>请先在 Agent Link 配对手机。</small>}
+      {phones.data?.map(phone=><div key={phone.id}><strong>{phone.label}</strong>
+        <small>{phone.actions.filter(a=>actionNames[a]).map(a=>actionNames[a]).join('、')}</small>
+        <button disabled={busy || (!phone.capable && !phone.shared)} onClick={()=>void change(phone)}>
+          {phone.shared ? '撤回任务授权' : phone.capable ? '授权此设备' : '设备缺少审批权限'}</button></div>)}
+      <small>Android Control 0.1.4 无法答复 Sage Pi，请使用 0.1.17 或兼容版本。</small>
+      {notice && <p role="status">{notice}</p>}
+    </div>}</div>;
 }
 
 function RunAction({instance,target,run,question,refresh}:{instance:string;target:LinkTarget;run:LinkRun;

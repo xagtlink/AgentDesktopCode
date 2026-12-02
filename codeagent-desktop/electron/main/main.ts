@@ -3097,6 +3097,8 @@ void app.whenReady().then(() => {
     app.once('before-quit',()=>terminals.dispose());
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
     const routes = {
+      'link/approval-phones': (value:unknown) => ops.approvalPhones(value),
+      'link/share-approval': (value:unknown) => ops.shareApproval(value),
       'link/installed': () => linkInstalled(),
       'link/sage-pi-status': () => ops.sagePiStatus(),
       'link/sage-pi-model': () => ops.sagePiModel(),

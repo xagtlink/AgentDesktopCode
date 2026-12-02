@@ -7,7 +7,7 @@ interface Options extends LinkTarget {
   anchorKey: string;
   activeTurn?: boolean;
   refreshToken?: number;
-  onModel(sessionId: string, model: string, effort?: string): void;
+  onModel(sessionId: string, model: string, effort?: string, configured?: string, funding?: string): void;
   beforeUpdate(direction: ReadDirection, changed: boolean, bookmarked: boolean): void;
 }
 
@@ -45,7 +45,7 @@ export function useTranscript(options: Options) {
         current = next;
         setView(next);
       }
-      if (page.actualModel) callbacks.current.onModel(sessionId,page.actualModel,page.actualEffort);
+      if (page.actualModel || page.configuredModel) callbacks.current.onModel(sessionId,page.actualModel ?? '',page.actualEffort,page.configuredModel,page.funding);
     }
     function showError(e: unknown) {
       setError(errorText(e instanceof Error ? e.message : 'LINK_UNAVAILABLE'));

@@ -27,6 +27,33 @@ it('pins local model spending to the approved member and device', async () => {
   } finally { server.closeAllConnections();server.close();vi.unstubAllGlobals(); }
 });
 
+it('delivers the first member chunk before the final usage receipt, without a second dispatch', async () => {
+  const identity = {origin:'https://member.test', memberId:'member', workspaceId:'w', instanceId:'pc', bearer:'test'};
+  const member = {refresh:async()=>{},current:()=>identity} as unknown as MemberEnrollment;
+  const broker = localPiModel(member,'fixture-seed');
+  const http = fetch;
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({memberId:'member',models:['pi']}))
+    .mockResolvedValueOnce(new Response(new ReadableStream({start(controller){ source=controller; }}),
+      {headers:{'content-type':'text/event-stream'}}));
+  vi.stubGlobal('fetch',upstream);
+  const server = createServer(broker.handle);
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const grant = await broker.catalog();
+    const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/v1/chat/completions';
+    const response=http(url,{method:'POST',headers:{authorization:'Bearer '+grant.key},body:JSON.stringify({stream:true})});
+    const first='data: {"choices":[{"index":0,"delta":{"content":"first"}}]}\n\n';
+    source.enqueue(Buffer.from(first));
+    const reader=(await response).body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+    source.enqueue(Buffer.from('data: [DONE]\n\n')); source.close();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: [DONE]\n\n');
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(new Headers(upstream.mock.calls[1]![1]?.headers).get('accept')).toBe('text/event-stream');
+  } finally { server.closeAllConnections();server.close();vi.unstubAllGlobals(); }
+});
+
 it('bridges a Pi completion with tools, usage and a known quota rejection', async () => {
   const identity = { origin: 'https://member.test', instanceId: 'pi-instance', bearer: 'member-token' };
   const member = { refresh: async () => {}, current: () => identity } as unknown as MemberEnrollment;

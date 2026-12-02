@@ -642,7 +642,10 @@ internal sealed class LinkHost : IDisposable
                     var identity = JsonNode.Parse(identityJson ?? "{}");
                     if ((string?)identity?["schemaVersion"] == "worker-local/1" &&
                         (string?)identity["storeGuard"] == "HEADER_V1" && (string?)identity["storeId"] is { Length: > 0 and <= 128 } store)
-                        card.Workbench = new(owner, card.Url, card.Token, store, projectId, project);
+                    {
+                        var model = id == "builtin-sage-pi" ? PiModel.Read() ?? PiModel.FromEnvironment() : null;
+                        card.Workbench = new(owner, card.Url, card.Token, store, projectId, project, model?.Model, model?.Mode);
+                    }
                 }
                 catch (JsonException) { /* Other external workers retain their normal registration. */ }
             }
@@ -800,10 +803,13 @@ internal sealed class LinkHost : IDisposable
             }
             if (request.Id?.StartsWith(NativePiWorkbench.Prefix, StringComparison.Ordinal) == true &&
                 request.Operation is "agentSessionList" or "agentSessionTranscript" or "agentSessionSend"
-                    or "agentWorkbenchCapabilities" or "agentWorkbenchRun" or "agentWorkbenchAction")
+                    or "agentWorkbenchCapabilities" or "agentWorkbenchRun" or "agentWorkbenchAction" or "piApprovalPhones")
             {
                 var target = registered.Values.Select(c => c.Workbench).FirstOrDefault(w => w?.Key == request.Id);
-                return target is null ? new(false, "WORKSPACE_OFFLINE") : new(true, Data: await target.Handle(request, cancellation));
+                if (target is null) return new(false, "WORKSPACE_OFFLINE");
+                if (request.Operation == "piApprovalPhones")
+                    return new(true, Data: await target.ApprovalPhones(request.Args!, OwnerAsync, cancellation));
+                return new(true, Data: await target.Handle(request, cancellation));
             }
             if (request.Operation == "prepare-update") return await PrepareUpdateAsync(request.Id, cancellation);
             switch (request.Operation)

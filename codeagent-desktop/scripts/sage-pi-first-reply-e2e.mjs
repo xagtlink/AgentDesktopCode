@@ -118,6 +118,7 @@ try {
   await page.getByRole('button',{name:'发送',exact:true}).click();
   const reply = () => page.locator('.message.from-agent').filter({hasText:marker});
   await reply().waitFor({timeout:150000});
+  if (funding === 'custom') assert.match(await page.locator('.thread-head').innerText(), /自配模型/);
   await page.screenshot({path:path.join(root,'first-reply.png')});
   await close();
   const restartLink = funding !== 'environment' && !tray;
@@ -178,7 +179,7 @@ try {
   }
   await writeFile(path.join(root,'evidence.json'),JSON.stringify(result,null,2));
   console.log(JSON.stringify(result));
-  if (process.env.SAGE_APPROVAL_TEST_CONFIG) {
+  if (process.env.SAGE_APPROVAL_TEST_CONFIG || process.env.SAGE_CONTROL_TEST_ROOT) {
     assert(!tray,'Use the isolated QA Link profile for cross-device approval testing');
     const {checkPhoneApproval}=await import('./sage-pi-approval-e2e.mjs');
     await checkPhoneApproval({page,state,root,config:process.env.SAGE_APPROVAL_TEST_CONFIG,

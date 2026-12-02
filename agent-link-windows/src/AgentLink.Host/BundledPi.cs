@@ -135,6 +135,7 @@ internal sealed class BundledPi(string installRoot)
         serve.Environment["MODEL_BASE_URL"] = model.Endpoint;
         serve.Environment["MODEL_API_KEY"] = model.Key;
         serve.Environment["MODEL_DEFAULT_MODEL"] = model.Model;
+        serve.Environment["SAGE_PI_MODEL_SOURCE"] = model.Mode;
         if (!string.IsNullOrEmpty(model.Session)) serve.Environment["LLM_HEADER_x_opencode_session"] = model.Session;
         serve.Environment["WORKER_LOCAL_TOKEN"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         serve.Environment["GATEWAY_CONNECTION_ID"] = "builtin-sage-pi";

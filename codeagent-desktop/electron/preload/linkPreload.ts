@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { LinkApi } from '../shared/link';
 
 const api: LinkApi = {
+  approvalPhones:target=>ipcRenderer.invoke('link/approval-phones',target),
+  shareApproval:target=>ipcRenderer.invoke('link/share-approval',target),
   installed: () => ipcRenderer.invoke('link/installed'),
   openLink: () => ipcRenderer.invoke('link/open-app'),
   sagePiStatus: () => ipcRenderer.invoke('link/sage-pi-status'),

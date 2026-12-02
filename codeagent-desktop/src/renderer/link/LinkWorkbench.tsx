@@ -116,13 +116,16 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   const history = active ? histories.get(active.key)?.data ?? [] : [];
   const selectedSession = history.find(item => item.id === selection?.sessionId);
   const git = useWorkspaceGit(instance,active);
-  const [facts,setFacts] = useState<{agentKey:string;sessionId:string;model:string;effort?:string}>();
-  const onModel = useCallback((sessionId:string,model:string,effort?:string) => {
-    if (active) setFacts(old => old?.agentKey === active.key && old.sessionId === sessionId && old.model === model && old.effort === effort
-      ? old : {agentKey:active.key,sessionId,model,effort});
+  const [facts,setFacts] = useState<{agentKey:string;sessionId:string;model:string;effort?:string;configured?:string;funding?:string}>();
+  const onModel = useCallback((sessionId:string,model:string,effort?:string,configured?:string,funding?:string) => {
+    if (active) setFacts(old => old?.agentKey === active.key && old.sessionId === sessionId && old.model === model && old.effort === effort && old.configured === configured && old.funding === funding
+      ? old : {agentKey:active.key,sessionId,model,effort,configured,funding});
   },[active?.key]);
   const latest = facts && facts.agentKey === active?.key && facts.sessionId === selection?.sessionId ? facts : undefined;
   const actualModel = latest?.model ?? selectedSession?.actualModel;
+  const draftModel = !selection?.sessionId && active ? caps.get(active.key)?.data : undefined;
+  const funding = latest?.funding ?? draftModel?.funding;
+  const configured = latest?.configured ?? draftModel?.configuredModel;
   const actualEffort = latest ? latest.effort : selectedSession?.actualEffort;
 
   const select = useCallback((next: Selection | null, nextFilter = filter) => {
@@ -273,7 +276,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
       <div className={'desk-panes'+(reviewOpen && active?' reviewing':'')}><div className="conversation-pane">
       <header className="thread-head"><div className="thread-heading">
         <h1 title={selectedSession?.title}>{selection?.sessionId ? selectedSession?.title || '历史会话' : active ? '新会话' : '工作区会话'}</h1>
-        {active && <small><span className={'engine-dot engine-'+active.engine.split('-')[0]}></span>{engineLabel(active.engine)}{actualModel && ' · '+actualModel}{actualEffort && ' · '+actualEffort}</small>}</div>
+        {active && <small><span className={'engine-dot engine-'+active.engine.split('-')[0]}></span>{engineLabel(active.engine)}{funding && (funding === 'member' ? ' · 会员额度' : ' · 自配模型')}{actualModel ? ' · '+actualModel : configured ? ' · 已选 '+configured : ''}{actualEffort && ' · '+actualEffort}</small>}</div>
         {selection?.sessionId && <button className="activity-choice" aria-pressed={activityView==='side'} title={activityView==='inline'?'并行观察执行记录':'正文内显示执行记录'} onClick={toggleActivity}><Icon name="list"/><span>执行记录</span></button>}
       </header>
       {active && selection && canChat(active) ? <div className="thread-body" key={JSON.stringify([selection.agentKey,selection.sessionId])}>

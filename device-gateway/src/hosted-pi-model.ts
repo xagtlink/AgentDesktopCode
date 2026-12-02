@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type RequestListener } from 'node:http';
 import { fail, isRecord } from './protocol.js';
 import type { CloudMemberIdentity, MemberEnrollment } from './member-enrollment.js';
@@ -74,13 +74,42 @@ function modelHandler(member: MemberEnrollment, key: (id: CloudMemberIdentity) =
       const identity = member.current();
       if (!identity || identity.instanceId !== bound.instanceId || identity.memberId !== bound.memberId ||
           identity.workspaceId !== bound.workspaceId || identity.origin !== bound.origin) return error(403, 'MEMBER_ACCOUNT_CHANGED');
+      const stream = payload.stream === true && route.endsWith('/local-model/completions');
+      const suppliedId = request.headers['idempotency-key'];
+      const operation = typeof suppliedId === 'string' && suppliedId.length > 0 && suppliedId.length <= 256
+        ? createHash('sha256').update(identity.instanceId + '\n' + suppliedId).digest('hex') : undefined;
+      if (!operation && Number(request.headers['x-stainless-retry-count']) > 0)
+        return error(422, 'MODEL_CALL_UNCONFIRMED');
       const upstream = await fetch(`${identity.origin}${route}`, {
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.timeout(120000),
-        headers: { authorization: `Bearer ${identity.bearer}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ requestId: randomUUID(), payload }),
+        headers: { authorization: `Bearer ${identity.bearer}`, 'content-type': 'application/json',
+          accept: stream ? 'text/event-stream' : 'application/json' },
+        body: JSON.stringify({ requestId: operation ?? randomUUID(), payload }),
       });
+      if (stream && upstream.ok && upstream.headers.get('content-type')?.startsWith('text/event-stream') && upstream.body) {
+        // Keep reading after an SDK disconnect so Daily can collect usage and settle.
+        // Recheck the enrollment before each delivery, including the very first byte.
+        for await (const bytes of upstream.body) {
+          if (response.destroyed || response.writableEnded) continue;
+          const active = member.current();
+          if (!active || active.instanceId !== identity.instanceId || active.memberId !== identity.memberId ||
+              active.workspaceId !== identity.workspaceId || active.origin !== identity.origin) {
+            if (!response.headersSent) error(422, 'MEMBER_ACCOUNT_CHANGED');
+            else response.destroy();
+            continue;
+          }
+          if (!response.headersSent) response.writeHead(200, { 'content-type':'text/event-stream', 'cache-control':'no-store' });
+          if (!response.write(bytes)) await new Promise<void>(resolve => {
+            const resume = () => { response.off('drain',resume); response.off('close',resume); resolve(); };
+            response.once('drain',resume); response.once('close',resume);
+          });
+        }
+        if (!response.headersSent && !response.destroyed) return error(422, 'MODEL_CALL_UNCONFIRMED');
+        response.end();
+        return;
+      }
       const result: unknown = await upstream.json();
       if (!upstream.ok) {
         // The SDK retries selected HTTP statuses. An uncertain paid call
@@ -114,7 +143,7 @@ function modelHandler(member: MemberEnrollment, key: (id: CloudMemberIdentity) =
       response.end(`data: ${JSON.stringify({ ...base, choices: [], usage: result.usage })}\n\ndata: [DONE]\n\n`);
     } catch {
       if (!response.headersSent) error(422, 'MODEL_CALL_UNCONFIRMED');
-      else response.end();
+      else response.destroy();
     }
   };
 }

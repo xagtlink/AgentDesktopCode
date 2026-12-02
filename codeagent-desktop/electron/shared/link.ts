@@ -34,7 +34,9 @@ export interface LinkMessage {
   done?: boolean;
 }
 
-export interface LinkPage {
+export interface PiSessionModel { configuredModel?:string; funding?:'member'|'custom' }
+export interface LinkPage extends PiSessionModel {
+  previewEnded?:boolean;
   actualModel?: string;
   actualEffort?: string;
   items: LinkMessage[];
@@ -62,7 +64,8 @@ export interface PageRequest extends LinkTarget {
 }
 
 export interface LinkMaterial { name:string; materialRef:string; sha256:string }
-export interface LinkCapabilities {
+export interface LinkCapabilities extends PiSessionModel {
+  taskSharing?:boolean;
   desktopComposer?: boolean;
   policyModes?:string[];
   materials?:boolean;
@@ -128,7 +131,11 @@ export interface StudioResult {
   rules?:{id:string;title:string;revision:number;paused:boolean;next?:string}[];
   devices?:{id:string;label:string}[];
 }
+export interface ApprovalPhone { id:string; label:string; revision:string; shared:boolean; capable:boolean; actions:string[] }
+export type PhoneApprovalTarget = LinkTarget & ApprovalRef;
 export interface LinkApi extends WorkbenchGitApi {
+  approvalPhones(target:PhoneApprovalTarget):Promise<LinkResult<ApprovalPhone[]>>;
+  shareApproval(target:PhoneApprovalTarget & {deviceId:string;revision:string;enabled:boolean}):Promise<LinkResult<boolean>>;
   installed(): Promise<LinkResult<boolean>>;
   openLink(): Promise<LinkResult<boolean>>;
   sagePiStatus(): Promise<LinkResult<string>>;
