@@ -1,0 +1,16 @@
+* { box-sizing:border-box } body { margin:0; color:#242b2b; background:#fafaf7; font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif }
+.layout { display:grid; grid-template:52px minmax(0,1fr) / minmax(150px,17%) minmax(310px,1.12fr) minmax(315px,1fr); height:100vh }
+header { grid-column:1/-1; display:flex; align-items:center; gap:18px; padding:0 20px; background:#21332e; color:white }
+header b { font-size:18px } header span { color:#c6dad0 } aside,main,article { padding:18px; overflow:auto; min-width:0 }
+aside { background:#eaf0ea } article { border-left:1px solid #d4ddd5; background:#fff } h1 {font-size:23px} h2,h3 {font-size:15px} h3 {margin-top:24px}
+h1,h2 {margin:5px 0 10px} button {border:1px solid #c1cdc4; border-radius:5px; background:#fff; color:inherit; padding:5px 10px; cursor:pointer}
+button:disabled {opacity:.5;cursor:default} .heading {display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.thread {display:block;width:100%;text-align:left;margin:8px 0;background:transparent;border:0}.thread.selected,.question {background:#d7e7dc}
+.thread code {display:block;overflow:hidden;text-overflow:ellipsis;color:#53655b;font-size:11px}.status {color:#126746}
+p,.event,summary {overflow-wrap:anywhere} .identity code,pre {display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 Consolas,monospace}
+.identity,summary {cursor:pointer} section,form {margin-top:20px}.event, .message,article details {padding:7px 0;border-bottom:1px solid #e2e7df}
+.event span {display:inline-block;color:#69776c;font-size:12px;margin-right:8px}.message p,.live {white-space:pre-wrap}.question {padding:12px;border-radius:6px}
+textarea {width:100%;margin:6px 0;padding:10px;border:1px solid #9bab9f;border-radius:5px;resize:vertical;font:inherit}.primary {background:#25583e;color:white}
+article pre {padding:9px;background:#f1f4ef}.goal {color:#4e6053}.live {border-left:2px solid #56a373;padding-left:10px} [role=alert] {color:#8d342e}
+article pre .added {background:#dcf4e3;color:#185f35} article pre .removed {background:#fce3e1;color:#812e2a}
+article pre .hunk {color:#334f80}

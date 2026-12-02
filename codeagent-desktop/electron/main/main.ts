@@ -247,6 +247,7 @@ import { migrateLegacyPreferences } from './bootstrap/preferencesMigration';
 import { NotificationCoordinator } from './native/notifications';
 import { DurableEventClient, type DurableEventFrame } from './transport/durableEvents';
 import { NativeTaskEventClient } from './transport/nativeTaskEvents';
+import { registerPiWorkbench } from './native/piWorkbench';
 import { ServiceClient, ServiceProblem, ProtocolIncompatible } from '../../packages/service-client/src/index.js';
 import type { DesktopBootstrap, DesktopCapabilities, DesktopError, OperationCapability } from '../shared/api-types';
 import type { JsonValue, McpServerUpdateRequest } from '../../packages/protocol/src/index.js';
@@ -258,11 +259,12 @@ protocol.registerSchemesAsPrivileged(privilegedSchemes());
 // Enterprise/legacy service on 8765 must never be selected by fallback.
 const DEFAULT_ATTACH_ENDPOINT = 'http://127.0.0.1:8766';
 
-const linkMode = !process.argv.includes('--service-workbench')
+const piMode = process.argv.includes('--sage-pi');
+const linkMode = !piMode && !process.argv.includes('--service-workbench')
   && (process.platform === 'win32' || process.argv.includes('--agent-link'));
 const explicitProfile = process.env.CODEAGENT_DESKTOP_PROFILE || process.argv.some(arg => arg === '--desktop-profile' || arg.startsWith('--desktop-profile='));
 const launchProfile: DesktopLaunchProfile = resolveLaunchProfile({
-  argv: linkMode && !explicitProfile ? [...process.argv, '--desktop-profile', 'link-workbench'] : process.argv,
+  argv: (piMode || linkMode) && !explicitProfile ? [...process.argv, '--desktop-profile', piMode ? 'native-pi-workbench' : 'link-workbench'] : process.argv,
   env: process.env,
   appRoot: app.getAppPath(),
   isPackaged: app.isPackaged,
@@ -283,7 +285,7 @@ app.setPath('sessionData', profilePathPlan.sessionData);
 app.setPath('crashDumps', profilePathPlan.crashDumps);
 app.setAppLogsPath(profilePathPlan.logs);
 
-const startupConnectionEndpoint = linkMode ? undefined : process.env.CODEAGENT_SERVICE_ENDPOINT
+const startupConnectionEndpoint = (piMode || linkMode) ? undefined : process.env.CODEAGENT_SERVICE_ENDPOINT
   ?? readPrelockAttachEndpoint(launchProfile.userDataDir)
   ?? DEFAULT_ATTACH_ENDPOINT;
 const gotLock = app.requestSingleInstanceLock(buildSecondInstanceIntent(process.env, {
@@ -2973,7 +2975,7 @@ function rendererRoot(): string {
 function preloadPath(): string {
   // tsconfig.preload (rootDir ".") emits to
   // dist-electron/electron/preload/preload.js — sibling of the main dir.
-  return path.resolve(__dirname, '..', 'preload', linkMode ? 'linkPreload.js' : 'preload.js');
+  return path.resolve(__dirname, '..', 'preload', piMode ? 'piPreload.js' : linkMode ? 'linkPreload.js' : 'preload.js');
 }
 
 function windowState(): { isMaximized: boolean; isMinimized: boolean } {
@@ -2993,14 +2995,14 @@ function createWindow(): void {
     height: 800,
     minWidth: linkMode ? 640 : 900,
     minHeight: 560,
-    frame: linkMode,
+    frame: piMode || linkMode,
     webPreferences: buildWebPreferences(preloadPath())
   });
 
-  const currentUrl = `${APP_SCHEME}://codeagent/${linkMode ? 'link' : 'index'}.html`;
+  const currentUrl = `${APP_SCHEME}://codeagent/${piMode ? 'pi' : linkMode ? 'link' : 'index'}.html`;
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if ((linkMode && targetUrl !== currentUrl) || navigationDecision(currentUrl, targetUrl) !== 'ALLOW') {
+    if (((piMode || linkMode) && targetUrl !== currentUrl) || navigationDecision(currentUrl, targetUrl) !== 'ALLOW') {
       event.preventDefault();
     }
   });
@@ -3091,7 +3093,9 @@ void app.whenReady().then(() => {
     channel: launchProfile.channel,
     createdByVersion: app.getVersion()
   });
-  if (linkMode) {
+  if (piMode) {
+    registerPiWorkbench(() => mainWindow);
+  } else if (linkMode) {
     const ops = new LinkOperations(new LinkHost());
     const terminals = new TerminalWindows(ops);
     app.once('before-quit',()=>terminals.dispose());
@@ -3183,7 +3187,7 @@ void app.whenReady().then(() => {
   // application menu out of the desktop shell as well.
   Menu.setApplicationMenu(null);
   createWindow();
-  if (!linkMode) void refreshServiceStatus();
+  if (!piMode && !linkMode) void refreshServiceStatus();
   if (pendingSecondInstanceNotice) {
     void dialog.showMessageBox({ type: 'info', message: pendingSecondInstanceNotice });
     pendingSecondInstanceNotice = null;

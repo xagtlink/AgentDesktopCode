@@ -149,6 +149,23 @@ describe('native task event stream client', () => {
     }
   });
 
+  it.each([true, false])('handles a gap on the first resumed frame (strict=%s)', async (strictCursor) => {
+    const collected = collect();
+    const client = startClient(async () => ({
+      status: 200,
+      body: streamOf([sseFrame(6, 'OUTPUT_DELTA', { delta: 'after resume' })], true)
+    }), collected, { initialCursor: 4, strictCursor });
+    try {
+      await waitFor(() => collected.resyncs.length > 0 || collected.events.length > 0);
+      expect(collected.opens).toEqual([4]);
+      expect(collected.resyncs).toEqual(strictCursor ? ['GAP'] : []);
+      expect(collected.events.flat().map(frame => frame.cursor)).toEqual(strictCursor ? [] : [6]);
+      expect(client.getCursor()).toBe(strictCursor ? 4 : 6);
+    } finally {
+      client.stop();
+    }
+  });
+
   it('rejects unsafe cursor ids instead of dropping them silently', async () => {
     const collected = collect();
     const client = startClient(async () => ({

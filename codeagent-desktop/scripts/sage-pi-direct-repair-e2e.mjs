@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import {spawn, execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
+import {_electron, expect} from '@playwright/test';
+import electron from 'electron';
+
+const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const worker=process.env.SAGE_PI_WORKER_ROOT;
+if(!worker||!process.env.MODEL_NAME||!process.env.MODEL_API_KEY||!process.env.MODEL_BASE_URL) throw Error('Set the Worker package path and centralized model environment');
+const parent=process.env.SAGE_PI_EVIDENCE_DIR||tmpdir();
+mkdirSync(parent,{recursive:true});
+const run=mkdtempSync(path.join(parent,'repair-'));
+const source=path.join(run,'source'), stateDir=path.join(run,'state');
+const git=(...args)=>execFileSync('git',args,{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trimEnd();
+const node=(args,env)=>execFileSync(process.execPath,args,{cwd:worker,env,windowsHide:true,encoding:'utf8',timeout:90000,stdio:['ignore','pipe','pipe']}).trim();
+const runtimeEnvironment = /^(PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|ProgramFiles(?:\(x86\))?|ProgramData|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|HOME|HOMEDRIVE|HOMEPATH|USERNAME|LANG|SystemDrive)$/i;
+const publicEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>runtimeEnvironment.test(name)));
+const token=randomUUID()+randomUUID();
+const hostEnv={...publicEnv, MODEL_API_KEY:process.env.MODEL_API_KEY, MODEL_BASE_URL:process.env.MODEL_BASE_URL,
+  MODEL_DEFAULT_MODEL:process.env.MODEL_NAME, WORKER_LOCAL_TOKEN:token};
+for(const [k,v] of Object.entries(process.env)) if(k.startsWith('LLM_HEADER_')) hostEnv[k]=v;
+const hostMain=path.join(worker,'dist/host/main.js'), cli=path.join(worker,'dist/host/task-cli.js');
+const record={run, base:'', task:null, before:null, after:null, baselineFailed:false};
+const save=(name,value)=>writeFileSync(path.join(run,name),JSON.stringify(value,null,2));
+console.log('REPAIR_DIRECTORY '+run);
+// Use the actual revision of the Sage Code repository exhibiting the defect.
+git('clone','--quiet','--shared','--no-checkout',path.dirname(desktop),source);
+git('-C',source,'checkout','--quiet','--detach',process.env.SAGE_PI_REPAIR_REF||'4af229a');
+record.base=git('-C',source,'rev-parse','HEAD');
+copyFileSync(path.join(desktop,'scripts/fixtures/native-cursor-resume.test.mjs'),path.join(source,'cursor-resume.test.mjs'));
+git('-C',source,'add','--','cursor-resume.test.mjs');
+git('-C',source,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--quiet','-m','Reproduce missed first cursor after reconnect');
+try {execFileSync(process.execPath,['--test','cursor-resume.test.mjs'],{cwd:source,encoding:'utf8',stdio:'pipe'});}
+catch(e){record.baselineFailed=e.status===1 && /strict resume detects the first missing cursor/.test(e.stdout) && /ERR_ASSERTION/.test(e.stdout);writeFileSync(path.join(run,'baseline-test.txt'),e.stdout);}
+assert.equal(record.baselineFailed,true,'expected original product source to fail the cursor test');
+console.log('BASELINE_FAIL_CONFIRMED');
+node([hostMain,'init','--state',stateDir,'--project',source,'--project-id','sage-code'],hostEnv);
+const host=spawn(process.execPath,[hostMain,'serve','--state',stateDir,'--discovery','standalone','--task-deadline-ms','900000'],{cwd:worker,env:hostEnv,windowsHide:true,stdio:['ignore','pipe','pipe']});
+host.stderr.resume();
+let app, launchEnv, taskId;
+async function openDesktop(){
+  const a=await _electron.launch({executablePath:process.env.SAGE_CODE_TEST_EXECUTABLE||electron,
+    args:[desktop,'--sage-pi','--pi-task='+taskId,'--pi-store='+record.task.storeId],
+    cwd:desktop,env:launchEnv,timeout:60000});
+  app=a;
+  return a.firstWindow();
+}
+try {
+  const lines=createInterface({input:host.stdout});
+  const url=await new Promise((resolve,reject)=>{
+    const t=setTimeout(()=>reject(Error('Host readiness timed out')),60000);
+    host.once('exit',code=>{clearTimeout(t);reject(Error('Host exited '+code));});
+    lines.on('line',line=>{if(line.startsWith('LOCAL_TASK_READY ')){clearTimeout(t);resolve(JSON.parse(line.slice('LOCAL_TASK_READY '.length)).url);}});
+  });
+  lines.close();host.stdout.resume();
+  const env={...publicEnv,SAGE_PI_URL:url,WORKER_LOCAL_TOKEN:token};
+  launchEnv={...env,CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(run,'desktop'),CODEAGENT_DESKTOP_PROFILE:'pi-direct-demo'};
+  const call=(action,...args)=>JSON.parse(node([cli,action,...args,'--json'],env));
+  const instruction='Fix the real missed-event bug in codeagent-desktop/electron/main/transport/nativeTaskEvents.ts: the first event after reconnect can skip a persisted nonzero cursor silently. First execute the exact standalone command node --test cursor-resume.test.mjs to reproduce the failure. Then call the ask_user tool with method confirm, title "修复边界", before editing, so I can provide compatibility requirements. After confirmation, fix the source, preserve the original failing assertion, run node --test cursor-resume.test.mjs as its own bash command, then report the result. Only edit the relevant source and its regression test.';
+  record.task=call('start','--project','sage-code','--request','repair-'+randomUUID(),'--prompt',instruction);
+  taskId=record.task.taskId;
+  console.log('CLI_STARTED '+JSON.stringify(record.task));
+  const status=()=>call('status','--task',taskId);
+  const page=await openDesktop();
+  const waitFor=async(check,description,timeout=300000)=>{
+    const deadline=Date.now()+timeout;
+    let last='';
+    while(Date.now()<deadline){
+      if(await check())return;
+      const s=status();
+      if(last!==s.state){last=s.state;console.log('PI_STATE '+s.state);}
+      if(['FAILED','CANCELLED','BUDGET_EXCEEDED','BINDING_UNAVAILABLE'].includes(s.state))throw Error(description+' '+JSON.stringify(s));
+      await delay(1200);
+    }
+    throw Error('Timeout '+description+' '+JSON.stringify(status()));
+  };
+  await waitFor(()=>page.getByRole('button',{name:'确认继续',exact:true}).isVisible(),'等待原生工具确认');
+  record.before=status();
+  const identity=JSON.parse(await page.getByTestId('identity').textContent());
+  for(const key of ['taskId','turn','storeId'])assert.equal(identity[key],record.before[key]);
+  assert.equal(identity.session,record.before.nativeSessionId);
+  assert.equal(identity.segment,record.before.segmentId);
+  assert.equal(record.before.state,'RUNNING');
+  console.log('ELECTRON_ATTACHED_TO_ACTIVE_TURN');
+  const testTitle='lenient resume accepts a non-contiguous cursor';
+  const steer='补充当前轮：请保留 strictCursor:false 允许初始跳号的行为。请在 cursor-resume.test.mjs 用现有 observe(false) 添加名为 "'+testTitle+'" 的测试，断言 received 为 [6] 且 gaps 为空，再运行两个测试。';
+  await page.getByLabel('补充当前轮').fill(steer);
+  await page.getByRole('button',{name:'发送纠偏'}).click();
+  await expect(page.getByTestId('receipt')).toHaveText(/已受理|已入队|已消费/,{timeout:35000});
+  await page.screenshot({path:path.join(run,'during-steer.png')});
+  const beforeResponse=status();
+  assert.equal(beforeResponse.turn,record.before.turn);
+  await page.getByRole('button',{name:'确认继续',exact:true}).click();
+  console.log('DESKTOP_STEER_ACCEPTED');
+  await waitFor(()=>status().state==='SUCCEEDED','运行结束',720000);
+  record.after=status();
+  for(const key of ['taskId','storeId','turn','segmentId','nativeSessionId'])assert.equal(record.before[key],record.after[key]);
+  const review=call('review','--task',taskId);
+  save('review.json',review);
+  const checkout=path.join(stateDir,'workspaces',taskId);
+  const rerun=execFileSync(process.execPath,['--test','cursor-resume.test.mjs'],{cwd:checkout,encoding:'utf8',windowsHide:true});
+  assert.ok(rerun.includes(testTitle) && /(?:pass 2|# pass 2)/.test(rerun),'steer regression must pass independently');
+  writeFileSync(path.join(run,'independent-test.txt'),rerun);
+  assert.deepEqual(review.files.map(f=>f.path).sort(),['codeagent-desktop/electron/main/transport/nativeTaskEvents.ts','cursor-resume.test.mjs']);
+  const testFile=readFileSync(path.join(checkout,'cursor-resume.test.mjs'),'utf8');
+  assert.ok(testFile.includes('observe(true)') && testFile.includes('observe(false)'));
+  assert.ok(review.tests.some(t=>t.status==='FAILED')&&review.tests.some(t=>t.status==='PASSED'),'expected actual failing and passing tool results');
+  assert.ok(review.files.every(f=>f.patch.includes('@@')),'expected readable patches from task checkout');
+  const patch=git('-C',checkout,'diff','--no-ext-diff','HEAD');
+  writeFileSync(path.join(run,'repair.patch'),patch+'\n');
+  await expect(page.getByTestId('diff')).toContainText('nativeTaskEvents.ts',{timeout:30000});
+  await expect(page.getByTestId('tests')).toContainText('通过');
+  await page.screenshot({path:path.join(run,'completed.png')});
+  await app.close();app=undefined;
+  const restored=await openDesktop();
+  await expect(restored.getByTestId('diff')).toContainText('nativeTaskEvents.ts',{timeout:30000});
+  await expect(restored.getByTestId('tests')).toContainText('通过');
+  assert.equal(JSON.parse(await restored.getByTestId('identity').textContent()).turn,record.before.turn);
+  const snapshot=await (await fetch(url+'/local/v1/tasks/'+taskId+'/workbench-view',{headers:{authorization:'Bearer '+token}})).json();
+  const input=snapshot.activity.find(x=>x.kind==='INPUT_ACCEPTED'&&x.inputKind==='NATIVE_STEER');
+  assert.ok(input);
+  record.receipt=call('receipt','--task',taskId,'--request',input.requestKey);
+  record.reopened=true;record.reviewDigest=review.digest;record.result='PASS';
+  save('evidence.json',record);
+  console.log('SAGE_PI_REPAIR_PASS '+JSON.stringify({run,taskId,turn:record.before.turn,model:record.after.model}));
+  if(process.argv.includes('--keep-open')) await app.waitForEvent('close',{timeout:0});
+} catch(e) {
+  record.result='FAILED';record.error=e.message;save('evidence.json',record);
+  if(app){const p=await app.firstWindow().catch(()=>null);if(p)await p.screenshot({path:path.join(run,'failure.png')}).catch(()=>{});}
+  throw e;
+} finally {
+  if(app)await app.close().catch(()=>{});
+  host.kill();
+}
