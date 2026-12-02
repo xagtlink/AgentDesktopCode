@@ -17,7 +17,7 @@ public sealed record LinkStatus(bool Ready, string Message, string Computer, str
 
 public static class LinkProtocol
 {
-    public const int DeviceSlotCap = 4;
+    public const int DeviceSlotCap = 10;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static bool OccupiesPairingSlot(JsonNode? device) =>
