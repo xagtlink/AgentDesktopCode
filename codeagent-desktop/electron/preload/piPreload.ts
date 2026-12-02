@@ -4,7 +4,7 @@ const api:PiApi = {
   list:()=>ipcRenderer.invoke('pi/list'),
   snapshot:id=>ipcRenderer.invoke('pi/snapshot', id),
   watch:(id,cursor)=>ipcRenderer.invoke('pi/watch',id,cursor),
-  review:id=>ipcRenderer.invoke('pi/review',id),
+  review:(id,turn)=>ipcRenderer.invoke('pi/review',id,turn),
   submit:input=>ipcRenderer.invoke('pi/submit',input),
   receipt:(id,key)=>ipcRenderer.invoke('pi/receipt',id,key),
   onPush(callback) {

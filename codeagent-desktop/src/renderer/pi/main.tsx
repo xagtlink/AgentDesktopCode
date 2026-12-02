@@ -38,7 +38,8 @@ function Thread({taskId}:{taskId:string}) {
   const [preview,setPreview]=useState('');
   const [status,setStatus]=useState('连接中');
   const [error,setError]=useState('');
-  const [review,setReview]=useState<PiReview|null>(null);
+  const [loadedReview,setReview]=useState<PiReview|null>(null);
+  const [pinnedTurn,setPinnedTurn]=useState('');
   const [draft,setDraft]=useState('');
   const [answer,setAnswer]=useState('');
   const [receipt,setReceipt]=useState('');
@@ -86,18 +87,25 @@ function Thread({taskId}:{taskId:string}) {
   },[taskId,revision]);
 
   const settled=view?.state==='SUCCEEDED'||view?.state==='FAILED'||view?.state==='CANCELLED';
+  const turnHistory = view?.reviewTurns;
+  const selectedTurn = pinnedTurn || view?.targetCommandId;
+  const canReview = !!selectedTurn && (selectedTurn !== view?.targetCommandId || settled);
+  const review = canReview && loadedReview?.turn === selectedTurn ? loadedReview : null;
+  const supportsTurnReview = Array.isArray(turnHistory);
   useEffect(()=>{
     let live=true;
-    if(!settled){setReview(null);return;}
-    api.review(taskId).then(r=>{if(live)setReview(r);}).catch(e=>{if(live)setError(errorText(e));});
+    setReview(null);
+    if(!canReview)return;
+    api.review(taskId,supportsTurnReview ? selectedTurn : undefined)
+      .then(r=>{if(live)setReview(r);}).catch(e=>{if(live)setError(errorText(e));});
     return ()=>{live=false;};
-  },[taskId,settled,view?.targetCommandId,revision]);
+  },[taskId,canReview,supportsTurnReview,selectedTurn,revision]);
   async function submit(question?:string,value?:string|boolean) {
     if(!view||busy)return;
     const {generation,nativeSessionId,nativeTurnId,targetCommandId}=view;
     const requestId=crypto.randomUUID();
     const action:PiAction={taskId,guard:{generation,nativeSessionId,nativeTurnId,targetCommandId},requestId,
-      ...(question?{question,answer:value}:{text:draft})};
+      ...(question?{question,answer:value}:{text:draft,intent:view.canFollowUp?'followUp':'steer'})};
     setBusy(true);setError('');
     if(!question){setReceipt('已提交');receiptRef.current=requestId;}
     try {
@@ -122,20 +130,23 @@ function Thread({taskId}:{taskId:string}) {
         {q.method==='confirm'?<><button disabled={busy} onClick={()=>submit(q.inputRequestId,true)}>确认继续</button> <button disabled={busy} onClick={()=>submit(q.inputRequestId,false)}>拒绝</button></>:
         q.method==='select'?(q.options||[]).map(o=><button disabled={busy} key={o} onClick={()=>submit(q.inputRequestId,o)}>{o}</button>):
         <><input aria-label="答复" value={answer} onChange={e=>setAnswer(e.target.value)}/><button disabled={busy||!answer.trim()} onClick={()=>submit(q.inputRequestId,answer)}>提交答复</button></>}</section>)}
-      <form onSubmit={e=>{e.preventDefault();void submit();}}><label htmlFor="steer">补充当前轮</label>
-        <textarea id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={!view?.canSteer}/>
-        <button className="primary" disabled={busy||!view?.canSteer||!draft.trim()}>发送纠偏</button> <span data-testid="receipt">{receipt}</span></form>
+      <form onSubmit={e=>{e.preventDefault();void submit();}}><label htmlFor="steer">{view?.canFollowUp?'继续同一会话':'补充当前轮'}</label>
+        <textarea id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={!view?.canSteer&&!view?.canFollowUp}/>
+        <button className="primary" disabled={busy||(!view?.canSteer&&!view?.canFollowUp)||!draft.trim()}>{view?.canFollowUp?'发送下一轮':'发送纠偏'}</button> <span data-testid="receipt">{receipt}</span></form>
       {view?.reason&&<p>{view.reason}</p>}{error&&<p role="alert">{error} <button onClick={()=>update(n=>n+1)}>重连</button></p>}
     </main>
     <article><div className="heading"><h2>工作区审阅</h2><button onClick={()=>update(n=>n+1)}>刷新</button></div>
+      {supportsTurnReview && <label>审阅轮次 <select aria-label="审阅轮次" value={selectedTurn || ''} onChange={e=>setPinnedTurn(e.target.value === view?.targetCommandId ? '' : e.target.value)}>
+        {turnHistory.map((turn,i)=><option key={turn} value={turn}>第 {i+1} 轮{turn===view?.targetCommandId?' · 当前':''}</option>)}
+      </select></label>}
       <h3>测试结果</h3><div data-testid="tests">{review?.tests.map(t=><details key={t.id}><summary><b>{labels[t.status]||t.status}</b> · {t.command}</summary><pre>{t.output}</pre></details>)}
-        {!review?.tests.length&&<p>{settled?'暂无已记录的测试命令':'完成后显示测试命令及输出'}</p>}</div>
-      <h3>Diff</h3>{review && <small>相对任务起点 {review.baseline.slice(0,10)}{review.bounded?' · 仅显示部分文件':''}</small>}
+        {!review?.tests.length&&<p>{review?'本轮没有已记录的测试命令':canReview?'正在读取本轮测试记录':'完成后显示本轮的测试命令及输出'}</p>}</div>
+      <h3>Diff</h3>{review && <small>{review.scope==='TURN'?'本轮开始至结束':'相对任务起点'} {review.baseline.slice(0,10)}{review.bounded || review.coverage==='PARTIAL'?' · 采集范围受限':''}</small>}
       <div data-testid="diff">{review?.files.map(f=><details key={f.path} open><summary>{f.path}</summary><pre>{f.patch ? f.patch.split('\n').map((line,index) => {
         const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined;
         return <span key={index} className={kind}>{line}{'\n'}</span>;
       }) : f.status}</pre></details>)}
-        {!review?.files.length&&<p>{review?'工作区无可显示的变更':'等待工作区结果'}</p>}</div>
+        {!review?.files.length&&<p>{review?.coverage==='UNAVAILABLE'?'此轮缺少可核验的边界快照':review?.coverage==='PENDING'?'本轮正在执行':review?'无可显示的文件变更':'等待本轮审阅结果'}</p>}</div>
     </article>
   </>;
 }

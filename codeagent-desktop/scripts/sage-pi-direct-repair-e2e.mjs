@@ -13,6 +13,7 @@ import electron from 'electron';
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const worker=process.env.SAGE_PI_WORKER_ROOT;
 if(!worker||!process.env.MODEL_NAME||!process.env.MODEL_API_KEY||!process.env.MODEL_BASE_URL) throw Error('Set the Worker package path and centralized model environment');
+const twoTurns=process.argv.includes('--two-turns');
 const parent=process.env.SAGE_PI_EVIDENCE_DIR||tmpdir();
 mkdirSync(parent,{recursive:true});
 const run=mkdtempSync(path.join(parent,'repair-'));
@@ -30,11 +31,24 @@ const record={run, base:'', task:null, before:null, after:null, baselineFailed:f
 const save=(name,value)=>writeFileSync(path.join(run,name),JSON.stringify(value,null,2));
 console.log('REPAIR_DIRECTORY '+run);
 // Use the actual revision of the Sage Code repository exhibiting the defect.
-git('clone','--quiet','--shared','--no-checkout',path.dirname(desktop),source);
-git('-C',source,'checkout','--quiet','--detach',process.env.SAGE_PI_REPAIR_REF||'4af229a');
-record.base=git('-C',source,'rev-parse','HEAD');
+const revision=process.env.SAGE_PI_REPAIR_REF||'4af229a';
+record.base=git('-C',path.dirname(desktop),'rev-parse',revision+'^{commit}');
+if(twoTurns) {
+  // Import the exact product file at the pinned revision into a minimal repo.
+  // This isolates the two source changes from other desktop suites and tools.
+  const file='codeagent-desktop/electron/main/transport/nativeTaskEvents.ts';
+  git('init','--quiet',source);
+  mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
+  const bytes=execFileSync('git',['-C',path.dirname(desktop),'show',record.base+':'+file],{windowsHide:true});
+  writeFileSync(path.join(source,file),bytes);
+  git('-C',source,'add','--',file);
+} else {
+  git('clone','--quiet','--shared','--no-checkout',path.dirname(desktop),source);
+  git('-C',source,'checkout','--quiet','--detach',record.base);
+}
 copyFileSync(path.join(desktop,'scripts/fixtures/native-cursor-resume.test.mjs'),path.join(source,'cursor-resume.test.mjs'));
 git('-C',source,'add','--','cursor-resume.test.mjs');
+
 git('-C',source,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--quiet','-m','Reproduce missed first cursor after reconnect');
 try {execFileSync(process.execPath,['--test','cursor-resume.test.mjs'],{cwd:source,encoding:'utf8',stdio:'pipe'});}
 catch(e){record.baselineFailed=e.status===1 && /strict resume detects the first missing cursor/.test(e.stdout) && /ERR_ASSERTION/.test(e.stdout);writeFileSync(path.join(run,'baseline-test.txt'),e.stdout);}
@@ -63,7 +77,8 @@ try {
   launchEnv={...env,CODEAGENT_DESKTOP_PROFILE_ROOT:path.join(run,'desktop'),CODEAGENT_DESKTOP_PROFILE:'pi-direct-demo'};
   const call=(action,...args)=>JSON.parse(node([cli,action,...args,'--json'],env));
   const instruction='Fix the real missed-event bug in codeagent-desktop/electron/main/transport/nativeTaskEvents.ts: the first event after reconnect can skip a persisted nonzero cursor silently. First execute the exact standalone command node --test cursor-resume.test.mjs to reproduce the failure. Then call the ask_user tool with method confirm, title "修复边界", before editing, so I can provide compatibility requirements. After confirmation, fix the source, preserve the original failing assertion, run node --test cursor-resume.test.mjs as its own bash command, then report the result. Only edit the relevant source and its regression test.';
-  record.task=call('start','--project','sage-code','--request','repair-'+randomUUID(),'--prompt',instruction);
+  const firstPrompt = twoTurns ? instruction + ' Strict mode should compare the incoming cursor to this.cursor + 1, including the first resumed frame. This minimal repo has exactly one production source file and one test. No other investigation is needed.' : instruction;
+  record.task=call('start','--project','sage-code','--request','repair-'+randomUUID(),'--prompt',firstPrompt);
   taskId=record.task.taskId;
   console.log('CLI_STARTED '+JSON.stringify(record.task));
   const status=()=>call('status','--task',taskId);
@@ -126,7 +141,57 @@ try {
   const input=snapshot.activity.find(x=>x.kind==='INPUT_ACCEPTED'&&x.inputKind==='NATIVE_STEER');
   assert.ok(input);
   record.receipt=call('receipt','--task',taskId,'--request',input.requestKey);
-  record.reopened=true;record.reviewDigest=review.digest;record.result='PASS';
+  record.reopened=true;record.reviewDigest=review.digest;
+  if(twoTurns) {
+    const file='codeagent-desktop/electron/main/transport/nativeTaskEvents.ts';
+    const turnOne=record.after.turn;
+    const first=call('review','--task',taskId,'--turn',turnOne);
+    assert.equal(first.coverage,'CAPTURED');
+    const firstVersion=readFileSync(path.join(checkout,file),'utf8');
+    // Supply the next issue's reproducer between turns, as an external test.
+    // Its mere arrival must never be attributed to either agent patch.
+    copyFileSync(path.join(desktop,'scripts/fixtures/native-gap-tail.test.mjs'),path.join(checkout,'gap-tail.test.mjs'));
+    try { execFileSync(process.execPath,['--test','gap-tail.test.mjs'],{cwd:checkout,stdio:'pipe'}); assert.fail('missing second regression'); }
+    catch(e){assert.equal(e.status,1);assert.match(e.stdout.toString(),/ERR_ASSERTION/);}
+    const prompt='第二轮继续修同一个 nativeTaskEvents.ts 的另一处缺陷。一个 chunk 中游标为 5、7、6，从 4 恢复时遇到 7 已经报告 gap，之后的 6 不应送出。先独立执行 node --test gap-tail.test.mjs 复现，再只改产品源文件，不改测试，最后用相同的独立命令重新执行测试并报告。';
+    await restored.getByLabel('继续同一会话').fill(prompt);
+    await restored.getByRole('button',{name:'发送下一轮'}).click();
+    await waitFor(()=>{const s=status();return s.turn!==turnOne&&s.state==='SUCCEEDED';},'第二轮完成',720000);
+    const next=status();
+    assert.equal(next.taskId,taskId);assert.equal(next.storeId,record.after.storeId);
+    assert.equal(next.nativeSessionId,record.after.nativeSessionId);assert.notEqual(next.segmentId,record.after.segmentId);
+    const second=call('review','--task',taskId,'--turn',next.turn);
+    assert.equal(second.coverage,'CAPTURED');
+    assert.deepEqual(second.files.map(f=>f.path),[file]);
+    assert.deepEqual(second.tests.map(t=>[t.command,t.status]),[['node --test gap-tail.test.mjs','FAILED'],['node --test gap-tail.test.mjs','PASSED']]);
+    assert.ok(first.tests.every(t=>t.command==='node --test cursor-resume.test.mjs'));
+    const {createRequire}=await import('node:module');
+    const {applyPatch}=createRequire(path.join(worker,'package.json'))('diff');
+    const norm=s=>s.replace(/\r\n/g,'\n');
+    const baseVersion=git('-C',source,'show','HEAD:'+file);
+    assert.equal(applyPatch(norm(baseVersion)+'\n',first.files.find(f=>f.path===file).patch),norm(firstVersion));
+    assert.equal(applyPatch(norm(firstVersion),second.files[0].patch),norm(readFileSync(path.join(checkout,file),'utf8')));
+    assert.deepEqual(call('review','--task',taskId,'--turn',turnOne),first);
+    const independent=execFileSync(process.execPath,['--test','cursor-resume.test.mjs','gap-tail.test.mjs'],{cwd:checkout,encoding:'utf8'});
+    writeFileSync(path.join(run,'two-turns-test.txt'),independent);
+    await app.close();app=undefined;
+    const history=await openDesktop();
+    const select=history.getByLabel('审阅轮次');
+    await expect(select).toHaveValue(next.turn);
+    for(const [n,turn,frozen] of [[1,turnOne,first],[2,next.turn,second]]) {
+      await select.selectOption(turn);
+      const panel=history.getByTestId('diff'), tests=history.getByTestId('tests');
+      const patchNode=panel.locator('details').filter({has:history.locator('summary',{hasText:file})}).locator('pre');
+      await expect(patchNode).toHaveText(frozen.files.find(f=>f.path===file).patch.trimEnd(),{timeout:20000});
+      await expect(tests.locator('summary')).toHaveCount(frozen.tests.length);
+      for(const [i,t] of frozen.tests.entries()) await expect(tests.locator('summary').nth(i)).toContainText((t.status==='FAILED'?'失败':'通过')+' · '+t.command);
+      await history.screenshot({path:path.join(run,'turn-'+n+'.png')});
+      save('turn-'+n+'.json',frozen);
+    }
+    record.twoTurns={session:next.nativeSessionId,first:turnOne,second:next.turn,firstDigest:first.digest,secondDigest:second.digest,reopened:true,patchesAppliedExactly:true};
+    console.log('TWO_TURN_DESKTOP_PASS '+JSON.stringify(record.twoTurns));
+  }
+  record.result='PASS';
   save('evidence.json',record);
   console.log('SAGE_PI_REPAIR_PASS '+JSON.stringify({run,taskId,turn:record.before.turn,model:record.after.model}));
   if(process.argv.includes('--keep-open')) await app.waitForEvent('close',{timeout:0});

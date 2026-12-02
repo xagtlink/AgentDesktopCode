@@ -40,7 +40,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     return {selected,items:page.items};
   });
   handle('snapshot',(task)=>json('tasks/'+id(task)+'/workbench-view'));
-  handle('review',(task)=>json('tasks/'+id(task)+'/workspace-review'));
+  handle('review',(task,turn)=>json('tasks/'+id(task)+'/workspace-review'+(turn==null?'':'?turn='+id(turn))));
   handle('watch',(task,cursor)=>{
     const taskId=id(task);
     if (!Number.isSafeInteger(cursor)||cursor<0) throw new Error('无效游标');
@@ -76,7 +76,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
       return compact(await json(base+'/input-requests/'+id(input.question)+'/responses',{...guard,requestKey,response:{value:input.answer}}));
     }
     if(typeof input.text!=='string'||!input.text.trim()||Buffer.byteLength(input.text)>16384)throw new Error('补充内容为空或过长');
-    return compact(await json(base+'/messages',{...guard,requestKey,kind:'NATIVE_STEER',content:input.text}));
+    return compact(await json(base+'/messages',{...guard,requestKey,kind:input.intent==='followUp'?'NATIVE_FOLLOW_UP':'NATIVE_STEER',content:input.text}));
   });
   app.once('before-quit',()=>{subscription++;stream?.stop();});
 }

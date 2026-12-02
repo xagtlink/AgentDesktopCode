@@ -8,9 +8,11 @@
 npm run start:pi -- --pi-task=$($task.taskId) --pi-store=$($task.storeId)
 ```
 
-工作台左栏选任务，中栏看实时工具记录、补充当前轮和答复 Pi 的问题，右栏在任务完成后显示相对任务起点的 Git 补丁与本轮实际执行的测试。关闭窗口后，独立启动的 Pi Host 继续运行。
+工作台左栏选任务，中栏看实时工具记录、补充当前轮和答复 Pi 的问题，右栏在任务完成后显示该轮的文件补丁与本轮实际执行的测试。关闭窗口后，独立启动的 Pi Host 继续运行。
 
 要复验真实修复，先构建桌面端和 Pi Worker，在本目录加载中央模型环境，设置 `SAGE_PI_WORKER_ROOT` 指向 Worker 仓库中已构建的 `pi` 目录，然后运行 `node scripts/sage-pi-direct-repair-e2e.mjs --keep-open`。脚本在独立检出中复现游标缺口，通过真实 Electron 窗口补充兼容要求，独立执行回归测试，再关窗重开核对结果。输出中的 `REPAIR_DIRECTORY` 是本次截图、补丁和测试日志的位置。
+
+在 Pi 完成一轮后，输入框会切换为「继续同一会话」。右栏「审阅轮次」可切换各轮独立保存的补丁和测试命令；再次打开任务仍可审阅历史。要实测两轮连续修改同一源码文件，运行 `node scripts/sage-pi-direct-repair-e2e.mjs --two-turns --keep-open`。两轮用不同的测试命令，验收还会把每份补丁分别应用到该轮起始源码，与磁盘结果逐字比较。
 
 ## Sage Code（Windows）
 
