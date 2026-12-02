@@ -191,6 +191,10 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
     {railOpen && <button className="rail-scrim" aria-label="收起导航" onClick={() => setRailOpen(false)}/>}
     <aside className="link-rail" id="workspace-navigation">
       <div className="brand"><span aria-hidden="true"></span>Sage Code</div>
+      <button className="search-toggle" onClick={async () => {
+        try { const reply = await window.agentLink.openCloudDevelopment(); if (!reply.ok) setWindowError(errorText(reply.error)); }
+        catch { setWindowError('无法打开云开发工作区。'); }
+      }}><Icon name="folder"/>云开发</button>
       <button className="search-toggle" onClick={() => setSearchOpen(true)}><Icon name="search"/>搜索工作台<kbd>Ctrl K</kbd></button>
       <div className="rail-scroll">
         <div className="section-label">Agent</div>

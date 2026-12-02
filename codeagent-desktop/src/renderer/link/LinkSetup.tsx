@@ -87,6 +87,10 @@ export function LinkSetup({stage,detail,instance}:Props) {
       {(missing || install.data === true) && <button type="button" disabled={busy} onClick={() => void open()}>
         {missing ? '查看官方下载页' : '打开 Agent Link'}
       </button>}
+      {stage === 'disconnected' && <button type="button" onClick={async () => {
+        try { const reply = await window.agentLink.openCloudDevelopment(); if (!reply.ok) setMessage(errorText(reply.error)); }
+        catch { setMessage('无法打开云开发工作区。'); }
+      }}>打开云开发</button>}
       <button type="button" onClick={() => { setMessage(''); void refresh(); }}>重新连接</button>
     </div>
   </section>;

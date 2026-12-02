@@ -3096,6 +3096,35 @@ void app.whenReady().then(() => {
     const terminals = new TerminalWindows(ops);
     app.once('before-quit',()=>terminals.dispose());
     const workbenchGit = new WorkbenchGit(() => ops.catalog());
+    let cloudWindow: BrowserWindow | null = null;
+    const cloudUrl = 'https://api.steercrew.com/api/daily/v1/cloud-dev/';
+    async function openCloudDevelopment() {
+      if (cloudWindow && !cloudWindow.isDestroyed()) {
+        cloudWindow.show();
+        cloudWindow.focus();
+        return true;
+      }
+      const win = new BrowserWindow({ width: 1000, height: 780, title: 'Sage Pi 云开发',
+        webPreferences: { partition: 'persist:sage-cloud-dev', contextIsolation: true,
+          sandbox: true, nodeIntegration: false, webviewTag: false } });
+      cloudWindow = win;
+      win.on('closed', () => { if (cloudWindow === win) cloudWindow = null; });
+      const contents = win.webContents;
+      contents.session.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
+      contents.session.setPermissionCheckHandler(() => false);
+      const allowPortal = (event: { preventDefault(): void }, url: string) => {
+        if (url.split('#')[0] !== cloudUrl) event.preventDefault();
+      };
+      contents.on('will-navigate', allowPortal);
+      contents.on('will-redirect', allowPortal);
+      contents.setWindowOpenHandler(({ url }) => {
+        if (/^https:\/\/github\.com\/(?:login\/device|[\w.-]+\/[\w.-]+\/pull\/\d+)$/.test(url)) void shell.openExternal(url);
+        return { action: 'deny' };
+      });
+      try { await win.loadURL(cloudUrl); }
+      catch (error) { if (!win.isDestroyed()) win.close(); throw error; }
+      return true;
+    }
     const routes = {
       'link/approval-phones': (value:unknown) => ops.approvalPhones(value),
       'link/share-approval': (value:unknown) => ops.shareApproval(value),
@@ -3116,6 +3145,7 @@ void app.whenReady().then(() => {
         if (await shell.openPath(linkComponent('AgentLink.exe'))) throw new Error('LINK_OPEN_FAILED');
         return true;
       },
+      'link/cloud-development': openCloudDevelopment,
       'link/downloads': async () => {
         await shell.openExternal('https://steercrew.com/downloads');
         return true;
