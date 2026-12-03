@@ -14,6 +14,7 @@ import { localDictation } from './link/dictation';
 import { readUsageTrend } from './link/usageTrend';
 import { LinkOperations, linkResult } from './link/operations';
 import { WorkbenchGit } from './link/workbenchGit';
+import { attachCloudCheckpointFiles } from './cloudCheckpointFiles';
 import type { GitTarget, GitDiffRequest, GitWriteRequest } from '../shared/workbenchGit';
 /**
  * Electron main entry (EW2): secure shell + service supervisor wiring.
@@ -3108,10 +3109,12 @@ void app.whenReady().then(() => {
       }
       const win = new BrowserWindow({ width: 1000, height: 780, title: 'Sage Pi 云开发',
         webPreferences: { partition: 'persist:sage-cloud-dev', contextIsolation: true,
-          sandbox: true, nodeIntegration: false, webviewTag: false } });
+          sandbox: true, nodeIntegration: false, webviewTag: false,
+          preload: path.join(__dirname, '../preload/cloudCheckpointPreload.js') } });
       cloudWindow = win;
       win.on('closed', () => { if (cloudWindow === win) cloudWindow = null; });
       const contents = win.webContents;
+      attachCloudCheckpointFiles(win, cloudUrl);
       contents.session.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
       contents.session.setPermissionCheckHandler(() => false);
       const allowPortal = (event: { preventDefault(): void }, url: string) => {
