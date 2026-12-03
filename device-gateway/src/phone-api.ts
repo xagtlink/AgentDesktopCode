@@ -643,6 +643,21 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
     return screenProxy(ctx, 'GET', '/frame');
   }
+  if (path === '/personal/v1/screen/status' && method === 'GET') {
+    if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    return screenProxy(ctx, 'GET', '/status');
+  }
+  if (path === '/personal/v1/screen/awake') {
+    if (method === 'GET') {
+      if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      return screenProxy(ctx, 'GET', '/awake');
+    }
+    if (method === 'POST') {
+      if (!actions.has('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+      if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
+      return screenProxy(ctx, 'POST', '/awake', req.rawBody);
+    }
+  }
   if (path === '/personal/v1/screen/input' && method === 'POST') {
     if (!actions.has('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
     if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
