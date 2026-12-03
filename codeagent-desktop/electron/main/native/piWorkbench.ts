@@ -1,4 +1,5 @@
 import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import {randomUUID} from 'node:crypto';
 import { NativeTaskEventClient } from '../transport/nativeTaskEvents';
 import type { PiAction, PiPush } from '../../shared/piWorkbench';
 
@@ -40,6 +41,33 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     return {selected,items:page.items};
   });
   handle('snapshot',(task)=>json('tasks/'+id(task)+'/workbench-view'));
+  const client=randomUUID();
+  handle('surfaces',task=>json('tasks/'+id(task)+'/surfaces?client='+client));
+  handle('windows',task=>json('tasks/'+id(task)+'/surface-windows'));
+  handle('surface-action',(task,key,action)=>json('tasks/'+id(task)+'/surfaces',{...action,client,requestKey:id(key)}));
+  let frames:AbortController|undefined;
+  handle('frames',async(task,session)=>{
+    frames?.abort();frames=undefined;
+    if(session==null)return;
+    const controller=frames=new AbortController();
+    const response=await connect('tasks/'+id(task)+'/surface-frames?session='+id(session),{signal:controller.signal});
+    if(!response.ok || !response.body)throw Error('页面画面不可用');
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    const emit=(data:object)=>{const w=window();if(frames===controller&&w&&!w.isDestroyed())w.webContents.send('pi/frame',{task,session,...data});};
+    void (async()=>{
+      let buffer='';
+      try{
+        for(;;){
+          const chunk=await reader.read();if(chunk.done)break;
+          buffer+=decoder.decode(chunk.value,{stream:true});
+          if(buffer.length>4_000_000)throw Error('FRAME_TOO_LARGE');
+          const parts=buffer.split('\n');buffer=parts.pop()!;
+          const jpeg=parts.at(-1);if(jpeg)emit({jpeg});
+        }
+      }catch{/* Closing a tab aborts its frame subscription. */}
+      finally{emit({closed:true});reader.releaseLock();}
+    })();
+  });
   handle('review',(task,turn)=>json('tasks/'+id(task)+'/workspace-review'+(turn==null?'':'?turn='+id(turn))));
   handle('watch',(task,cursor)=>{
     const taskId=id(task);
@@ -57,7 +85,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
           if(frame.type==='OUTPUT_DELTA' && typeof payload?.delta==='string') deltas.push({cursor:frame.cursor,text:payload.delta});
           else if(frame.type!=='THINKING_DELTA') refresh=true;
         }
-        if(deltas.length||refresh) emit({taskId,deltas,refresh});
+        if(deltas.length||refresh) emit({taskId,deltas,refresh,surfaceChanged:frames.some(frame=>frame.type==='SURFACE_ACTION'||frame.type==='SURFACE_CLOSED')});
       },
       onStatus:status=>emit({taskId,status}),
       onResync:()=>emit({taskId,status:'RESYNC',refresh:true}),
@@ -78,5 +106,5 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     if(typeof input.text!=='string'||!input.text.trim()||Buffer.byteLength(input.text)>16384)throw new Error('补充内容为空或过长');
     return compact(await json(base+'/messages',{...guard,requestKey,kind:input.intent==='followUp'?'NATIVE_FOLLOW_UP':'NATIVE_STEER',content:input.text,reviewAnchor:input.reviewAnchor}));
   });
-  app.once('before-quit',()=>{subscription++;stream?.stop();});
+  app.once('before-quit',()=>{subscription++;stream?.stop();frames?.abort();});
 }

@@ -2,6 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { PiApi, PiPush } from '../shared/piWorkbench';
 const api:PiApi = {
   list:()=>ipcRenderer.invoke('pi/list'),
+  surfaces:task=>ipcRenderer.invoke('pi/surfaces',task),
+  windows:task=>ipcRenderer.invoke('pi/windows',task),
+  surfaceAction:(task,key,action)=>ipcRenderer.invoke('pi/surface-action',task,key,action),
+  frames:(task,session)=>ipcRenderer.invoke('pi/frames',task,session),
+  onFrame(cb){
+    const listener=(_e:unknown,data:Parameters<typeof cb>[0])=>cb(data);
+    ipcRenderer.on('pi/frame',listener);return ()=>{ipcRenderer.off('pi/frame',listener);};
+  },
   snapshot:id=>ipcRenderer.invoke('pi/snapshot', id),
   watch:(id,cursor)=>ipcRenderer.invoke('pi/watch',id,cursor),
   review:(id,turn)=>ipcRenderer.invoke('pi/review',id,turn),

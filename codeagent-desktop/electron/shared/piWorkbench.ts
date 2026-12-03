@@ -4,7 +4,13 @@ export interface PiReviewSummary {
   turn:string; digest:string; coverage:string; files:number; added:number; removed:number;
   paths:string[]; tests:number; latestTest?:string;
 }
+export type SurfaceKind='browser'|'window';
+export interface WindowTarget {pid:number;windowId:string;title:string;appName:string}
+export interface SurfaceInfo {kind:SurfaceKind;session:string;epoch:string;owner:'human'|'pi';mine:boolean;title:string;allowInput:boolean}
+export interface SurfaceObservation extends SurfaceInfo {observation?:string;url?:string;text?:string;elements?:{id:string;role:string;label:string;actionable?:boolean}[]}
+export interface SurfaceAction {kind:SurfaceKind;action:'open'|'close'|'observe'|'click'|'fill'|'point'|'take'|'give';session?:string;epoch?:string;observation?:string;url?:string;target?:WindowTarget;allowInput?:boolean;turn:string;element?:string;text?:string;x?:number;y?:number}
 export interface PiView extends PiGuard {
+  supportsSurfaces?:boolean;
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
   cursor:number; canSteer:boolean; canFollowUp?:boolean; supportsReviewAnchors?:boolean; reviewTurns?:string[]; reviewSummaries?:PiReviewSummary[]; preview:string; messages:{role:string;text:string;turn?:string;reviewAnchor?:PiReviewAnchor}[]; activity:PiActivity[];
   questions:{inputRequestId:string; method:'input'|'confirm'|'select'; title:string; message?:string; options?:string[]}[];
@@ -12,9 +18,14 @@ export interface PiView extends PiGuard {
 export interface PiReviewAnchor {taskId:string; turn:string; digest:string; path:string; side:'old'|'new'; line:number}
 export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:string; baseline:string; endTree?:string; digest:string; bounded:boolean;
   files:{path:string;patch:string;status:string}[]; tests:{id:string;command:string;status:string;output:string}[]}
-export interface PiPush {taskId:string; status?:string; refresh?:boolean; deltas?:{cursor:number;text:string}[]}
+export interface PiPush {taskId:string; status?:string; refresh?:boolean; surfaceChanged?:boolean; deltas?:{cursor:number;text:string}[]}
 export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; reviewAnchor?:PiReviewAnchor; intent?:'followUp'|'steer'; question?:string; answer?:string|boolean}
 export interface PiApi {
+  surfaces(task:string):Promise<SurfaceInfo[]>;
+  windows(task:string):Promise<WindowTarget[]>;
+  surfaceAction(task:string,request:string,action:SurfaceAction):Promise<SurfaceObservation>;
+  frames(task:string,session:string|null):Promise<void>;
+  onFrame(cb:(frame:{task:string;session:string;jpeg?:string;closed?:boolean})=>void):()=>void;
   list():Promise<{selected?:string;items:{taskId:string;projectId:string;state:string}[]}>;
   snapshot(taskId:string):Promise<PiView>;
   watch(taskId:string,cursor:number):Promise<void>;

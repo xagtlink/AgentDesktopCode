@@ -4,6 +4,7 @@ import type { PiApi, PiAction, PiView } from '../../../electron/shared/piWorkben
 import {Icon} from '../app/Icon';
 import {ReviewPane,restoreSelection,type Location,type ReviewQuote,type Selection} from './ReviewPane';
 import {TurnTranscript} from './TurnTranscript';
+import {SurfacePane} from './SurfacePane';
 import './style.css';
 
 declare global { interface Window { sagePi:PiApi } }
@@ -49,7 +50,8 @@ function Thread({taskId}:{taskId:string}) {
     setChosen({key,value});
     try {if(key)localStorage.setItem(key,JSON.stringify(value));} catch { /* Optional UI preferences. */ }
   },[key]);
-  const open=useCallback((turn:string,path?:string,location?:Location)=>choose({scope:'turn',turn,file:path || null,location}),[choose]);
+  const [pane,setPane]=useState<'diff'|'browser'|'window'>('diff');
+  const open=useCallback((turn:string,path?:string,location?:Location)=>{setPane('diff');choose({scope:'turn',turn,file:path || null,location});},[choose]);
   const input=useRef<HTMLTextAreaElement>(null);
   const transcript=useRef<HTMLDivElement>(null);
   const followTail=useRef(true);
@@ -169,7 +171,9 @@ function Thread({taskId}:{taskId:string}) {
       {view?.reason&&<p>{view.reason}</p>}{error&&<p role="alert">{error} <button onClick={()=>update(n=>n+1)}>重连</button></p>}
       </div>
     </main>
-    {view && <ReviewPane api={api} view={view} selection={selection} choose={choose} onQuote={!busy&&(view.canSteer||view.canFollowUp)?quote:undefined}/>}
+    {view && <div className="workpane">{view.supportsSurfaces && <nav aria-label="工作区面板">{(['diff','browser','window'] as const).map((p,i)=><button key={p} aria-pressed={pane===p} onClick={()=>setPane(p)}>{['Diff','浏览器','原生窗口'][i]}</button>)}</nav>}
+      {pane==='diff' || !view.supportsSurfaces ? <ReviewPane api={api} view={view} selection={selection} choose={choose} onQuote={!busy&&(view.canSteer||view.canFollowUp)?quote:undefined}/> : <SurfacePane key={pane} api={api} task={taskId} turn={view.targetCommandId} kind={pane}/>}
+    </div>}
 
   </>;
 }
