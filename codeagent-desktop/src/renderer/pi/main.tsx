@@ -59,6 +59,19 @@ function App() {
   </div>;
 }
 
+interface QueueSubmission {
+  action: PiAction & { intent: 'enqueue'; text: string };
+  confirmed: boolean;
+}
+
+function readQueueSubmission(key: string, taskId: string): QueueSubmission | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null') as QueueSubmission | null;
+    return saved?.action?.taskId === taskId && saved.action.intent === 'enqueue' && typeof saved.action.text === 'string'
+      && typeof saved.action.requestId === 'string' ? saved : null;
+  } catch { return null; }
+}
+
 function Thread({taskId,store}:{taskId:string;store:string}) {
   const [view,setView]=useState<PiView|null>(null);
   const [preview,setPreview]=useState('');
@@ -84,10 +97,18 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
   const [reviewError,setReviewError]=useState('');
   const uncertain=useRef<PiAction|null>(null);
   const [answer,setAnswer]=useState('');
-  const [receipt,setReceipt]=useState('');
+  const queueKey = 'sage.pi.queue-submission/'+store+'/'+taskId;
+  const [queueSubmission,setQueueSubmission] = useState(() => readQueueSubmission(queueKey,taskId));
+  const [receipt,setReceipt]=useState(queueSubmission?'待核对':'');
   const [busy,setBusy]=useState(false);
   const [revision,update]=useState(0);
-  const receiptRef=useRef('');
+  const receiptRef=useRef(queueSubmission?.action.requestId || '');
+  const recoveredDraft = queueSubmission && !queueSubmission.confirmed && queueSubmission.action.text === draft && !reference;
+  function saveQueueSubmission(value: QueueSubmission | null) {
+    if (value) localStorage.setItem(queueKey, JSON.stringify(value));
+    else localStorage.removeItem(queueKey);
+    setQueueSubmission(value);
+  }
   useEffect(()=>{
     let live=true, reading=false, dirty=true, subscribe=true, cursor=0;
     let tail:{cursor:number;text:string}[]=[];
@@ -109,8 +130,13 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
           setView(snapshot);setPreview((snapshot.preview+tail.map(d=>d.text).join('')).slice(-12000));setError('');
           if(subscribe) {subscribe=false;await api.watch(taskId,cursor);}
           if(receiptRef.current) {
-            const op=await api.receipt(taskId,receiptRef.current);
-            if(live)setReceipt(labels[op.state]||op.state);
+            const requestKey = receiptRef.current;
+            try {
+              const op=await api.receipt(taskId,requestKey);
+              if(live && receiptRef.current===requestKey)setReceipt(labels[op.state]||op.state);
+            } catch {
+              if(live && receiptRef.current===requestKey)setReceipt('待核对');
+            }
           }
         }
       } catch(e){if(live)setError(errorText(e));}
@@ -143,14 +169,27 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
     if (!value.anchor) setDraft(text=>(text?text+'\n\n':'')+value.label+'（文本摘录）\n> '+value.text+'\n');
     requestAnimationFrame(()=>input.current?.focus());
   },[]);
-  async function submit(question?:string,value?:string|boolean,intent:PiAction['intent']=view?.canFollowUp?'followUp':'steer') {
+  async function submit(question?:string,value?:string|boolean,intent:PiAction['intent']=view?.canFollowUp?'followUp':'steer',retry?:QueueSubmission['action']) {
     if(!view||busy)return;
     const {generation,nativeSessionId,nativeTurnId,targetCommandId}=view;
     const previous=uncertain.current;
-    const action:PiAction=!question && previous && previous.intent===intent && previous.text===draft && previous.reviewAnchor===reference?.anchor
+    const recovered = !question && intent!=='stop' && recoveredDraft ? queueSubmission.action : undefined;
+    const retryExisting = retry || recovered;
+    const action:PiAction = retryExisting ?? (!question && previous && previous.intent===intent && previous.text===draft && previous.reviewAnchor===reference?.anchor
       ? previous : {taskId,guard:{generation,nativeSessionId,nativeTurnId,targetCommandId},requestId:crypto.randomUUID(),
-          ...(question?{question,answer:value}:{text:draft,reviewAnchor:reference?.anchor,intent})};
+          ...(question?{question,answer:value}:{text:draft,reviewAnchor:reference?.anchor,intent})});
     const {requestId}=action;
+    const queuedAction = action.intent==='enqueue' && typeof action.text==='string'
+      ? {...action,intent:'enqueue' as const,text:action.text} : null;
+    if (queuedAction && !retryExisting) {
+      try {
+        // The request key and original turn guard must survive before the host can accept the request.
+        saveQueueSubmission({action:queuedAction,confirmed:false});
+      } catch {
+        setError('无法保存排队请求，请检查桌面存储后重试。');
+        return;
+      }
+    }
     setBusy(true);setError('');
     if(!question){setReceipt('已提交');setReviewError('');receiptRef.current='';}
     try {
@@ -168,12 +207,28 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
         if(!question && rejected){
           uncertain.current=null;
           setReceipt('未发送');
+          if(queuedAction)saveQueueSubmission(null);
           setReviewError('Pi 未受理此操作（'+rejected+'），请核对当前任务状态。');
           return;
         }
-        try{op=await api.receipt(taskId,requestId);}catch{if(!question)uncertain.current=action;throw e;}
+        try{op=await api.receipt(taskId,requestId);}catch{
+          if(!question) {
+            if(queuedAction)receiptRef.current=requestId;
+            else uncertain.current=action;
+          }
+          throw e;
+        }
       }
-      if(!question){uncertain.current=null;receiptRef.current=requestId;setReceipt(labels[op.state]||op.state);if(intent!=='stop'){setDraft('');setReference(null);}}
+      if(!question){
+        uncertain.current=null;receiptRef.current=requestId;setReceipt(labels[op.state]||op.state);
+        if(queuedAction) {
+          if(draft===queuedAction.text) {
+            localStorage.removeItem(draftKey);
+            setDraft('');
+          }
+          saveQueueSubmission({action:queuedAction,confirmed:true});
+        } else if(intent!=='stop') {setDraft('');setReference(null);}
+      }
       setAnswer('');
     } catch(e){setError(errorText(e));if(!question)setReceipt('待核对');}
     finally{setBusy(false);update(n=>n+1);}
@@ -195,7 +250,7 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
           <button type="button" aria-label="移除引用" disabled={busy} onClick={()=>{setReference(null);setReviewError('');}}>移除</button><code>{reference.text}</code></div>}
         {reviewError && <div className="review-error" role="alert">{reviewError} {reference && <button type="button" onClick={()=>choose({scope:'turn',turn:null,file:reference.anchor?.path ?? null})}>查看最新一轮</button>}</div>}
         <textarea ref={input} rows={2} id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={busy||(!view?.canSteer&&!view?.canFollowUp)}/>
-        <button className="primary" disabled={busy||(!view?.canSteer&&!view?.canFollowUp)||!draft.trim()}>{view?.canFollowUp?'发送下一轮':'发送纠偏'}</button> {view?.canSteer&&<button type="button" disabled={busy||!draft.trim()||!!reference} onClick={()=>void submit(undefined,undefined,'enqueue')}>排入下一轮</button>} {view?.canStop&&<button type="button" disabled={busy} onClick={()=>void submit(undefined,undefined,'stop')}>停止运行</button>} <span role="status" data-testid="receipt">{receipt}</span></form>
+        <button className="primary" disabled={busy||!!recoveredDraft||(!view?.canSteer&&!view?.canFollowUp)||!draft.trim()}>{view?.canFollowUp?'发送下一轮':'发送纠偏'}</button> {view?.canSteer&&<button type="button" disabled={busy||!draft.trim()||!!reference} onClick={()=>void submit(undefined,undefined,'enqueue')}>排入下一轮</button>} {view?.canStop&&<button type="button" disabled={busy} onClick={()=>void submit(undefined,undefined,'stop')}>停止运行</button>} {queueSubmission&&!queueSubmission.confirmed&&(!recoveredDraft||!view?.canSteer)&&<button type="button" disabled={busy||!view} onClick={()=>void submit(undefined,undefined,'enqueue',queueSubmission.action)}>核对排队回执</button>} <span role="status" data-testid="receipt">{receipt}</span></form>
       <details className="identity"><summary>会话信息 · {status}</summary><code data-testid="identity">{JSON.stringify({taskId,storeId:view?.storeId,turn:view?.targetCommandId,segment:view?.segmentId,session:view?.nativeSessionId,model:view?.model},null,2)}</code></details>
       {view?.reason&&<p>{view.reason}</p>}{error&&<p role="alert">{error} <button onClick={()=>update(n=>n+1)}>重连</button></p>}
       </div>
