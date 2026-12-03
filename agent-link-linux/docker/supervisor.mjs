@@ -166,6 +166,8 @@ process.on('SIGINT', stopAll);
 const piMain = '/app/pi/dist/host/main.js';
 const workerEnv = {
   ...(process.env.SAGE_PI_CLOUD_DEV === '1' ? { SAGE_PI_CLOUD_DEV: '1' } : {}),
+  ...(process.env.SAGE_PI_CLOUD_DEV === '1' && process.env.SAGE_CLOUD_DEV_EFFORT
+    ? { SAGE_CLOUD_DEV_EFFORT: process.env.SAGE_CLOUD_DEV_EFFORT } : {}),
   WORKER_LOCAL_TOKEN: workerToken,
   MODEL_BASE_URL: modelBase,
   MODEL_API_KEY: modelKey ?? '',
