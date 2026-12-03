@@ -6,9 +6,10 @@ export interface PiReviewSummary {
 }
 export type SurfaceKind='browser'|'window';
 export interface WindowTarget {pid:number;windowId:string;title:string;appName:string}
-export interface SurfaceInfo {kind:SurfaceKind;session:string;epoch:string;owner:'human'|'pi';mine:boolean;title:string;allowInput:boolean}
+export interface BrowserLocation {execution?:'local'|'aio';environmentId?:string;snapshotDigest?:string;image?:string}
+export interface SurfaceInfo extends BrowserLocation {kind:SurfaceKind;session:string;epoch:string;owner:'human'|'pi';mine:boolean;title:string;allowInput:boolean}
 export interface SurfaceObservation extends SurfaceInfo {observation?:string;url?:string;text?:string;elements?:{id:string;role:string;label:string;actionable?:boolean}[]}
-export interface SurfaceAction {kind:SurfaceKind;action:'open'|'close'|'observe'|'click'|'fill'|'point'|'take'|'give';session?:string;epoch?:string;observation?:string;url?:string;target?:WindowTarget;allowInput?:boolean;turn:string;element?:string;text?:string;x?:number;y?:number}
+export interface SurfaceAction {kind:SurfaceKind;action:'open'|'close'|'observe'|'click'|'fill'|'point'|'take'|'give';execution?:'local'|'aio';previewDir?:string;session?:string;epoch?:string;observation?:string;url?:string;target?:WindowTarget;allowInput?:boolean;turn:string;element?:string;text?:string;x?:number;y?:number}
 export interface PiView extends PiGuard {
   supportsSurfaces?:boolean;
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;

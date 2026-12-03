@@ -20,8 +20,8 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     if (!token) throw new Error('缺少本机 Pi 连接凭据');
     return fetch(endpoint.origin+'/local/v1/'+path,{...init,redirect:'error',headers:{authorization:'Bearer '+token,...(store ? {'x-worker-local-store':store} : {}),...init.headers}});
   }
-  async function json(path:string, body?:Record<string,unknown>) {
-    const r = await connect(path,{method:body?'POST':'GET',signal:AbortSignal.timeout(20000),
+  async function json(path:string, body?:Record<string,unknown>,timeout=20000) {
+    const r = await connect(path,{method:body?'POST':'GET',signal:AbortSignal.timeout(timeout),
       headers:body?{'content-type':'application/json','idempotency-key':String(body.requestKey)}:undefined,body:body?JSON.stringify(body):undefined});
     const data = await r.json() as Record<string, any>;
     if (!r.ok) throw new Error((body && r.status>=400 && r.status<500?'PI_REJECTED ':'')+String(data.code || r.status));
@@ -44,7 +44,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
   const client=randomUUID();
   handle('surfaces',task=>json('tasks/'+id(task)+'/surfaces?client='+client));
   handle('windows',task=>json('tasks/'+id(task)+'/surface-windows'));
-  handle('surface-action',(task,key,action)=>json('tasks/'+id(task)+'/surfaces',{...action,client,requestKey:id(key)}));
+  handle('surface-action',(task,key,action)=>json('tasks/'+id(task)+'/surfaces',{...action,client,requestKey:id(key)},action.action==='open'&&action.execution==='aio'?240000:20000));
   let frames:AbortController|undefined;
   handle('frames',async(task,session)=>{
     frames?.abort();frames=undefined;

@@ -10,6 +10,8 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {_electron,expect} from '@playwright/test';
 import electron from 'electron';
+import {browserPrompt,counterPage,exerciseBrowserLocations} from './fixtures/aio-browser.mjs';
+const aio=process.argv.includes('--aio');
 
 const desktop=resolve(dirname(fileURLToPath(import.meta.url)),'..'),worker=process.env.SAGE_PI_WORKER_ROOT;
 if(process.platform!=='win32'||!worker||!process.env.MODEL_NAME||!process.env.MODEL_API_KEY)throw Error('Windows, a built Pi worker and the central model environment are required');
@@ -24,18 +26,21 @@ for(const [k,v] of Object.entries(process.env))if(k.startsWith('LLM_HEADER_'))ho
 const program=join(worker,'dist/host/main.js'),cli=join(worker,'dist/host/task-cli.js');
 mkdirSync(repo);
 function git(...args){execFileSync('git',args,{cwd:repo,stdio:'ignore',windowsHide:true});}
-git('init','-q');writeFileSync(join(repo,'README.md'),'Sage surface acceptance\n');git('add','.');
+git('init','-q');writeFileSync(join(repo,'README.md'),'Sage surface acceptance\n');
+if(aio){mkdirSync(join(repo,'site'));writeFileSync(join(repo,'site','index.html'),counterPage('aio'));}
+git('add','.');
 git('-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','-qm','Local acceptance fixture');
 execFileSync(process.execPath,[program,'init','--state',state,'--project',repo,'--project-id','surfaces'],{cwd:worker,env:hostEnv,stdio:'ignore'});
 let webCount=0;
 const web=createServer((req,res)=>{
   if(req.method==='POST'&&req.url==='/increment'){res.end(String(++webCount));return;}
+  if(aio){res.setHeader('Content-Type','text/html; charset=utf-8');res.end(counterPage('local'));return;}
   res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<title>Sage counter</title><button onclick="increment()">Increment web</button><output>Web count 0</output><script>async function increment(){document.querySelector("output").textContent="Web count "+await(await fetch("/increment",{method:"POST"})).text()}</script>');
 });
 await new Promise(done=>web.listen(0,'127.0.0.1',done));
-const fixtures=[0,1].map(i=>spawn('powershell.exe',['-NoProfile','-STA','-File',join(desktop,'scripts/fixtures/surface-window.ps1')],{windowsHide:true,env:{...base,SAGE_FIXTURE_TITLE:title,SAGE_FIXTURE_RESULT:join(run,'count-'+i)},stdio:'ignore'}));
+const fixtures=(aio?[]:[0,1]).map(i=>spawn('powershell.exe',['-NoProfile','-STA','-File',join(desktop,'scripts/fixtures/surface-window.ps1')],{windowsHide:true,env:{...base,SAGE_FIXTURE_TITLE:title,SAGE_FIXTURE_RESULT:join(run,'count-'+i)},stdio:'ignore'}));
 const host=spawn(process.execPath,[program,'serve','--state',state,'--discovery','standalone','--task-deadline-ms','600000'],{cwd:worker,env:hostEnv,windowsHide:true,stdio:['ignore','pipe','ignore']});
-let app,page;
+let app,page,cleanupTaskUrl;
 try{
   const lines=createInterface({input:host.stdout});
   const url=await new Promise((yes,no)=>{
@@ -46,10 +51,15 @@ try{
   lines.close();host.stdout.resume();
   const env={...base,WORKER_LOCAL_TOKEN:token,SAGE_PI_URL:url};
   const prompt='First call ask_user with method confirm and title "Connect fixtures" and wait for permission. After approval use ONLY sage_browser and sage_window, both real surfaces have been shared. On EACH tool: observe, locate the button named Increment web or Increment native respectively, click it exactly once using its element id and the current observation, epoch and session, then observe the updated value. Report both counters. Do not use bash, files or any other tools.';
-  const task=JSON.parse(execFileSync(process.execPath,[cli,'start','--project','surfaces','--request',randomUUID(),'--prompt',prompt,'--json'],{env,cwd:worker,encoding:'utf8'}));
+  const task=JSON.parse(execFileSync(process.execPath,[cli,'start','--project','surfaces','--request',randomUUID(),'--prompt',aio?browserPrompt('local'):prompt,'--json'],{env,cwd:worker,encoding:'utf8'}));
   const taskUrl=url+'/local/v1/tasks/'+task.taskId;
+  cleanupTaskUrl=taskUrl;
   app=await _electron.launch({executablePath:electron,args:[desktop,'--sage-pi','--pi-task='+task.taskId,'--pi-store='+task.storeId],cwd:desktop,env:{...env,CODEAGENT_DESKTOP_PROFILE_ROOT:join(run,'profile'),CODEAGENT_DESKTOP_PROFILE:'surfaces'}});
   page=await app.firstWindow();
+  if(aio){
+    await exerciseBrowserLocations({page,taskUrl,task,auth,run,state,localUrl:'http://127.0.0.1:'+web.address().port});
+  }else await exerciseNativeSurfaces();
+  async function exerciseNativeSurfaces(){
   const button=(name)=>page.getByRole('button',{name,exact:true});
   await button('浏览器').click();
   await page.getByLabel('开发服务地址').fill('http://127.0.0.1:'+web.address().port);
@@ -96,6 +106,7 @@ try{
   const evidence={task:task.taskId,turn:final.targetCommandId,session:final.nativeSessionId,model:final.model,browserCount:webCount,nativeCount:1,otherWindowCount:0,sharingClosed:true,tools:final.activity.filter(e=>e.kind==='TOOL_END').map(e=>({name:e.toolName,error:!!e.isError}))};
   writeFileSync(join(run,'evidence.json'),JSON.stringify(evidence,null,2));
   console.log('SURFACES_PASS '+JSON.stringify(evidence));
+  }
 }catch(e){console.error('FAILED '+e.message);if(page){await page.screenshot({path:join(run,'failure.png'),timeout:5000}).catch(()=>{});console.error('PANEL '+(await page.locator('.surface-pane [role=alert]').allTextContents()).join(' '));}throw e;}
 finally{
   for(const f of fixtures)f.kill();
@@ -103,5 +114,14 @@ finally{
     const fallback=setTimeout(()=>app.process().kill(),5000);
     try{await app.close().catch(()=>{});}finally{clearTimeout(fallback);}
   }
-  host.kill();web.closeAllConnections();web.close();
+  try{
+    if(aio&&cleanupTaskUrl){
+      const get=async path=>(await fetch(cleanupTaskUrl+'/'+path,{headers:auth,signal:AbortSignal.timeout(3000)})).json();
+      const view=await get('workbench-view');
+      for(const surface of await get('surfaces')){
+        await fetch(cleanupTaskUrl+'/surfaces',{method:'POST',headers:{...auth,'content-type':'application/json'},
+          body:JSON.stringify({action:'close',kind:surface.kind,session:surface.session,epoch:surface.epoch,turn:view.targetCommandId,client:'fixture-cleanup',requestKey:randomUUID()}),signal:AbortSignal.timeout(15000)});
+      }
+    }
+  }finally{host.kill();web.closeAllConnections();web.close();}
 }
