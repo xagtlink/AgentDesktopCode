@@ -443,6 +443,32 @@ const logRequest = (req: HttpRequest, out: HttpResponse): void => {
   console.log(JSON.stringify({ listener: 'phone-api', method: req.method, path: req.path, status: out.status, code }));
 };
 
+/** Byte-passing proxy to the host app's loopback screen service. Upstream
+ *  status, content type and body are forwarded as-is so the app's own error
+ *  JSON reaches the phone verbatim; only transport-level failures degrade
+ *  to SCREEN_UNAVAILABLE. */
+const screenProxy = async (ctx: GatewayContext, method: string, tail: string, bytes?: Uint8Array): Promise<HttpResponse> => {
+  const upstream = ctx.config.screenUrl;
+  if (upstream === undefined) fail('SCREEN_UNAVAILABLE', 503);
+  let reply: Response;
+  try {
+    reply = await fetch(upstream + tail, {
+      method,
+      headers: bytes !== undefined ? { 'content-type': 'application/json' } : undefined,
+      body: bytes !== undefined ? Buffer.from(bytes) : undefined,
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    fail('SCREEN_UNAVAILABLE', 503);
+  }
+  return {
+    status: reply.status,
+    body: null,
+    bodyBytes: new Uint8Array(await reply.arrayBuffer()),
+    contentType: reply.headers.get('content-type') ?? 'application/octet-stream',
+  };
+};
+
 const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpResponse> => {
   const { path, method } = req;
   if (path.includes('%') || path.includes('..') || path.includes('//')) fail('INVALID_REQUEST', 400);
@@ -603,7 +629,24 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       capabilities.handoffRecovery = true;
     if (capabilities.handoff && (ctx.nativeLocalHandoffs || capabilities.handoffAcsImport))
       capabilities.handoffTargetSealing = true;
+    capabilities.screen = ctx.config.screenUrl !== undefined;
+    if (capabilities.screen) capabilities.screenInput = actions.has('INTERACT');
     return { status: 200, body: view };
+  }
+
+  // Screen mirror lane — the host app owns capture + injection on a loopback
+  // origin; this listener authenticates and relays bytes untouched (the app's
+  // JSON error codes like SCREEN_CAPTURE_PERMISSION_REQUIRED pass through so
+  // the phone can name the missing TCC grant). OBSERVE reads frames; INTERACT
+  // injects pointer events. Unconfigured → 503.
+  if (path === '/personal/v1/screen/frame' && method === 'GET') {
+    if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    return screenProxy(ctx, 'GET', '/frame');
+  }
+  if (path === '/personal/v1/screen/input' && method === 'POST') {
+    if (!actions.has('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
+    return screenProxy(ctx, 'POST', '/input', req.rawBody);
   }
 
   if (path === '/personal/v1/inbox' && method === 'GET') {

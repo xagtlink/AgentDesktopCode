@@ -238,6 +238,21 @@ export const checkedDailyOrigin = (raw: string | undefined): string | undefined 
   return url.origin;
 };
 
+/** The phone /screen routes proxy raw bytes to this upstream — restrict it to
+ *  loopback so a bad env can never turn the device listener into an open
+ *  outbound relay. */
+export const checkedLoopbackOrigin = (raw: string | undefined, envName: string): string | undefined => {
+  if (raw === undefined) return undefined;
+  let url: URL;
+  try { url = new URL(raw); }
+  catch { return configError('LOOPBACK_ORIGIN_INVALID', envName + ' must be a loopback http origin'); }
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/'
+      || url.protocol !== 'http:' || !['127.0.0.1','localhost','[::1]'].includes(url.hostname)) {
+    return configError('LOOPBACK_ORIGIN_INVALID', envName + ' must be a plain loopback http origin');
+  }
+  return url.origin;
+};
+
 // ---------------------------------------------------------------------------
 // Config assembly.
 // ---------------------------------------------------------------------------
@@ -296,6 +311,8 @@ export interface GatewayBootstrapOptions {
   allowUnlicensedDevelopment?: boolean;
   localCliOnly?: boolean;
   pairingAutoApprove?: boolean;
+  /** Loopback screen-service origin the phone /screen routes proxy to. */
+  screenUrl?: string;
   /** Extra dialable origins (e.g. Tailscale) phones may probe after origin. */
   alternateOrigins?: string[];
 }
@@ -506,6 +523,7 @@ export const readEnvConfig = (): GatewayBootstrapOptions => {
     // Scan-and-pair: a valid invite secret approves immediately; '0' restores
     // the owner decision step for deployments that want explicit consent.
     pairingAutoApprove: env('DEVICE_GATEWAY_PAIRING_AUTO_APPROVE') !== '0',
+    screenUrl: checkedLoopbackOrigin(env('DEVICE_GATEWAY_SCREEN_URL'), 'DEVICE_GATEWAY_SCREEN_URL'),
   };
 };
 
@@ -749,6 +767,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     certificateNames: certInfo.subjectAltNames,
     bindAddress: opts.bind,
     port: opts.port,
+    screenUrl: opts.screenUrl,
     transcriptionReason: 'TRANSCRIPTION_NOT_CONFIGURED',
   };
 
