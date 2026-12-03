@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client';
 import type { PiApi, PiAction, PiView } from '../../../electron/shared/piWorkbench';
 import {Icon} from '../app/Icon';
-import {ReviewPane,restoreSelection,type Selection} from './ReviewPane';
+import {ReviewPane,restoreSelection,type Location,type ReviewQuote,type Selection} from './ReviewPane';
 import {TurnTranscript} from './TurnTranscript';
 import './style.css';
 
@@ -49,11 +49,14 @@ function Thread({taskId}:{taskId:string}) {
     setChosen({key,value});
     try {if(key)localStorage.setItem(key,JSON.stringify(value));} catch { /* Optional UI preferences. */ }
   },[key]);
-  const open=useCallback((turn:string,path?:string)=>choose({scope:'turn',turn,file:path || null}),[choose]);
+  const open=useCallback((turn:string,path?:string,location?:Location)=>choose({scope:'turn',turn,file:path || null,location}),[choose]);
   const input=useRef<HTMLTextAreaElement>(null);
   const transcript=useRef<HTMLDivElement>(null);
   const followTail=useRef(true);
   const [draft,setDraft]=useState('');
+  const [reference,setReference]=useState<ReviewQuote|null>(null);
+  const [reviewError,setReviewError]=useState('');
+  const uncertain=useRef<PiAction|null>(null);
   const [answer,setAnswer]=useState('');
   const [receipt,setReceipt]=useState('');
   const [busy,setBusy]=useState(false);
@@ -103,26 +106,44 @@ function Thread({taskId}:{taskId:string}) {
     const el=transcript.current;
     if(el && followTail.current)el.scrollTop=el.scrollHeight;
   },[view?.cursor,preview]);
-  const quote=useCallback((line:string)=>{
-    const turn=selection.turn ?? view?.targetCommandId;
-    const ordinal=view?.reviewTurns?.indexOf(turn ?? '') ?? -1;
-    const origin=selection.scope==='workspace'?'工作区':ordinal>=0?'第 '+(ordinal+1)+' 轮':'本轮';
-    setDraft(text=>(text?text+'\n\n':'')+origin+' · '+line+'\n');
+  const quote=useCallback((value:ReviewQuote)=>{
+    setReviewError('');
+    setReceipt('');
+    setReference(value.anchor ? value : null);
+    if (!value.anchor) setDraft(text=>(text?text+'\n\n':'')+value.label+'（文本摘录）\n> '+value.text+'\n');
     requestAnimationFrame(()=>input.current?.focus());
-  },[selection.scope,selection.turn,view?.targetCommandId,view?.reviewTurns]);
+  },[]);
   async function submit(question?:string,value?:string|boolean) {
     if(!view||busy)return;
     const {generation,nativeSessionId,nativeTurnId,targetCommandId}=view;
-    const requestId=crypto.randomUUID();
-    const action:PiAction={taskId,guard:{generation,nativeSessionId,nativeTurnId,targetCommandId},requestId,
-      ...(question?{question,answer:value}:{text:draft,intent:view.canFollowUp?'followUp':'steer'})};
+    const previous=uncertain.current;
+    const action:PiAction=!question && previous && previous.text===draft && previous.reviewAnchor===reference?.anchor
+      ? previous : {taskId,guard:{generation,nativeSessionId,nativeTurnId,targetCommandId},requestId:crypto.randomUUID(),
+          ...(question?{question,answer:value}:{text:draft,reviewAnchor:reference?.anchor,intent:view.canFollowUp?'followUp':'steer'})};
+    const {requestId}=action;
     setBusy(true);setError('');
-    if(!question){setReceipt('已提交');receiptRef.current=requestId;}
+    if(!question){setReceipt('已提交');setReviewError('');receiptRef.current='';}
     try {
       let op;
       try {op=await api.submit(action);}
-      catch(e){try{op=await api.receipt(taskId,requestId);}catch{throw e;}}
-      if(!question){setReceipt(labels[op.state]||op.state);setDraft('');}
+      catch(e){
+        const anchorError=errorText(e).match(/\b(REVIEW_ANCHOR_(?:STALE|INVALID|UNAVAILABLE)|TURN_NOT_FOUND)\b/)?.[1];
+        if(!question && action.reviewAnchor && anchorError){
+          uncertain.current=null;
+          setReceipt('未发送');
+          setReviewError(anchorError==='REVIEW_ANCHOR_STALE'?'文件已变化，请重新选择要评论的行。':'无法核验此引用，请重新选择要评论的行。');
+          return;
+        }
+        const rejected=errorText(e).match(/PI_REJECTED ([A-Z0-9_]+)/)?.[1];
+        if(!question && rejected){
+          uncertain.current=null;
+          setReceipt('未发送');
+          setReviewError('Pi 未受理此操作（'+rejected+'），请核对当前任务状态。');
+          return;
+        }
+        try{op=await api.receipt(taskId,requestId);}catch{if(!question)uncertain.current=action;throw e;}
+      }
+      if(!question){uncertain.current=null;receiptRef.current=requestId;setReceipt(labels[op.state]||op.state);setDraft('');setReference(null);}
       setAnswer('');
     } catch(e){setError(errorText(e));if(!question)setReceipt('待核对');}
     finally{setBusy(false);update(n=>n+1);}
@@ -139,13 +160,16 @@ function Thread({taskId}:{taskId:string}) {
         q.method==='select'?(q.options||[]).map(o=><button disabled={busy} key={o} onClick={()=>submit(q.inputRequestId,o)}>{o}</button>):
         <><input aria-label="答复" value={answer} onChange={e=>setAnswer(e.target.value)}/><button disabled={busy||!answer.trim()} onClick={()=>submit(q.inputRequestId,answer)}>提交答复</button></>}</section>)}
       <form onSubmit={e=>{e.preventDefault();void submit();}}><label htmlFor="steer">{view?.canFollowUp?'继续同一会话':'补充当前轮'}</label>
-        <textarea ref={input} rows={2} id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={!view?.canSteer&&!view?.canFollowUp}/>
+        {reference && <div className="review-reference"><span data-testid="review-reference">{reference.label}</span>
+          <button type="button" aria-label="移除引用" disabled={busy} onClick={()=>{setReference(null);setReviewError('');}}>移除</button><code>{reference.text}</code></div>}
+        {reviewError && <div className="review-error" role="alert">{reviewError} {reference && <button type="button" onClick={()=>choose({scope:'turn',turn:null,file:reference.anchor?.path ?? null})}>查看最新一轮</button>}</div>}
+        <textarea ref={input} rows={2} id="steer" value={draft} onChange={e=>setDraft(e.target.value)} disabled={busy||(!view?.canSteer&&!view?.canFollowUp)}/>
         <button className="primary" disabled={busy||(!view?.canSteer&&!view?.canFollowUp)||!draft.trim()}>{view?.canFollowUp?'发送下一轮':'发送纠偏'}</button> <span data-testid="receipt">{receipt}</span></form>
       <details className="identity"><summary>会话信息 · {status}</summary><code data-testid="identity">{JSON.stringify({taskId,storeId:view?.storeId,turn:view?.targetCommandId,segment:view?.segmentId,session:view?.nativeSessionId,model:view?.model},null,2)}</code></details>
       {view?.reason&&<p>{view.reason}</p>}{error&&<p role="alert">{error} <button onClick={()=>update(n=>n+1)}>重连</button></p>}
       </div>
     </main>
-    {view && <ReviewPane api={api} view={view} selection={selection} choose={choose} onQuote={view.canSteer||view.canFollowUp?quote:undefined}/>}
+    {view && <ReviewPane api={api} view={view} selection={selection} choose={choose} onQuote={!busy&&(view.canSteer||view.canFollowUp)?quote:undefined}/>}
 
   </>;
 }

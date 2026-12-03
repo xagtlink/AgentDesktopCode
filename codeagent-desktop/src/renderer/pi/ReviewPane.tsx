@@ -1,9 +1,10 @@
-import {memo,useEffect,useMemo,useState} from 'react';
-import type {PiApi,PiReview,PiView} from '../../../electron/shared/piWorkbench';
+import {memo,useEffect,useMemo,useRef,useState} from 'react';
+import type {PiApi,PiReview,PiReviewAnchor,PiView} from '../../../electron/shared/piWorkbench';
 import {Icon} from '../app/Icon';
 import {parseUnifiedPatch} from '../app/diff/diffParse';
 
-export type Selection = {scope:'turn'|'workspace';turn:string|null;file:string|null};
+export type Location = Pick<PiReviewAnchor,'side'|'line'>;
+export type Selection = {scope:'turn'|'workspace';turn:string|null;file:string|null;location?:Location};
 export const latest:Selection = {scope:'turn',turn:null,file:null};
 export function restoreSelection(key:string):Selection {
   try {
@@ -21,28 +22,33 @@ function remember(key:string,review:PiReview) {
 }
 
 const statusLabel:Record<string,string>={PASSED:'通过',FAILED:'失败',RUNNING:'运行中',WITHHELD:'此文件内容受保护',LIMIT:'变更超出预览范围',UNAVAILABLE:'无法读取此文件的变更'};
-const FilePatch=memo(function FilePatch({file,onQuote}:{file:PiReview['files'][number];onQuote?:(line:string)=>void}) {
+export interface ReviewQuote {label:string; text:string; anchor?:PiReviewAnchor}
+const FilePatch=memo(function FilePatch({file,location,onQuote}:{file:PiReview['files'][number];location?:Location;onQuote?:(side:'old'|'new',line:number,text:string)=>void}) {
+  const selectedLine=useRef<HTMLDivElement>(null);
   const [limit,more]=useState(160);
   const lines=useMemo(()=>{
     const parsed=parseUnifiedPatch(file.patch);
     if (!parsed.some(l=>l.kind==='hunk')) return parsed.filter(l=>l.text);
     return parsed.filter(l=>!['meta','file'].includes(l.kind) || l.text.startsWith('\\'));
   },[file.patch]);
+  const index=useMemo(()=>location ? lines.findIndex(row=>(location.side==='old'?row.oldNo:row.newNo)===location.line) : -1,[lines,location]);
+  const visible=Math.max(limit,index+1);
+  useEffect(()=>{if(index>=0)selectedLine.current?.scrollIntoView({block:'nearest'});},[location,index]);
   if(!file.patch) return <p className="panel-note">{statusLabel[file.status] || file.status}</p>;
   return <div className="patch-scroll" aria-label={'文件差异 '+file.path} tabIndex={0}>
-    <div className="patch-lines">{lines.slice(0,limit).map((line,i)=>{
+    <div className="patch-lines">{lines.slice(0,visible).map((line,i)=>{
       if(line.oldNo===null && line.newNo===null)return <div className="patch-hunk" key={i}>{line.text}</div>;
-      const number=line.newNo ?? line.oldNo;
-      return <div key={i} className={'patch-line '+line.kind} data-kind={line.kind}>
+      const number=(line.newNo ?? line.oldNo)!;
+      return <div key={i} ref={i===index?selectedLine:undefined} className={'patch-line '+line.kind} data-kind={line.kind} data-highlighted={i===index || undefined}>
         <span aria-hidden="true">{line.oldNo}</span><span aria-hidden="true">{line.newNo}</span>
-        {onQuote ? <button className="quote-line" title={'引用第 '+number+' 行'} aria-label={'引用第 '+number+' 行'} onClick={()=>onQuote(file.path+':'+number+(line.kind==='del'?'（原文件）':'')+'\n> '+line.sign+line.text)}>{line.sign || '·'}</button> : <i>{line.sign || ' '}</i>}
+        {onQuote ? <button className="quote-line" title={'引用第 '+number+' 行'} aria-label={'引用第 '+number+' 行'} onClick={()=>onQuote(line.newNo===null?'old':'new',number,line.text)}>{line.sign || '·'}</button> : <i>{line.sign || ' '}</i>}
         <code>{line.text}</code></div>;
     })}</div>
-    {lines.length>limit && <button className="more-lines" onClick={()=>more(n=>n+160)}>显示更多行 · 剩余 {lines.length-limit}</button>}
+    {lines.length>visible && <button className="more-lines" onClick={()=>more(visible+160)}>显示更多行 · 剩余 {lines.length-visible}</button>}
   </div>;
 });
 
-export const ReviewPane=memo(function ReviewPane({api,view,selection,choose,onQuote}:{api:PiApi;view:PiView;selection:Selection;choose:(s:Selection)=>void;onQuote?:(s:string)=>void}) {
+export const ReviewPane=memo(function ReviewPane({api,view,selection,choose,onQuote}:{api:PiApi;view:PiView;selection:Selection;choose:(s:Selection)=>void;onQuote?:(quote:ReviewQuote)=>void}) {
   const history=view.reviewTurns || [];
   const workspace=selection.scope==='workspace' || !view.reviewTurns;
   const turn=selection.turn ?? view.targetCommandId;
@@ -69,7 +75,7 @@ export const ReviewPane=memo(function ReviewPane({api,view,selection,choose,onQu
   const result=response?.key===key?response:null;
   const review=waiting?undefined:(!workspace && cache.get(key) || result?.review);
   const file=selection.file ? review?.files.find(f=>f.path===selection.file) : review?.files[0];
-  const changeScope=(scope:Selection['scope'])=>choose({...selection,scope,file:null});
+  const changeScope=(scope:Selection['scope'])=>choose({turn:selection.turn,scope,file:null});
   const ordinal=history.indexOf(turn)+1;
   const titles=view.messages.reduce<Record<string,string>>((acc,m)=>{
     if(m.role==='user' && m.turn && !Object.hasOwn(acc,m.turn))acc[m.turn]=m.text.replace(/\s+/g,' ').slice(0,50);
@@ -98,7 +104,7 @@ export const ReviewPane=memo(function ReviewPane({api,view,selection,choose,onQu
       <div data-testid="diff">
         <div className="file-list">{review.files.map(f=>{
           const slash=f.path.lastIndexOf('/');
-          return <button className="file-row" key={f.path} title={f.path} aria-label={'审阅文件 '+f.path} aria-pressed={file?.path===f.path} onClick={()=>choose({...selection,turn:workspace?selection.turn:turn,file:f.path})}>
+          return <button className="file-row" key={f.path} title={f.path} aria-label={'审阅文件 '+f.path} aria-pressed={file?.path===f.path} onClick={()=>choose({scope:selection.scope,turn:workspace?selection.turn:turn,file:f.path})}>
             <Icon name="file" size={15}/><strong>{f.path.slice(slash+1)}</strong><small>{f.path.slice(0,slash<0?0:slash)}</small>
           </button>;
         })}</div>
@@ -108,7 +114,12 @@ export const ReviewPane=memo(function ReviewPane({api,view,selection,choose,onQu
         {!review.tests.length && <p className="panel-note">本轮没有已记录的测试命令</p>}</div></section>}
         {selection.file && !file && <p className="panel-note">当前范围没有 {selection.file} 的可见变更。</p>}
         {file && <section className="file-diff"><h4 title={file.path}>{file.path}</h4>
-          <FilePatch key={key+file.path} file={file} onQuote={onQuote}/></section>}
+          <FilePatch key={key+file.path} file={file} location={selection.location} onQuote={onQuote && ((side,line,text)=>{
+            const label=(workspace?'工作区':'第 '+ordinal+' 轮')+' · '+file.path+':'+line+(side==='old'?'（原文件）':'');
+            const anchor=view.supportsReviewAnchors && !workspace && review.endTree && review.digest
+              ? {taskId:view.taskId,turn:review.turn,digest:review.digest,path:file.path,side,line} : undefined;
+            onQuote({label,text,anchor});
+          })}/></section>}
       </div>
 
     </>}

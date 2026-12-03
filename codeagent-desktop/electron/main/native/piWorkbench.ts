@@ -23,7 +23,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     const r = await connect(path,{method:body?'POST':'GET',signal:AbortSignal.timeout(20000),
       headers:body?{'content-type':'application/json','idempotency-key':String(body.requestKey)}:undefined,body:body?JSON.stringify(body):undefined});
     const data = await r.json() as Record<string, any>;
-    if (!r.ok) throw new Error(String(data.code || r.status));
+    if (!r.ok) throw new Error((body && r.status>=400 && r.status<500?'PI_REJECTED ':'')+String(data.code || r.status));
     return data;
   }
   function verify(event:IpcMainInvokeEvent) {
@@ -76,7 +76,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
       return compact(await json(base+'/input-requests/'+id(input.question)+'/responses',{...guard,requestKey,response:{value:input.answer}}));
     }
     if(typeof input.text!=='string'||!input.text.trim()||Buffer.byteLength(input.text)>16384)throw new Error('补充内容为空或过长');
-    return compact(await json(base+'/messages',{...guard,requestKey,kind:input.intent==='followUp'?'NATIVE_FOLLOW_UP':'NATIVE_STEER',content:input.text}));
+    return compact(await json(base+'/messages',{...guard,requestKey,kind:input.intent==='followUp'?'NATIVE_FOLLOW_UP':'NATIVE_STEER',content:input.text,reviewAnchor:input.reviewAnchor}));
   });
   app.once('before-quit',()=>{subscription++;stream?.stop();});
 }

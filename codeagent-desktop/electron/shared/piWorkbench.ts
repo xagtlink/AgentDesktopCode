@@ -6,13 +6,14 @@ export interface PiReviewSummary {
 }
 export interface PiView extends PiGuard {
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
-  cursor:number; canSteer:boolean; canFollowUp?:boolean; reviewTurns?:string[]; reviewSummaries?:PiReviewSummary[]; preview:string; messages:{role:string;text:string;turn?:string}[]; activity:PiActivity[];
+  cursor:number; canSteer:boolean; canFollowUp?:boolean; supportsReviewAnchors?:boolean; reviewTurns?:string[]; reviewSummaries?:PiReviewSummary[]; preview:string; messages:{role:string;text:string;turn?:string;reviewAnchor?:PiReviewAnchor}[]; activity:PiActivity[];
   questions:{inputRequestId:string; method:'input'|'confirm'|'select'; title:string; message?:string; options?:string[]}[];
 }
-export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:string; baseline:string; digest:string; bounded:boolean;
+export interface PiReviewAnchor {taskId:string; turn:string; digest:string; path:string; side:'old'|'new'; line:number}
+export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:string; baseline:string; endTree?:string; digest:string; bounded:boolean;
   files:{path:string;patch:string;status:string}[]; tests:{id:string;command:string;status:string;output:string}[]}
 export interface PiPush {taskId:string; status?:string; refresh?:boolean; deltas?:{cursor:number;text:string}[]}
-export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; intent?:'followUp'|'steer'; question?:string; answer?:string|boolean}
+export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; reviewAnchor?:PiReviewAnchor; intent?:'followUp'|'steer'; question?:string; answer?:string|boolean}
 export interface PiApi {
   list():Promise<{selected?:string;items:{taskId:string;projectId:string;state:string}[]}>;
   snapshot(taskId:string):Promise<PiView>;

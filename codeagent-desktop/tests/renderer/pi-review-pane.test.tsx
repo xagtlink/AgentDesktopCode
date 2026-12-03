@@ -1,11 +1,30 @@
 // @vitest-environment jsdom
 import React from 'react';
-import {act,cleanup,render,screen} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import {ReviewPane, type Selection} from '../../src/renderer/pi/ReviewPane';
 import type {PiApi,PiReview,PiView} from '../../electron/shared/piWorkbench';
 
 afterEach(cleanup);
+
+it('quotes the selected side of a frozen patch and supports older hosts with text excerpts',async()=>{
+  const review=vi.fn().mockResolvedValue({...frozen('one'),endTree:'end'});
+  const quote=vi.fn();
+  const panel=(supported:boolean)=><ReviewPane api={{review} as unknown as PiApi}
+    view={{...view,storeId:'anchor-test',supportsReviewAnchors:supported}}
+    selection={{scope:'turn',turn:'one',file:'one.ts'}} choose={()=>{}} onQuote={quote}/>;
+  const {rerender}=render(panel(true));
+  const [old,next]=await screen.findAllByRole('button',{name:'引用第 1 行'});
+  if (!old || !next) throw Error('expected both sides of the replacement');
+  const anchor={taskId:'task',turn:'one',digest:'digest-one',path:'one.ts',line:1};
+  fireEvent.click(old);
+  expect(quote.mock.lastCall?.[0]).toMatchObject({anchor:{...anchor,side:'old'},text:'old'});
+  fireEvent.click(next);
+  expect(quote.mock.lastCall?.[0]).toMatchObject({anchor:{...anchor,side:'new'},text:'one'});
+  rerender(panel(false));
+  fireEvent.click(next);
+  expect(quote.mock.lastCall?.[0].anchor).toBeUndefined();
+});
 const view:PiView={taskId:'task',storeId:'test-store',projectId:'project',segmentId:'seg',goal:'',state:'SUCCEEDED',model:'pi',cursor:9,canSteer:false,
   preview:'',messages:[],activity:[],questions:[],generation:'g',nativeSessionId:'session',nativeTurnId:null,targetCommandId:'two',reviewTurns:['one','two']};
 const frozen=(turn:string):PiReview=>({taskId:'task',turn,scope:'TURN',digest:'digest-'+turn,coverage:'CAPTURED',baseline:'base',bounded:false,tests:[],

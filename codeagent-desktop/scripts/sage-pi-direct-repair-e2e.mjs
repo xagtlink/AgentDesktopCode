@@ -205,7 +205,7 @@ try {
     await previous.click();
     await history.getByRole('button',{name:'审阅文件 cursor-resume.test.mjs',exact:true}).click();
     await history.getByRole('button',{name:/引用第 .* 行/}).first().click();
-    await expect(history.getByLabel('继续同一会话')).toHaveValue(/第 1 轮 · cursor-resume\.test\.mjs:/);
+    await expect(history.getByTestId('review-reference')).toHaveText(/第 1 轮 · cursor-resume\.test\.mjs:/);
     await history.getByRole('button',{name:'工作区',exact:true}).click();
     await expect(history.getByTestId('diff')).toContainText('gap-tail.test.mjs');
     await previous.click();
@@ -217,6 +217,62 @@ try {
     await expect(history.getByLabel('审阅轮次')).toHaveValue(next.turn);
     record.twoTurns={session:next.nativeSessionId,first:turnOne,second:next.turn,firstDigest:first.digest,secondDigest:second.digest,reopened:true,patchesAppliedExactly:true,reviewSelectionRestored:true,workspaceScopeChecked:true,quotedLine:true};
     console.log('TWO_TURN_DESKTOP_PASS '+JSON.stringify(record.twoTurns));
+    const getView=async()=> (await fetch(url+'/local/v1/tasks/'+taskId+'/workbench-view',{headers:{authorization:'Bearer '+token}})).json();
+    await previous.click();
+    await history.getByRole('button',{name:'审阅文件 '+file,exact:true}).click();
+    await history.locator('.patch-line.add button').first().click();
+    const comment='请确认已收到这条行评，仅回复所引用的文件和行号。无需修改文件或执行命令。';
+    const composer=history.getByLabel('继续同一会话');
+    const send=history.getByRole('button',{name:'发送下一轮'});
+    await composer.fill(comment);
+    await send.click();
+    await expect(history.getByRole('alert')).toContainText('文件已变化');
+    await expect(composer).toHaveValue(comment);
+    assert.equal(status().turn,next.turn);
+    await history.screenshot({path:path.join(run,'stale-comment.png')});
+    // A different file in the very same historical turn still matches. Keep
+    // the user's draft and replace just its attachment, then follow the receipt.
+    const stable='cursor-resume.test.mjs';
+    await history.getByRole('button',{name:'审阅文件 '+stable,exact:true}).click();
+    const row=history.getByLabel('文件差异 '+stable,{exact:true}).locator('.patch-line.add').filter({has:history.locator('code',{hasText:/\S/})}).first();
+    const line=Number(await row.locator('span').nth(1).textContent());
+    const text=await row.locator('code').textContent();
+    await row.getByRole('button').click();
+    await expect(history.getByTestId('review-reference')).toHaveText('第 1 轮 · '+stable+':'+line);
+    await expect(composer).toHaveValue(comment);
+    const before=await getView();
+    await send.click();
+    await waitFor(async()=>{
+      const receipt=await history.getByTestId('receipt').textContent();
+      if (receipt==='未发送' || receipt==='待核对') throw Error('行评未受理 '+receipt+' '+(await history.getByRole('alert').allTextContents()).join(' '));
+      const s=status();
+      return s.turn!==next.turn && s.state==='SUCCEEDED';
+    },'行评送达同一会话',300000);
+    const third=await getView();
+    assert.equal(third.nativeSessionId,next.nativeSessionId);
+    const native=await (await fetch(url+'/local/v1/tasks/'+taskId+'/messages',{headers:{authorization:'Bearer '+token}})).json();
+    const user=native.items.find(m=>m.role==='user' && m.commandId===third.targetCommandId && m.text.includes(comment));
+    assert.ok(user?.text.includes('Diff review: '),'expected the native user message to carry the verified source');
+    const sourceLine=JSON.parse(user.text.split('Diff review: ').at(-1));
+    assert.deepEqual(sourceLine,{taskId,turn:turnOne,path:stable,side:'new',line,tree:first.endTree,text});
+    const {generation,nativeSessionId,nativeTurnId,targetCommandId}=before;
+    const body={requestKey:third.targetCommandId,kind:'NATIVE_FOLLOW_UP',content:comment,generation,nativeSessionId,nativeTurnId,targetCommandId,
+      reviewAnchor:{taskId,turn:turnOne,digest:first.digest,path:stable,side:'new',line}};
+    const post=(data)=>fetch(url+'/local/v1/tasks/'+taskId+'/messages',{method:'POST',headers:{authorization:'Bearer '+token,
+      'content-type':'application/json','idempotency-key':body.requestKey},body:JSON.stringify(data)});
+    const replay=await post(body);
+    assert.equal(replay.status,202);assert.equal((await replay.json()).requestKey,third.targetCommandId);
+    const conflict=await post({...body,content:comment+'!'});
+    assert.equal((await conflict.json()).code,'IDEMPOTENCY_CONFLICT');
+    assert.equal(status().turn,third.targetCommandId);
+    const delivered=third.messages.find(m=>m.role==='user' && m.turn===third.targetCommandId && m.text===comment);
+    assert.deepEqual(delivered?.reviewAnchor,body.reviewAnchor);
+    await history.getByRole('button',{name:'第 1 轮 · '+stable+':'+line,exact:true}).click();
+    await expect(select).toHaveValue(turnOne);
+    await expect(history.locator('.patch-line[data-highlighted] code')).toHaveText(text);
+    await history.screenshot({path:path.join(run,'accepted-comment.png')});
+    record.reviewComment={stalePath:file,draftPreserved:true,sourceLine,acceptedTurn:third.targetCommandId,session:third.nativeSessionId,replay:replay.status};
+    console.log('REVIEW_COMMENT_PASS '+JSON.stringify(record.reviewComment));
   }
   record.result='PASS';
   save('evidence.json',record);
