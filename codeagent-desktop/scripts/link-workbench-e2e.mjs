@@ -118,7 +118,7 @@ async function fixtureHost() {
 // Packaged builds disable the main-process inspector. Exercise their actual
 // renderer through a loopback DevTools port and an isolated desktop profile.
 async function launchPackaged(exe) {
-  const child = spawn(exe,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],{
+  const child = spawn(exe,['--agent-link','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],{
     cwd:path.dirname(exe),env,windowsHide:true,stdio:['ignore','ignore','pipe']
   });
   const exited = once(child,'exit');
@@ -151,7 +151,7 @@ async function launchPackaged(exe) {
 }
 async function launch() {
   if (packagedExe) return launchPackaged(packagedExe);
-  app = await _electron.launch({executablePath:require('electron'),args:[root],cwd:root,env,timeout:25000});
+  app = await _electron.launch({executablePath:require('electron'),args:[root,'--agent-link'],cwd:root,env,timeout:25000});
   page = await app.firstWindow();
 }
 async function expectWorkbench() {

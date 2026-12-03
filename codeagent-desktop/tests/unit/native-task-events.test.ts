@@ -130,6 +130,23 @@ describe('native task event stream client', () => {
     }
   });
 
+  it.each([
+    { strictCursor: true, cursors: [5], gaps: ['GAP'] },
+    { strictCursor: false, cursors: [5, 7], gaps: [] }
+  ])('handles out-of-order frames in the same read with strictCursor=$strictCursor', async ({ strictCursor, cursors, gaps }) => {
+    const collected = collect();
+    const chunk = [5, 7, 6].map(n => sseFrame(n, 'OUTPUT_DELTA', {})).join('');
+    const client = startClient(async () => ({ status: 200, body: streamOf([chunk], true) }), collected, { initialCursor: 4, strictCursor });
+    try {
+      await waitFor(() => collected.events.length > 0);
+      expect(collected.events.flat().map(frame => frame.cursor)).toEqual(cursors);
+      expect(client.getCursor()).toBe(cursors.at(-1));
+      expect(collected.resyncs).toEqual(gaps);
+    } finally {
+      client.stop();
+    }
+  });
+
   it('strict cursor mode reports an in-stream gap as GAP resync', async () => {
     const collected = collect();
     const client = startClient(async () => ({

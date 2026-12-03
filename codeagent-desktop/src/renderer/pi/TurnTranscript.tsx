@@ -1,7 +1,7 @@
 import {memo,useMemo,useState} from 'react';
 import {ContentRenderer} from '../app/ContentRenderer';
 import {Icon} from '../app/Icon';
-import type {PiReviewSummary,PiView} from '../../../electron/shared/piWorkbench';
+import type {PiActivity,PiReviewSummary,PiView} from '../../../electron/shared/piWorkbench';
 import type {Location} from './ReviewPane';
 type OpenReview=(turn:string,path?:string,location?:Location)=>void;
 
@@ -23,6 +23,27 @@ function ChangeCard({summary,n,open}:{summary:PiReviewSummary;n:number;open:(tur
       {summary.paths.map(path=><button key={path} title={path} onClick={()=>open(summary.turn,path)}>{path.split('/').pop()}</button>)}
       {summary.tests>0 && <span className={'test-caption '+(summary.latestTest==='PASSED'?'pass':'fail')}>最近测试{summary.latestTest==='PASSED'?'通过':summary.latestTest==='FAILED'?'失败':'执行中'}</span>}</div>}
   </div>;
+}
+
+function ToolSteps({events,running}:{events:PiActivity[];running:boolean}){
+  const steps=new Map<string,{start?:PiActivity;end?:PiActivity}>();
+  for(const event of events){
+    if(event.kind!=='TOOL_START'&&event.kind!=='TOOL_END')continue;
+    const key=event.toolCallId||event.cursor,step=steps.get(key)||{};
+    if(event.kind==='TOOL_START')step.start=event;else step.end=event;
+    steps.set(key,step);
+  }
+  const rows=[...steps].map(([id,{start,end}])=>{
+    const event=end??start!;
+    const outcome=end?.result||end?.detail;
+    const verb:Record<string,string>={read:'读取',edit:'编辑',write:'写入',bash:'执行',grep:'搜索',ask_user:'等待确认'};
+    return <details key={id} data-tool-cursor={event.cursor} className={'tool-step '+(end?.isError?'failed':end?'done':'active')} open={end?.isError||undefined}>
+      <summary><span>{end?(end.isError?'失败':'完成'):running?'进行中':'已中断'}</span><b>{verb[event.toolName||'']||event.toolName}</b> <code>{event.toolName==='ask_user'?'':start?.detail||''}</code></summary>
+      {outcome&&<pre>{outcome}</pre>}
+    </details>;
+  });
+  if(!rows.length)return null;
+  return <div className="tool-steps" aria-label="工具过程">{rows.length>6&&<details><summary>较早的 {rows.length-6} 步</summary>{rows.slice(0,-6)}</details>}{rows.slice(-6)}</div>;
 }
 
 export const TurnTranscript=memo(function TurnTranscript({view,preview,open}:{view:PiView;preview:string;open:OpenReview}) {
@@ -50,8 +71,7 @@ export const TurnTranscript=memo(function TurnTranscript({view,preview,open}:{vi
       return <section className="turn-section" key={id}>
         <div className="turn-label"><span>第 {i+1} 轮</span><hr/></div>
         <Messages items={messages} open={open} turns={turns}/>
-        {current && view.activity.length>0 && <details className="activity"><summary><Icon name="terminal" size={14}/> 执行记录 · {view.activity.filter(e=>e.kind==='TOOL_START').length} 次工具调用</summary>
-          {view.activity.map(e=><div className="event" key={e.cursor}><b>{e.toolName || e.kind}</b> {e.detail}</div>)}</details>}
+        <ToolSteps events={view.recentTools?.filter(e=>e.targetCommandId===id)??(current?view.activity:[])} running={current&&view.state==='RUNNING'}/>
         {current && preview && <p className="live">{preview}</p>}
         {summary && <ChangeCard summary={summary} n={i+1} open={open}/>}
       </section>;

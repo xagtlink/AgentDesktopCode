@@ -259,7 +259,7 @@ protocol.registerSchemesAsPrivileged(privilegedSchemes());
 // Enterprise/legacy service on 8765 must never be selected by fallback.
 const DEFAULT_ATTACH_ENDPOINT = 'http://127.0.0.1:8766';
 
-const piMode = process.argv.includes('--sage-pi');
+const piMode = process.argv.includes('--sage-pi') || (!process.argv.includes('--agent-link') && !process.argv.includes('--service-workbench') && process.platform==='win32');
 const linkMode = !piMode && !process.argv.includes('--service-workbench')
   && (process.platform === 'win32' || process.argv.includes('--agent-link'));
 const explicitProfile = process.env.CODEAGENT_DESKTOP_PROFILE || process.argv.some(arg => arg === '--desktop-profile' || arg.startsWith('--desktop-profile='));

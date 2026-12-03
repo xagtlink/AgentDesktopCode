@@ -161,6 +161,9 @@ export class NativeTaskEventClient {
   }
 
   private handleRawFrame(rawFrame: string): void {
+    // A gap (or stop) ends the stream; frames already buffered in the same
+    // transport chunk must not reach the renderer after onResync fired.
+    if (this.stopped) return;
     let id: string | null = null;
     let event: string | null = null;
     const dataLines: string[] = [];

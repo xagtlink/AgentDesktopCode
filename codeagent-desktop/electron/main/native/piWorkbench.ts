@@ -1,4 +1,6 @@
-import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import {desktopHost} from './piHost';
+import type {PiActivity} from '../../shared/piWorkbench';
 import {randomUUID} from 'node:crypto';
 import { NativeTaskEventClient } from '../transport/nativeTaskEvents';
 import type { PiAction, PiPush } from '../../shared/piWorkbench';
@@ -13,16 +15,19 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
   let store = argument('--pi-store');
   let stream:NativeTaskEventClient | undefined;
   let subscription = 0;
-  function connect(path:string, init:RequestInit = {}) {
-    const endpoint = new URL(argument('--pi-url') || process.env.SAGE_PI_URL || 'http://127.0.0.1:0');
-    if (endpoint.hostname !== '127.0.0.1' || endpoint.protocol !== 'http:' || endpoint.username || endpoint.password || endpoint.pathname!=='/' || endpoint.search || endpoint.hash) throw new Error('Pi 地址必须为本机回环地址');
-    const token = process.env.WORKER_LOCAL_TOKEN;
-    if (!token) throw new Error('缺少本机 Pi 连接凭据');
-    return fetch(endpoint.origin+'/local/v1/'+path,{...init,redirect:'error',headers:{authorization:'Bearer '+token,...(store ? {'x-worker-local-store':store} : {}),...init.headers}});
+  const host=desktopHost(argument('--pi-url')||process.env.SAGE_PI_URL);
+  async function connect(path:string,init:RequestInit={},timeout?:number){
+    const endpoint=await host.connect();
+    try {
+      const response=await fetch(endpoint.url+'/local/v1/'+path,{...init,signal:init.signal??(timeout?AbortSignal.timeout(timeout):undefined),redirect:'error',headers:{authorization:'Bearer '+endpoint.token,...(store?{'x-worker-local-store':store}:{}),...init.headers}});
+      if(response.status===401)host.invalidate();
+      return response;
+    }
+    catch(e){if(!init.signal?.aborted)host.invalidate();throw e;}
   }
   async function json(path:string, body?:Record<string,unknown>,timeout=20000) {
-    const r = await connect(path,{method:body?'POST':'GET',signal:AbortSignal.timeout(timeout),
-      headers:body?{'content-type':'application/json','idempotency-key':String(body.requestKey)}:undefined,body:body?JSON.stringify(body):undefined});
+    const r = await connect(path,{method:body?'POST':'GET',
+      headers:body?{'content-type':'application/json',...(body.requestKey?{'idempotency-key':String(body.requestKey)}:{})}:undefined,body:body?JSON.stringify(body):undefined},timeout);
     const data = await r.json() as Record<string, any>;
     if (!r.ok) throw new Error((body && r.status>=400 && r.status<500?'PI_REJECTED ':'')+String(data.code || r.status));
     return data;
@@ -33,12 +38,47 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
   const handle = (name:string, fn:(...args:any[])=>unknown) =>
     ipcMain.handle('pi/'+name,(event,...args)=>{verify(event);return fn(...args);});
   const push = (data:PiPush) => {const w=window();if(w && !w.isDestroyed()) w.webContents.send('pi/push',data);};
-  handle('list',async()=>{
+  const directory=new AbortController();
+  let watching=false;
+  async function watchDirectory(){
+    if(watching)return;watching=true;
+    while(!directory.signal.aborted){
+      try{
+        const r=await connect('desktop-directory',{signal:directory.signal});
+        if(!r.ok||!r.body){if(r.status===404)break;throw Error('目录连接已断开');}
+        const reader=r.body.getReader();
+        try{while(!(await reader.read()).done){const w=window();if(w&&!w.isDestroyed())w.webContents.send('pi/directory');}}
+        finally{reader.releaseLock();}
+      }catch{if(directory.signal.aborted)break;}
+      await new Promise(done=>setTimeout(done,1000));
+    }
+    watching=false;
+  }
+  handle('select-project',async()=>{
+    const w=window();if(!w)throw Error('窗口已关闭');
+    const choice=await dialog.showOpenDialog(w,{title:'选择 Git 仓库',properties:['openDirectory']});
+    if(choice.canceled||!choice.filePaths.length)return null;
+    return json('desktop-projects',{path:choice.filePaths[0]});
+  });
+  handle('create',async(project,text,key)=>{
+    if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('请输入 16 KiB 以内的任务说明');
+    const projectId=id(project),requestKey=id(key);
+    // Recover the original creation even if HEAD changed after a lost response.
+    try{const prior=await json('task-requests/'+requestKey);
+      if(prior.request.projectId!==projectId||prior.request.instruction!==text)throw Error('IDEMPOTENCY_CONFLICT');
+      return {taskId:prior.taskId};
+    }catch(e){if(!(e instanceof Error)||!e.message.includes('REQUEST_NOT_FOUND'))throw e;}
+    const preflight=await json('task-preflights',{projectId,engineId:'sage-pi'});
+    const op=await json('tasks',{projectId,engineId:'sage-pi',requestKey,instruction:text,optionsRevision:preflight.optionsRevision});
+    return {taskId:op.taskId};
+  });
+  handle('list',async(cursor)=>{
     const identity = await json('identity');
     if (store && store!==identity.storeId) throw new Error('Pi 状态库已改变');
     store=id(identity.storeId);
-    const page=await json('tasks?limit=50');
-    return {selected,items:page.items};
+    void watchDirectory();
+    const page=await json('desktop-tasks?limit=50'+(cursor?'&cursor='+id(cursor):''));
+    return {storeId:store,selected,items:page.items,pending:page.pendingTasks,nextCursor:page.nextCursor};
   });
   handle('snapshot',(task)=>json('tasks/'+id(task)+'/workbench-view'));
   const client=randomUUID();
@@ -79,13 +119,17 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
       open:(after,signal)=>connect('tasks/'+taskId+'/events?cursor='+after,{signal,headers:{accept:'text/event-stream'}}),
       onEvents(frames) {
         const deltas:{cursor:number;text:string}[]=[];
+        const tools:PiActivity[]=[];
         let refresh=false;
         for(const frame of frames) {
           const payload=frame.payload as {delta?:unknown};
           if(frame.type==='OUTPUT_DELTA' && typeof payload?.delta==='string') deltas.push({cursor:frame.cursor,text:payload.delta});
-          else if(frame.type!=='THINKING_DELTA') refresh=true;
+          else if(frame.type==='TOOL_START'||frame.type==='TOOL_END'){
+            tools.push({...frame.payload as PiActivity,cursor:String(frame.cursor),kind:frame.type});
+            if(frame.type==='TOOL_END')refresh=true;
+          }else if(frame.type!=='THINKING_DELTA') refresh=true;
         }
-        if(deltas.length||refresh) emit({taskId,deltas,refresh,surfaceChanged:frames.some(frame=>frame.type==='SURFACE_ACTION'||frame.type==='SURFACE_CLOSED')});
+        if(deltas.length||tools.length||refresh) emit({taskId,deltas,tools,refresh,surfaceChanged:frames.some(frame=>frame.type==='SURFACE_ACTION'||frame.type==='SURFACE_CLOSED')});
       },
       onStatus:status=>emit({taskId,status}),
       onResync:()=>emit({taskId,status:'RESYNC',refresh:true}),
@@ -99,12 +143,14 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     const {generation,nativeSessionId,nativeTurnId,targetCommandId}=input.guard;
     const guard={generation:id(generation),nativeSessionId:nativeSessionId==null?null:id(nativeSessionId),nativeTurnId:nativeTurnId==null?null:id(nativeTurnId),targetCommandId:id(targetCommandId)};
     const base='tasks/'+taskId;
+    if(input.intent==='stop')return compact(await json(base+'/commands',{...guard,requestKey,intent:'STOP'},90000));
     if(input.question) {
       if(typeof input.answer!=='string' && typeof input.answer!=='boolean')throw new Error('无效答复');
       return compact(await json(base+'/input-requests/'+id(input.question)+'/responses',{...guard,requestKey,response:{value:input.answer}}));
     }
     if(typeof input.text!=='string'||!input.text.trim()||Buffer.byteLength(input.text)>16384)throw new Error('补充内容为空或过长');
+    if(input.intent==='enqueue')return compact(await json(base+'/turn-queue',{...guard,requestKey,content:input.text}));
     return compact(await json(base+'/messages',{...guard,requestKey,kind:input.intent==='followUp'?'NATIVE_FOLLOW_UP':'NATIVE_STEER',content:input.text,reviewAnchor:input.reviewAnchor}));
   });
-  app.once('before-quit',()=>{subscription++;stream?.stop();frames?.abort();});
+  app.once('before-quit',()=>{subscription++;stream?.stop();frames?.abort();directory.abort();});
 }

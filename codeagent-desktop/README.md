@@ -2,7 +2,11 @@
 
 ## 本机 Sage Pi 直连工作台
 
-从源码构建后运行 `npm run start:pi`。启动它的进程需要 Pi 的本机回环地址 `SAGE_PI_URL` 和同一 Host 的 `WORKER_LOCAL_TOKEN`。在 CLI 创建任务的 PowerShell 中，如果返回值已存为 `$task`，可以切到本目录运行：
+Windows 上双击 **Sage Code**，选择已有提交的 Git 仓库，输入要解决的问题并点击「开始任务」。工作台自动启动或连接随包安装的 Sage Pi，从所选仓库的 HEAD 建立独立副本。工具调用和测试过程在时间线上实时显示。运行中可以「发送纠偏」「排入下一轮」或「停止运行」。右侧按轮审阅 Diff 和测试结果。重开窗口会恢复会话、草稿与审阅位置。
+
+本机需要 Git，以及在中央配置中设置的 `MODEL_NAME`、`MODEL_BASE_URL`、`MODEL_API_KEY` 和 `WORKER_LOCAL_TOKEN`。开发时先在相邻的 `AgentWorkersCode/pi` 执行 `npm ci` 和 `npm run build`，再在本目录构建并执行 `npm start`。可用 `SAGE_PI_WORKER_ROOT` 指向另一个 Worker 检出；Windows 打包也使用该目录，安装后的用户无需检出源码。用 `SAGE_CODE_TEST_EXECUTABLE` 指向打包后的 exe，执行 `node scripts/sage-pi-desktop-start-e2e.mjs` 可以从空首页验证完整修复流程。
+
+显式连接另一个 Pi Host 时，设置其回环地址 `SAGE_PI_URL` 和对应的 `WORKER_LOCAL_TOKEN`。如果 CLI 的任务返回值已存为 `$task`，可用以下命令直接打开。
 
 ```powershell
 npm run start:pi -- --pi-task=$($task.taskId) --pi-store=$($task.storeId)
@@ -16,7 +20,9 @@ npm run start:pi -- --pi-task=$($task.taskId) --pi-store=$($task.storeId)
 
 要实测两轮连续修改同一文件，运行 `node scripts/sage-pi-direct-repair-e2e.mjs --two-turns --keep-open`。验收会核对补丁应用后的源码（统一换行符）、各次测试的实际执行记录、流式运行时的历史选择和重开后的文件定位。
 
-## Sage Code（Windows）
+## Agent Link 工作台（Windows）
+
+运行 `Sage Code.exe --agent-link` 或开发命令 `npm run start:link` 打开此入口。
 
 使用包含 Sage Pi 的 Windows Agent Link 时，在空工作台点击「启用本机 Sage Pi」，然后选择「新会话」发送消息。第一次启动会准备本机 Worker 和它的 Git 工作区。Link 进程从环境读取模型配置，配置变更后需要重新打开 Link。
 

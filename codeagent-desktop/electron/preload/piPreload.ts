@@ -1,7 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PiApi, PiPush } from '../shared/piWorkbench';
 const api:PiApi = {
-  list:()=>ipcRenderer.invoke('pi/list'),
+  selectProject:()=>ipcRenderer.invoke('pi/select-project'),
+  createTask:(project,text,key)=>ipcRenderer.invoke('pi/create',project,text,key),
+  onDirectory(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('pi/directory', listener);
+    return () => { ipcRenderer.off('pi/directory', listener); };
+  },
+  list:cursor=>ipcRenderer.invoke('pi/list',cursor),
   surfaces:task=>ipcRenderer.invoke('pi/surfaces',task),
   windows:task=>ipcRenderer.invoke('pi/windows',task),
   surfaceAction:(task,key,action)=>ipcRenderer.invoke('pi/surface-action',task,key,action),

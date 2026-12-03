@@ -1,5 +1,7 @@
 export interface PiGuard { generation:string; nativeSessionId:string|null; nativeTurnId:string|null; targetCommandId:string }
-export interface PiActivity {cursor:string; kind:string; toolName?:string; detail?:string; result?:string; isError?:boolean; requestKey?:string}
+export interface PiTaskSummary {taskId:string;projectId:string;projectName?:string;title?:string;state:string;hasPendingInput?:boolean}
+export interface PiProject {projectId:string;name:string;hasUncommittedChanges:boolean}
+export interface PiActivity {toolCallId?:string;targetCommandId?:string;cursor:string; kind:string; toolName?:string; detail?:string; result?:string; isError?:boolean; requestKey?:string}
 export interface PiReviewSummary {
   turn:string; digest:string; coverage:string; files:number; added:number; removed:number;
   paths:string[]; tests:number; latestTest?:string;
@@ -11,6 +13,7 @@ export interface SurfaceInfo extends BrowserLocation {kind:SurfaceKind;session:s
 export interface SurfaceObservation extends SurfaceInfo {observation?:string;url?:string;text?:string;elements?:{id:string;role:string;label:string;actionable?:boolean}[]}
 export interface SurfaceAction {kind:SurfaceKind;action:'open'|'close'|'observe'|'click'|'fill'|'point'|'take'|'give';execution?:'local'|'aio';previewDir?:string;session?:string;epoch?:string;observation?:string;url?:string;target?:WindowTarget;allowInput?:boolean;turn:string;element?:string;text?:string;x?:number;y?:number}
 export interface PiView extends PiGuard {
+  recentTools?:PiActivity[];canStop?:boolean;queuedTurns?:{requestKey:string;text:string}[];
   supportsSurfaces?:boolean;
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
   cursor:number; canSteer:boolean; canFollowUp?:boolean; supportsReviewAnchors?:boolean; reviewTurns?:string[]; reviewSummaries?:PiReviewSummary[]; preview:string; messages:{role:string;text:string;turn?:string;reviewAnchor?:PiReviewAnchor}[]; activity:PiActivity[];
@@ -19,15 +22,18 @@ export interface PiView extends PiGuard {
 export interface PiReviewAnchor {taskId:string; turn:string; digest:string; path:string; side:'old'|'new'; line:number}
 export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:string; baseline:string; endTree?:string; digest:string; bounded:boolean;
   files:{path:string;patch:string;status:string}[]; tests:{id:string;command:string;status:string;output:string}[]}
-export interface PiPush {taskId:string; status?:string; refresh?:boolean; surfaceChanged?:boolean; deltas?:{cursor:number;text:string}[]}
-export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; reviewAnchor?:PiReviewAnchor; intent?:'followUp'|'steer'; question?:string; answer?:string|boolean}
+export interface PiPush {taskId:string; status?:string; tools?:PiActivity[]; refresh?:boolean; surfaceChanged?:boolean; deltas?:{cursor:number;text:string}[]}
+export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; reviewAnchor?:PiReviewAnchor; intent?:'followUp'|'steer'|'enqueue'|'stop'; question?:string; answer?:string|boolean}
 export interface PiApi {
   surfaces(task:string):Promise<SurfaceInfo[]>;
   windows(task:string):Promise<WindowTarget[]>;
   surfaceAction(task:string,request:string,action:SurfaceAction):Promise<SurfaceObservation>;
   frames(task:string,session:string|null):Promise<void>;
   onFrame(cb:(frame:{task:string;session:string;jpeg?:string;closed?:boolean})=>void):()=>void;
-  list():Promise<{selected?:string;items:{taskId:string;projectId:string;state:string}[]}>;
+  selectProject():Promise<PiProject|null>;
+  createTask(project:string,text:string,request:string):Promise<{taskId:string}>;
+  onDirectory(callback:()=>void):()=>void;
+  list(cursor?:string):Promise<{storeId:string;selected?:string;items:PiTaskSummary[];pending?:PiTaskSummary[];nextCursor?:string|null}>;
   snapshot(taskId:string):Promise<PiView>;
   watch(taskId:string,cursor:number):Promise<void>;
   review(taskId:string,turn?:string):Promise<PiReview>;
