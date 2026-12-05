@@ -609,7 +609,7 @@ describe('Sage Link task file', () => {
 
   it('dispatches only the local MCP binding and reuses the launch receipt', async () => {
     let admissions = 0;
-    const binding = { id: 'sage-link', command: '/local/mcp', args: ['--bridge', '/local/socket', 'task-only'] };
+    const binding = { id: 'xagt-files-mcp', command: '/local/mcp', args: ['--bridge', '/local/socket', 'task-only'] };
     const { access, devices } = harness(async (file, sourceKey) => {
       expect(file).toEqual(attachment);
       expect(sourceKey).toMatch(/^mobile-[a-f0-9]{64}$/);

@@ -204,7 +204,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     },
   };
   const approvals = new GatewayApprovals(store, { activeDevices: () => [owner, other] });
-  const bots = new BotTasks(store, port, auth, approvals, { origin: 'http://127.0.0.1:1', node: '/node', script: '/xagt-mcp.mjs' });
+  const bots = new BotTasks(store, port, auth, approvals, { origin: 'http://127.0.0.1:1', node: '/node', script: '/xagt-collab-mcp.mjs' });
   const identity = { name: 'GrokBot', avatar: 'planet' };
   const first = { ...launchScopes[0], botProfile: identity, childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
     targets: [{ ...launchScopes[1], sessionId: 'claude-original' }] };

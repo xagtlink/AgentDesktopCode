@@ -448,6 +448,9 @@ export interface GatewayConfig {
   certificateNames?: [number, string][];
   bindAddress?: string;
   port?: number;
+  /** Loopback origin of the host app's screen service (frame capture +
+   *  input injection). Undefined → /personal/v1/screen/* fails 503. */
+  screenUrl?: string;
   /** Reason code when transcription is not configured. */
   transcriptionReason?: string;
 }

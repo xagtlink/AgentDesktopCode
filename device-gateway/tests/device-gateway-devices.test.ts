@@ -26,7 +26,7 @@ let key: Uint8Array;
 let counter = 0;
 
 const next = (prefix: string) => `${prefix}-${++counter}`;
-const fillPairingSlots = () => { for (let i = 0; i < 10; i++) fakeDevice(next('fd')); };
+const defaultDeviceSlots = 10;
 
 const expectFail = (fn: () => unknown, code: string, status?: number): GatewayError => {
   try {
@@ -410,13 +410,19 @@ describe('pairing auto-approve', () => {
     expect(deviceRecord(issued.deviceGrantId as string).state).toBe('ACTIVE');
   });
 
-  it('enforces DEVICE_LIMIT at request time without persisting a pairing', () => {
+  it('pairs the tenth device, refuses the eleventh, and reuses a revoked slot', () => {
     enableAutoApprove();
-    fillPairingSlots();
+    for (let i = 0; i < defaultDeviceSlots - 1; i++) fakeDevice(next('fd'));
+    const { issued } = mintDevice();
+    expect(devices.devices().filter(row => row.pairingSlotOccupied)).toHaveLength(defaultDeviceSlots);
     const inv = invite();
     const rid = next('pr');
-    expectFail(() => requestPairing(inv, rid, secret()), 'DEVICE_LIMIT', 429);
+    const poll = secret();
+    expectFail(() => requestPairing(inv, rid, poll), 'DEVICE_LIMIT', 429);
     expect(store.get('pairing', rid)).toBeUndefined();
+    devices.revoke(issued.deviceGrantId as string);
+    expect(requestPairing(inv, rid, poll).state).toBe('APPROVED');
+    expect(devices.redeem(rid, poll, `red-${rid}`).deviceGrantId).toBeTruthy();
   });
 
 
@@ -485,7 +491,7 @@ describe('member-attested pairing (relay ingress)', () => {
   });
 
   it('enforces DEVICE_LIMIT without persisting a pairing', () => {
-    fillPairingSlots();
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     const rid = next('pr');
     expectFail(() => memberPairing(rid), 'DEVICE_LIMIT', 429);
     expect(store.get('pairing', rid)).toBeUndefined();
@@ -591,9 +597,9 @@ describe('decide', () => {
   it('enforces DEVICE_LIMIT at approve time', () => {
     const rid = next('pr');
     legacyPending(rid, secret());
-    fillPairingSlots();
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     expectFail(() => devices.decide(rid, true), 'DEVICE_LIMIT', 429);
-    // rejection is still allowed under the limit
+    // The owner can still reject a pending request when all slots are occupied.
     expect(devices.decide(rid, false).state).toBe('REJECTED');
   });
 });
@@ -637,7 +643,7 @@ describe('redeem', () => {
     const poll = secret();
     requestPairing(inv, rid, poll);
     devices.decide(rid, true); // approved while zero devices exist
-    fillPairingSlots();
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'DEVICE_LIMIT', 429);
   });
 

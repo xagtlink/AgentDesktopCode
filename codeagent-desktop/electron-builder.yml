@@ -6,6 +6,7 @@ files:
   - dist/renderer/**/*
   - dist-electron/**/*
   - package.json
+afterPack: build/pack-pi.cjs
 extraResources:
   - from: ../LICENSE
     to: SAGE-CODE-LICENSE.txt

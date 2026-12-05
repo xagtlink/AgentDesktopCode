@@ -61,7 +61,7 @@ export function taskFileBinding(socket: string, key: string, command: string): T
   const bind: TaskFileBinding = async (attachment, sourceKey) => {
     const token = (await ask({ method: 'authorize', attachment, sourceKey }))?.key;
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) fail('LINK_FILE_ATTACHMENT_UNAVAILABLE', 409);
-    return { id: 'sage-link', command, args: ['--bridge', socket, token] };
+    return { id: 'xagt-files-mcp', command, args: ['--bridge', socket, token] };
   };
   bind.deviceId = async () => {
     const device = (await ask({ method: 'device' }))?.deviceId;

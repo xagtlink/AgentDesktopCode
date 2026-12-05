@@ -22,6 +22,7 @@
     "gen:protocol": "node scripts/generate-protocol.mjs",
     "apply:fuses": "node build/apply-fuses.mjs",
     "start": "electron .",
+    "start:pi": "electron . --sage-pi",
     "start:link": "electron . --agent-link",
     "package:windows": "npm run build && electron-builder --win nsis --x64 --publish never",
     "start:service": "electron . --service-workbench",

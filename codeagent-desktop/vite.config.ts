@@ -8,7 +8,7 @@ export default defineConfig({
   build: {
     outDir: '../../dist/renderer',
     emptyOutDir: true,
-    rollupOptions: { input: { index: resolve(__dirname, 'src/renderer/index.html'), link: resolve(__dirname, 'src/renderer/link.html'), terminal: resolve(__dirname, 'src/renderer/link-terminal.html') } },
+    rollupOptions: { input: { index: resolve(__dirname, 'src/renderer/index.html'), link: resolve(__dirname, 'src/renderer/link.html'), pi: resolve(__dirname, 'src/renderer/pi.html'), terminal: resolve(__dirname, 'src/renderer/link-terminal.html') } },
     target: 'chrome130'
   }
 });

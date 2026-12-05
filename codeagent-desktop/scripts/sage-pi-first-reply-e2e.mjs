@@ -49,7 +49,7 @@ for (const key of ['MODEL_API_KEY','LLM_HEADER_x_opencode_session']) delete desk
 const marker = 'SAGE-'+randomUUID().slice(0,8);
 let child, browser, page;
 async function open() {
-  child = spawn(code,['--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],
+  child = spawn(code,['--agent-link','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],
     {env:desktopEnv, windowsHide:true,stdio:['ignore','ignore','pipe']});
   const lines = createInterface({input:child.stderr});
   try {
