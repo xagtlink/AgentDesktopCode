@@ -1636,7 +1636,8 @@ export class LocalTaskAccess {
   private static validateHistoryQuery(query: string, transcript: boolean): void {
     if (query.length > 2048) fail('INVALID_REQUEST', 400);
     const seen = new Set<string>();
-    for (const [name, value] of new URLSearchParams(query)) {
+    const params = new URLSearchParams(query);
+    for (const [name, value] of params) {
       if (seen.has(name)) fail('INVALID_REQUEST', 400);
       seen.add(name);
       // Engine ids are backend-declared — only the id shape is checked here;
@@ -1652,6 +1653,10 @@ export class LocalTaskAccess {
       // Echo of the live tail's seq — lets a long-poll return only when the
       // spawned session's streaming row actually changed.
       if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
+      if (transcript && name === 'display' && value === 'control') continue;
+      if (transcript && name === 'reviewTurn' && /^[A-Za-z0-9._-]{1,128}$/.test(value)) continue;
+      if (transcript && name === 'imageRef' && /^[a-f0-9]{64}$/.test(value)) continue;
+      if (transcript && name === 'imageIndex' && /^(0|[1-9][0-9]?)$/.test(value)) continue;
       if (!transcript && name === 'cursor' && /^[A-Za-z0-9_-]{1,1024}$/.test(value)) continue;
       if (!transcript && name === 'q' && Buffer.byteLength(value) <= 200) continue;
       fail('INVALID_REQUEST', 400);
@@ -1659,6 +1664,17 @@ export class LocalTaskAccess {
     if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
     if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
     if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
+    if (seen.has('display') && (params.get('engine') !== 'codex-desktop' || !seen.has('projectId'))) {
+      fail('INVALID_REQUEST', 400);
+    }
+    const review = seen.has('reviewTurn');
+    const image = seen.has('imageRef') || seen.has('imageIndex');
+    if (review || image) {
+      const paging = ['before', 'after', 'wait', 'liveSeq'].some(name => seen.has(name));
+      if (!seen.has('display') || paging || (image && (review || !seen.has('imageRef') || !seen.has('imageIndex')))) {
+        fail('INVALID_REQUEST', 400);
+      }
+    }
   }
 
   private static validateMessagesQuery(query: string): void {
