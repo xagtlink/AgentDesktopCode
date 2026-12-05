@@ -152,7 +152,7 @@ internal sealed class WindowsUpdateSession(string operationId, bool seed, bool a
 
     internal async Task<bool> ProbeAsync(InstalledPayload candidate, CancellationToken cancellation)
     {
-        var start = new ProcessStartInfo(Path.Combine(candidate.Directory, "host", "AgentLink.Host.exe"))
+        var start = new ProcessStartInfo(Path.Combine(candidate.Directory, "AgentLink.Host.exe"))
             { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = candidate.Directory };
         // Both first install and cold repair probe copied state without a live shutdown receipt.
         start.ArgumentList.Add(offline ? "--probe-seed" : "--probe-update");

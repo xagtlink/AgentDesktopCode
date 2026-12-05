@@ -1,10 +1,10 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Agent Link" Manufacturer="Steercrew" Version="$(LinkProductVersion)"
+  <Package Name="xagt link" Manufacturer="Steercrew" Version="$(LinkProductVersion)"
            Scope="perUser" UpgradeCode="14F93887-700E-43C5-84BF-55266AA93529">
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="AgentLink.ico" SourceFile="$(IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="AgentLink.ico" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Agent Link is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of xagt link is already installed." />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">
         <Directory Id="Steercrew" Name="Steercrew">
@@ -14,7 +14,7 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuAndStartup" Guid="48BDB702-E991-4B03-9B15-CF3E71C47FF1">
-        <Shortcut Id="AgentLinkStart" Name="Agent Link" Target="[INSTALLFOLDER]AgentLink.exe"
+        <Shortcut Id="AgentLinkStart" Name="xagt link" Target="[INSTALLFOLDER]AgentLink.exe"
                   WorkingDirectory="INSTALLFOLDER" Icon="AgentLink.ico" IconIndex="0" />
         <RegistryValue Root="HKCU" Key="Software\Steercrew\AgentLink" Name="Installed"
                        Type="integer" Value="1" KeyPath="yes" />
@@ -22,7 +22,7 @@
                        Name="Steercrew.AgentLink" Type="string" Value="&quot;[INSTALLFOLDER]AgentLink.exe&quot; --background" />
       </Component>
     </StandardDirectory>
-    <Feature Id="AgentLink" Title="Agent Link">
+    <Feature Id="AgentLink" Title="xagt link">
       <ComponentGroupRef Id="Application" />
       <ComponentRef Id="StartMenuAndStartup" />
     </Feature>

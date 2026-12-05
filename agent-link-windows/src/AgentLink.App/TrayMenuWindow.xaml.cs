@@ -42,6 +42,9 @@ public partial class TrayMenuWindow : Window
     private readonly List<(string Title, IReadOnlyList<TrayMenuEntry> Items)> navigation = [];
     private IReadOnlyList<TrayMenuEntry> configuration = [];
     private bool dispatching;
+    private readonly DispatcherTimer hoverDrill = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    private TrayMenuEntry? pendingDrill;
+    private DateTime renderedUtc = DateTime.MinValue;
 
     internal TrayMenuWindow(IReadOnlyList<TrayMenuEntry> entries, Func<TrayMenuEntry, Task> dispatch)
     {
@@ -59,6 +62,16 @@ public partial class TrayMenuWindow : Window
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; GoBack(); }
+        };
+        hoverDrill.Tick += (_, _) =>
+        {
+            hoverDrill.Stop();
+            if (pendingDrill is { Children: { } children })
+            {
+                navigation.Add((pendingDrill.Text, children));
+                RenderActive();
+            }
+            pendingDrill = null;
         };
         configuration = entries;
     }
@@ -85,6 +98,9 @@ public partial class TrayMenuWindow : Window
 
     private void Render(IReadOnlyList<TrayMenuEntry> entries, string? title)
     {
+        renderedUtc = DateTime.UtcNow;
+        pendingDrill = null;
+        hoverDrill.Stop();
         Rows.Children.Clear();
         if (title is not null) Rows.Children.Add(BackBar(title));
         foreach (var entry in entries) Rows.Children.Add(BuildRow(entry));
@@ -196,6 +212,22 @@ public partial class TrayMenuWindow : Window
         };
         AutomationProperties.SetName(button, entry.Text);
         button.Click += async (_, _) => await ActivateAsync(entry);
+        if (entry.Kind == TrayMenuEntryKind.Submenu)
+        {
+            button.MouseEnter += (_, _) =>
+            {
+                // Skip rows already under the pointer right after a re-render
+                // (e.g. navigating back) — drill in only on a deliberate hover.
+                if ((DateTime.UtcNow - renderedUtc).TotalMilliseconds < 450) return;
+                pendingDrill = entry;
+                hoverDrill.Stop();
+                hoverDrill.Start();
+            };
+            button.MouseLeave += (_, _) =>
+            {
+                if (ReferenceEquals(pendingDrill, entry)) { pendingDrill = null; hoverDrill.Stop(); }
+            };
+        }
         return button;
     }
 

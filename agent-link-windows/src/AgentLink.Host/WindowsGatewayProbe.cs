@@ -25,7 +25,7 @@ internal static class WindowsGatewayProbe
         }
         var identity = LinkIdentity.Load(snapshot, requireExisting: !seed);
         Directory.CreateDirectory(gatewayData);
-        var installRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+        var installRoot = Path.GetFullPath(AppContext.BaseDirectory);
         var node = LinkHost.ProcessInfo(Path.Combine(installRoot, "runtime", "gateway-node.exe"), gatewayData);
         node.ArgumentList.Add("--import");
         node.ArgumentList.Add(new Uri(Path.Combine(installRoot, "runtime", "await-parent.mjs")).AbsoluteUri);

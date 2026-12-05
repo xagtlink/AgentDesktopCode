@@ -83,37 +83,37 @@ internal static class Program
 
         IReadOnlyList<TrayMenuEntry> BuildTray() =>
         [
-            new(TrayMenuEntryKind.Header, "最近会话"),
+            new(TrayMenuEntryKind.Header, Ui.RecentSessions),
             .. catalog.Current.Sessions.Take(3).Select(SessionItem),
             .. catalog.Current.Sessions.Length > 3 ? new TrayMenuEntry[]
             {
-                new(TrayMenuEntryKind.Submenu, "更多会话", Children:
+                new(TrayMenuEntryKind.Submenu, Ui.MoreSessions, Children:
                 [
                     .. catalog.Current.Sessions.Skip(3).Take(5).Select(SessionItem),
-                    new(TrayMenuEntryKind.Item, "查看全部最近会话", Action: "openRecent"),
+                    new(TrayMenuEntryKind.Item, Ui.AllRecentSessions, Action: "openRecent"),
                 ]),
             } : [],
             new(TrayMenuEntryKind.Separator, ""),
-            new(TrayMenuEntryKind.Submenu, pendingPairings > 0 ? $"连接手机  ·  {pendingPairings} 待批准" : "连接手机", Icon: "phone", Children:
+            new(TrayMenuEntryKind.Submenu, pendingPairings > 0 ? $"{Ui.ConnectPhone}  ·  {Ui.PendingCount(pendingPairings)}" : Ui.ConnectPhone, Icon: "phone", Children:
                 [
-                    new(TrayMenuEntryKind.Item, "配对这台电脑", Action: "openPhone", Id: "pair", Icon: "pair"),
-                    new(TrayMenuEntryKind.Item, "下载 Control App", Action: "openPhone", Id: "download"),
-                    new(TrayMenuEntryKind.Item, pendingPairings > 0 ? $"待批准的请求  ({pendingPairings})" : "待批准的请求",
+                    new(TrayMenuEntryKind.Item, Ui.PairComputer, Action: "openPhone", Id: "pair", Icon: "pair"),
+                    new(TrayMenuEntryKind.Item, Ui.DownloadControlApp, Action: "openPhone", Id: "download"),
+                    new(TrayMenuEntryKind.Item, pendingPairings > 0 ? $"{Ui.PendingRequests}  ({pendingPairings})" : Ui.PendingRequests,
                         Action: "openPhone", Id: "requests", Icon: "check"),
                 ]),
-            new(TrayMenuEntryKind.Submenu, "新建会话", Icon: "invite", Children:
+            new(TrayMenuEntryKind.Submenu, Ui.NewSession, Icon: "invite", Children:
                 new[] { "codex-desktop", "codex", "claude-desktop", "claude" }
                 .Select(engine => new TrayMenuEntry(TrayMenuEntryKind.Item, NativeSessions.Name(engine),
                     Action: "newSession", Id: engine, Badge: engine)).ToArray()),
-            new(TrayMenuEntryKind.Item, "打开主窗口", Action: "openMain", Icon: "open"),
-            new(TrayMenuEntryKind.Submenu, "配置与连接", Icon: "settings", Children:
-                new[] { "通用设置", "工作区", "手机列表", "设备列表", "会员信息", "用量", "MCP 连接" }
-                .Select(page => new TrayMenuEntry(TrayMenuEntryKind.Item, page, Action: "openPage", Id: page))
+            new(TrayMenuEntryKind.Item, Ui.OpenMainWindow, Action: "openMain", Icon: "open"),
+            new(TrayMenuEntryKind.Submenu, Ui.SettingsConnections, Icon: "settings", Children:
+                new[] { "工作区", "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台" }
+                .Select(page => new TrayMenuEntry(TrayMenuEntryKind.Item, Ui.PageLabel(page), Action: "openPage", Id: page))
                 .Concat(StartupEntry.UpdatesAvailable
-                    ? [new(TrayMenuEntryKind.Item, "检查 Agent Link 更新", Action: "linkUpdate")]
+                    ? [new(TrayMenuEntryKind.Item, Ui.CheckUpdates, Action: "linkUpdate")]
                     : Array.Empty<TrayMenuEntry>()).ToArray()),
             new(TrayMenuEntryKind.Separator, ""),
-            new(TrayMenuEntryKind.Item, "退出 Agent Link", Action: "exit", Icon: "exit"),
+            new(TrayMenuEntryKind.Item, Ui.ExitApp, Action: "exit", Icon: "exit"),
         ];
 
         async Task DispatchAsync(TrayMenuEntry entry)
@@ -128,7 +128,7 @@ internal static class Program
                 case "openSession":
                     var session = catalog.Current.Sessions.FirstOrDefault(item => item.Id == entry.Id && item.Engine == entry.Value);
                     if (session is not null) main.OpenSession(session.Engine, session);
-                    else main.ShowError("该会话已不在本机索引中，请刷新后重试。");
+                    else main.ShowError(Ui.SessionGone);
                     break;
                 case "linkUpdate" when StartupEntry.LauncherPath is { } bootstrap:
                     try
@@ -137,10 +137,10 @@ internal static class Program
                         start.ArgumentList.Add("--check-update");
                         using var update = Process.Start(start) ?? throw new IOException("Launcher did not start.");
                         await update.WaitForExitAsync();
-                        if (update.ExitCode != 0) main.ShowError("更新检查暂未完成。");
+                        if (update.ExitCode != 0) main.ShowError(Ui.UpdateCheckFailed);
                     }
                     catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)
-                    { main.ShowError("无法启动更新检查。"); }
+                    { main.ShowError(Ui.UpdateLaunchFailed); }
                     break;
                 case "exit": await ExitAsync(confirm: true); break;
             }
@@ -149,7 +149,7 @@ internal static class Program
         async Task ExitAsync(bool confirm)
         {
             if (exiting) return;
-            if (confirm && MessageBox.Show("退出后，手机将暂时无法连接这台电脑。", "Agent Link",
+            if (confirm && MessageBox.Show(Ui.ExitConfirm, Ui.Name,
                 MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
             exiting = true;
             try { await LinkProtocol.CallAsync(new("exit")); }
@@ -254,7 +254,7 @@ internal static class Program
     private static void StartHost()
     {
         if (LinkUpdateTransition.IsHeld()) return;
-        using var child = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "host", "AgentLink.Host.exe"))
+        using var child = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgentLink.Host.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true,
         });

@@ -58,7 +58,7 @@ internal static class Program
 internal sealed class LinkHost : IDisposable
 {
     private const string OwnerRoot = "/api/v2/personal-access/";
-    private static string InstallRoot => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+    private static string InstallRoot => Path.GetFullPath(AppContext.BaseDirectory);
     private static string MemberOrigin =>
         Environment.GetEnvironmentVariable("AGENT_LINK_MEMBER_ORIGIN") is { Length: > 0 } configured
             && configured.StartsWith("https://", StringComparison.Ordinal)
@@ -947,6 +947,11 @@ internal sealed class LinkHost : IDisposable
                         ssArgs["requestKey"]?.GetValue<string>(), cancellation));
                 case "devices":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
+                case "agentAccess":
+                    return new(true, Data: await OwnerAsync(HttpMethod.Get, "agent-access", null, cancellation));
+                case "setAgentControl" when request.Id is { Length: > 0 and < 129 } phoneId &&
+                    phoneId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') && request.Args is { } control:
+                    return new(true, Data: await OwnerAsync(HttpMethod.Put, $"devices/{phoneId}/agent-control", control, cancellation));
                 case "workspaceAccess" or "setWorkspaceAccess" or "cancelDiscoveredWorkspace":
                 {
                     var capability = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);

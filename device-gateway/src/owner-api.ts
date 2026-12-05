@@ -49,6 +49,8 @@ import { releaseBinding } from './bindings.js';
  * through a narrow structural seam (undefined → PERSONAL_ACCESS_FAILURE).
  */
 type OwnerAuth = GatewayAuth & {
+  agentAccess?(): JsonObject[];
+  setAgentControl?(deviceId: string, body: JsonObject): JsonObject;
   decide?(rid: string, approve: boolean): MaybePromise<JsonObject>;
   pairingApprovalRequired?(): boolean;
   setPairingApprovalRequired?(required: boolean): void;
@@ -433,6 +435,16 @@ export async function handleOwnerRoute(
       try {
         return { status: 200, body: await ctx.scheduleOwnership(parts[5], jsonBody(req)) };
       } finally { finish?.(); }
+    }
+    if (method === 'GET' && path === `${ROOT}/agent-access`) {
+      const auth = ctx.auth as OwnerAuth;
+      if (!auth.agentAccess) fail('OPERATION_NOT_ALLOWED', 403);
+      return { status: 200, body: auth.agentAccess() };
+    }
+    if (method === 'PUT' && parts.length === 7 && parts[4] === 'devices' && parts[6] === 'agent-control') {
+      const auth = ctx.auth as OwnerAuth;
+      if (!auth.setAgentControl) fail('OPERATION_NOT_ALLOWED', 403);
+      return { status: 200, body: auth.setAgentControl(parts[5], jsonBody(req)) };
     }
     if (scheduler && parts.length === 7 && parts[4] === 'devices' && parts[6] === 'local-schedule-grant') {
       const auth = ctx.auth as OwnerAuth;

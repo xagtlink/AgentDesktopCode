@@ -22,9 +22,13 @@ internal sealed class McpPage : ScrollViewer
     private readonly StackPanel page = new() { Margin = new Thickness(24, 18, 24, 18) };
     private static readonly Regex ServerName = new(@"^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$", RegexOptions.CultureInvariant);
 
-    internal McpPage(IReadOnlyList<ManagedAgent> managed)
+    internal McpPage(IReadOnlyList<ManagedAgent> managed, string? engine = null, string? desktopConfig = null)
     {
         this.managed = managed;
+        DesktopConfig = desktopConfig ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Claude", "claude_desktop_config.json");
+        target.SelectedIndex = engine switch { "claude" => 1, "claude-desktop" => 2, _ => 0 };
+        if (target.SelectedIndex == 2) { transport.SelectedIndex = 1; transport.IsEnabled = false; }
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         Content = page;
         page.Children.Add(MainWindow.Text("MCP 连接", 24));
@@ -43,7 +47,8 @@ internal sealed class McpPage : ScrollViewer
             endpointLabel.Text = transport.SelectedIndex == 0 ? "服务地址" : "可执行文件或命令";
             argumentsLabel.Visibility = arguments.Visibility = transport.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
-        argumentsLabel.Visibility = arguments.Visibility = Visibility.Collapsed;
+        argumentsLabel.Visibility = arguments.Visibility = transport.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
+        endpointLabel.Text = transport.SelectedIndex == 0 ? "服务地址" : "可执行文件或命令";
         var buttons = new WrapPanel { Margin = new(0, 12, 0, 0) };
         AddButton(buttons, "刷新服务", ListAsync);
         AddButton(buttons, "保存到 Agent", AddAsync);
@@ -172,17 +177,16 @@ internal sealed class McpPage : ScrollViewer
         notice.Text = tools.Length == 0 ? "连接成功，服务未公开工具。" : "连接成功 · " + string.Join("、", tools);
     }
 
-    private static string DesktopConfig => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Claude", "claude_desktop_config.json");
+    private string DesktopConfig { get; }
     private static JsonObject Object(JsonNode? value) => value as JsonObject ?? new JsonObject();
-    private static JsonObject ReadDesktop()
+    private JsonObject ReadDesktop()
     {
         return File.Exists(DesktopConfig)
             ? JsonNode.Parse(File.ReadAllText(DesktopConfig)) as JsonObject ?? throw new IOException("Claude 桌面版配置格式无效。")
             : new JsonObject();
     }
 
-    private static void WriteDesktop(string id, JsonObject? server)
+    private void WriteDesktop(string id, JsonObject? server)
     {
         var config = ReadDesktop();
         if (config["mcpServers"] is not JsonObject map)

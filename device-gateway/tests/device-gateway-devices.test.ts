@@ -923,6 +923,40 @@ describe('updateScope / updateScopeResources', () => {
   });
 });
 
+describe('per-phone Agent controls', () => {
+  it('isolates same-name phones and clients, retains read access and survives scope sync and restart', () => {
+    const scopes = [launch('codex'), launch('codex-desktop')];
+    const actions = ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'];
+    const pair = () => mintDevice({ launchScopes: scopes, actions, label: 'Phone' }).issued;
+    const first = pair(), second = pair();
+    const id = String(first.deviceGrantId), token = String(first.accessToken);
+    devices.appendLaunchedTask(id, 1, 'wl-1', 'p1', 'codex', 'cli-task');
+    devices.appendLaunchedTask(id, 2, 'wl-1', 'p1', 'codex-desktop', 'desktop-task');
+    const set = (enabled: boolean, revision: string) => devices.setAgentControl(id,
+      { engineId: 'codex', enabled, expectedGrantRevision: revision });
+    expect(set(false, '3')).toMatchObject({ grantRevision: '4' });
+    expectFail(() => set(true, '3'), 'GRANT_REVISION_CONFLICT');
+    devices.updateScopeResources(id, 'scope-sync-test', '4', [localRes('cli-task'), localRes('desktop-task')], scopes, actions);
+    store.close();
+    store = new GatewayStore(dir);
+    devices = new Devices(store, () => key, () => undefined, undefined, 'https://gw.test');
+    expect(devices.agentAccess().find(row => row.deviceGrantId === id)?.engines).toEqual(expect.arrayContaining([
+      { engineId: 'codex', canControl: true, enabled: false },
+      { engineId: 'codex-desktop', canControl: true, enabled: true }]));
+    expectFail(() => devices.authorizeLaunch(token, 'wl-1', 'p1', 'codex'), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => devices.authorizeLocal(token, 'wl-1', 'cli-task', 'CONTROL'), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => devices.authorizeLocalDevice(id, 'wl-1', 'cli-task', 'INTERACT'), 'DEVICE_SCOPE_DENIED');
+    expect(devices.authorizeLocal(token, 'wl-1', 'cli-task', 'OBSERVE').id).toBe(id);
+    expect(devices.authorizeLocal(token, 'wl-1', 'desktop-task', 'INTERACT').id).toBe(id);
+    expect(devices.authorizeLaunch(String(second.accessToken), 'wl-1', 'p1', 'codex').id).toBe(second.deviceGrantId);
+    set(true, '5');
+    expect(devices.authorizeLaunch(token, 'wl-1', 'p1', 'codex').id).toBe(id);
+    devices.revoke(id);
+    expect(devices.agentAccess().map(row => row.deviceGrantId)).toEqual([second.deviceGrantId]);
+    expectFail(() => set(true, '6'), 'DEVICE_REVOKED');
+  });
+});
+
 describe('appendLaunchedTask', () => {
   const launched = () => mintDevice({
     launchScopes: [launch('pi', 'proj-1')],

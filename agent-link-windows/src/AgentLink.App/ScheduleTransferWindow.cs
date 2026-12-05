@@ -26,7 +26,7 @@ internal sealed class ScheduleTransferWindow : Window
     internal ScheduleTransferWindow(Func<LinkRequest, Task<LinkReply>> call)
     {
         this.call = call;
-        Title = "Agent Link · 迁移定时规则";
+        Title = Ui.T("xagt link · 迁移定时规则", "xagt link · Move scheduled rules");
         Width = 580;
         Height = 450;
         MinWidth = 430;

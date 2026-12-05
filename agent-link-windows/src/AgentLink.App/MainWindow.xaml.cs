@@ -13,7 +13,7 @@ namespace AgentLink;
 public partial class MainWindow : Window
 {
     private static readonly string[] NativeEngines = ["codex-desktop", "codex", "claude-desktop", "claude", "opencode", "devin"];
-    private static readonly string[] SettingsPages = ["通用设置", "工作区", "手机列表", "设备列表", "会员信息", "用量", "MCP 连接", "高级配置"];
+    private static readonly string[] SettingsPages = ["工作区", "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台", "高级配置"];
     private readonly NativeSessions catalog;
     private readonly LinkWindow connection = new();
     private readonly PhoneConnectionPage phoneConnection;
@@ -44,7 +44,7 @@ public partial class MainWindow : Window
         LinkTheme.Apply(Resources);
         try { if (File.Exists(PreferencesPath)) closeToTray = JsonSerializer.Deserialize<bool>(File.ReadAllText(PreferencesPath)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "通用设置" : "");
+        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "工作区" : "");
         Closing += (_, e) =>
         {
             e.Cancel = true;
@@ -57,6 +57,13 @@ public partial class MainWindow : Window
             Hide();
         };
         Activated += (_, _) => { LinkTheme.Apply(Resources); connection.ApplyTheme(); };
+        SearchPrompt.Text = Ui.SearchHint;
+        AutomationProperties.SetName(SearchText, Ui.SearchHint);
+        ClearSearch.ToolTip = Ui.ClearSearch;
+        AutomationProperties.SetName(ClearSearch, Ui.ClearSearch);
+        ConnectLabel.Text = Ui.ConnectPhone;
+        AutomationProperties.SetName(ConnectPhone, Ui.ConnectPhone);
+        ReturnToSessions.Content = Ui.BackToSessions;
         initializing = false;
     }
 
@@ -88,13 +95,15 @@ public partial class MainWindow : Window
     {
         PendingBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PendingLabel.Text = count.ToString();
-        AutomationProperties.SetName(ConnectPhone, count > 0 ? $"连接手机，{count} 个待批准请求" : "连接手机");
+        AutomationProperties.SetName(ConnectPhone, count > 0
+            ? Ui.ConnectPhone + Ui.T($"，{count} 个待批准请求", $", {count} pending requests")
+            : Ui.ConnectPhone);
     }
 
     internal void ShowError(string message)
     {
         Open();
-        MessageBox.Show(this, message, "Agent Link", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(this, message, Ui.Name, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     internal void OpenSession(string engineId, NativeSession? session)
@@ -117,14 +126,14 @@ public partial class MainWindow : Window
         ReturnToSessions.Visibility = current.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SearchBar.Visibility = current.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var settingsEntry = current.Length == 0 || current == "连接手机";
-        SectionButton.Content = settingsEntry ? "⚙  配置与连接" : "‹  返回会话";
-        AutomationProperties.SetName(SectionButton, settingsEntry ? "配置与连接" : "返回会话");
-        HeaderBrandMark.Visibility = settingsEntry ? Visibility.Visible : Visibility.Collapsed;
-        ShellHeading.Text = settingsEntry ? "Agent Link" : "配置与连接";
+        SectionButton.Content = settingsEntry ? "⚙  " + Ui.SettingsConnections : Ui.BackToSessions;
+        AutomationProperties.SetName(SectionButton, settingsEntry ? Ui.SettingsConnections : Ui.BackToSessions.TrimStart('‹', ' '));
+        HeaderBrand.Visibility = settingsEntry ? Visibility.Collapsed : Visibility.Visible;
+        ShellHeading.Text = Ui.SettingsConnections;
         if (current.Length != 0 && current != "连接手机")
         {
-            AddNavLabel("配置");
-            foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(page, null, current == page, () => Open(page)));
+            AddNavLabel(Ui.SectionSettings);
+            foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(Ui.PageLabel(page), null, current == page, () => Open(page)));
             return;
         }
         if (current.Length == 0) RenderLibrarySidebar();
@@ -182,7 +191,7 @@ public partial class MainWindow : Window
                     phoneConnection.AutoApprove.Style = (Style)Resources["MobileSwitch"];
                     phoneConnection.Open(phoneSection);
                     return;
-                case "手机列表": case "会员信息": case "通用设置":
+                case "手机列表": case "会员信息": case "启动与后台":
                     Page.Content = connection;
                     if (current == "手机列表") connection.OpenConnectionTab();
                     else if (current == "会员信息") connection.OpenMemberTab();
@@ -195,14 +204,20 @@ public partial class MainWindow : Window
                     return;
                 case "高级配置":
                     Page.Content = advanced;
-                    await advanced.OpenAsync();
+                    var workspaceKey = accessWorkspaceKey;
+                    accessWorkspaceKey = null;
+                    await advanced.OpenAsync(workspaceKey);
                     return;
+                case "Agent 接入": await RenderAgentAccessAsync(version); return;
                 case "设备列表": await RenderDevicesAsync(version); return;
                 case "用量": await RenderUsageAsync(version); return;
-                case "MCP 连接": Page.Content = new McpPage(managed); return;
+                case "MCP 连接":
+                    Page.Content = new McpPage(managed, accessMcpEngine, accessMcpPath);
+                    accessMcpEngine = accessMcpPath = null;
+                    return;
             }
             if (Page.Content is not DockPanel || current != "")
-                SetPage(current == "" ? "最近会话" : current, "正在读取本机数据…");
+                SetPage(current == "" ? Ui.RecentSessions : Ui.PageLabel(current), Ui.ReadingData);
             var native = catalog.RefreshAsync(force);
             var worker = ReadManagedAsync();
             await native;
@@ -214,7 +229,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error) when (IsUnavailable(error))
         {
-            if (version == pageVersion) SetPage(current.Length > 0 ? current : "最近会话", "暂时无法读取，请刷新后重试。");
+            if (version == pageVersion) SetPage(current.Length > 0 ? Ui.PageLabel(current) : Ui.RecentSessions, Ui.ReadFailed);
         }
     }
 

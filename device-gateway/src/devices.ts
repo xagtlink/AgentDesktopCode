@@ -25,12 +25,15 @@ import {
   normalizeScope,
   permitsLaunch,
   permitsLaunchTarget,
+  allowsEngineControl,
+  localTaskEngineKey,
   scopeContains,
   seal,
   secret,
   text,
   unseal,
   type Device,
+  type DeviceRequest,
   type Host,
   type Invite,
   type LaunchScope,
@@ -729,11 +732,7 @@ export class Devices {
 
   authorizeLocal(token: string, backendStoreId: string, taskId: string, action: string): Device {
     const d = this.authenticate(token);
-    if (!(d.actions ?? []).includes(action)
-      || !scopeContains(d, 'WORKER_LOCAL', backendStoreId, taskId)) {
-      fail('DEVICE_SCOPE_DENIED', 403);
-    }
-    return d;
+    return this.checkLocalAction(d, backendStoreId, taskId, action);
   }
 
   /** Recheck a native resource for a background projection without retaining a bearer token. */
@@ -741,11 +740,85 @@ export class Devices {
     return this.store.transaction(() => {
       const d = this.store.get<Device>('device', deviceId);
       this.active(d);
-      if (!(d.actions ?? []).includes(action)
-        || !scopeContains(d, 'WORKER_LOCAL', backendStoreId, taskId)) {
-        fail('DEVICE_SCOPE_DENIED', 403);
+      return this.checkLocalAction(d, backendStoreId, taskId, action);
+    });
+  }
+
+  private checkLocalAction(d: Device, store: string, task: string, action: string): Device {
+    if (!d.actions?.includes(action) || !scopeContains(d, 'WORKER_LOCAL', store, task)) fail('DEVICE_SCOPE_DENIED', 403);
+    if (action !== 'OBSERVE' && d.engineControlBlocks?.length) {
+      const engine = this.taskEngine(store, task);
+      // Legacy manual grants may have no attributable launch until their task is read.
+      if (!engine || !allowsEngineControl(d, engine)) fail('DEVICE_SCOPE_DENIED', 403);
+    }
+    return d;
+  }
+
+  /** Owner-only summary. Keep tokens, task content and installation metadata out of the UI. */
+  agentAccess(): Json[] {
+    const launches = this.legacyTaskEngines();
+    return this.store.list<Device>('device').filter(d => d.state === 'ACTIVE' && !this.grantExpired(d)
+      && d.label !== 'Sage Link 任务派发').map(d => {
+      const engines = this.agentGrants(d, launches);
+      return { deviceGrantId: d.id, label: d.label, grantRevision: String(d.revision),
+        unclassifiedTasks: d.resources?.some(r => r.kind === 'WORKER_LOCAL' && r.taskId &&
+          !this.taskEngine(r.backendStoreId, r.taskId, launches)) ?? false,
+        engines: [...engines].map(([engineId, grant]) => ({ engineId, canControl: grant.canControl,
+          enabled: grant.canControl && allowsEngineControl(d, engineId) })) };
+    });
+  }
+
+  private legacyTaskEngines() {
+    const engines = new Map<string, string>();
+    for (const row of this.store.list<DeviceRequest>('local-launch')) {
+      if (row.backendStoreId && row.taskId && row.engineId) engines.set(localTaskEngineKey(row.backendStoreId, row.taskId), row.engineId);
+    }
+    return engines;
+  }
+
+  private taskEngine(store: string, task: string, legacy?: Map<string, string>) {
+    const key = localTaskEngineKey(store, task);
+    return this.store.get<string>('local-task-engine', key) ?? (legacy ?? this.legacyTaskEngines()).get(key);
+  }
+
+  private agentGrants(d: Device, launches: Map<string, string>) {
+    const grants = new Map<string, { stores: Set<string>; canControl: boolean }>();
+    function add(engine: string, store: string, canControl: boolean) {
+      const grant = grants.get(engine) ?? { stores: new Set<string>(), canControl: false };
+      grant.stores.add(store);
+      grant.canControl ||= canControl;
+      grants.set(engine, grant);
+    }
+    if (d.actions?.includes('LAUNCH')) {
+      for (const s of d.launchScopes ?? []) add(s.engineId, s.backendStoreId, true);
+    }
+    for (const r of d.resources ?? []) {
+      if (r.kind !== 'WORKER_LOCAL' || !r.taskId) continue;
+      const engine = this.taskEngine(r.backendStoreId, r.taskId, launches);
+      if (engine) add(engine, r.backendStoreId, !!d.actions?.some(action =>
+        ['CONTROL', 'INTERACT', 'APPROVE', 'COLLABORATE', 'ADOPT', 'HANDOFF'].includes(action)));
+    }
+    return grants;
+  }
+
+  setAgentControl(deviceId: string, value: Json): Json {
+    const body = exact(value, 'engineId', 'enabled', 'expectedGrantRevision');
+    const engine = text(body, 'engineId');
+    id(engine);
+    if (typeof body.enabled !== 'boolean') fail('INVALID_REQUEST', 400);
+    return this.store.transaction(() => {
+      const d = this.activeDevice(deviceId);
+      if (String(d.revision) !== text(body, 'expectedGrantRevision')) fail('GRANT_REVISION_CONFLICT', 409);
+      const grant = this.agentGrants(d, this.legacyTaskEngines()).get(engine);
+      if (!grant?.canControl || d.label === 'Sage Link 任务派发') fail('DEVICE_SCOPE_DENIED', 403);
+      const blocks = d.engineControlBlocks ?? [];
+      if (allowsEngineControl(d, engine) !== body.enabled) {
+        d.engineControlBlocks = blocks.filter(b => b.engineId !== engine);
+        if (!body.enabled) d.engineControlBlocks.push({ engineId: engine, backendStoreIds: [...grant.stores] });
+        this.advanceDeviceRevision(d);
+        this.putScope('device', deviceId, d);
       }
-      return d;
+      return { grantRevision: String(d.revision), enabled: body.enabled };
     });
   }
 
@@ -851,6 +924,7 @@ export class Devices {
       }
       if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) fail('SCOPE_RESOURCE_LIMIT', 429);
       d.resources = [...(d.resources ?? []), { kind: 'WORKER_LOCAL', backendStoreId, taskId }];
+      this.store.put('local-task-engine', localTaskEngineKey(backendStoreId, taskId), engineId);
       this.advanceDeviceRevision(d);
       this.putScope('device', deviceId, d);
     });
@@ -991,6 +1065,7 @@ export class Devices {
       const now = this.now();
       return this.store.list<Device>('device').map((d) => ({
         ...this.deviceView(d),
+        ...(d.engineControlBlocks?.length && { controlDisabledEngines: d.engineControlBlocks.map(b => b.engineId) }),
         grantActive: d.state === 'ACTIVE' && !this.grantExpired(d),
         pairingSlotOccupied: this.occupiesPairingSlot(d, now),
       }));
@@ -1115,7 +1190,7 @@ export class Devices {
     // Leave any untracked revision unusable until the owner explicitly regrants.
     if (grant?.deviceRevision === device.revision) {
       const launchScopes = device.state === 'ACTIVE' && device.actions?.includes('LAUNCH')
-        ? grant.launchScopes.filter(target => permitsLaunchTarget(device, target)) : [];
+        ? grant.launchScopes.filter(target => permitsLaunchTarget({ launchScopes: device.launchScopes }, target)) : [];
       device.localScheduleGrant = { launchScopes, deviceRevision: device.revision + 1,
         revision: grant.revision + Number(launchScopes.length !== grant.launchScopes.length) };
     }

@@ -11,7 +11,7 @@ internal static class PayloadArchive
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly string[] RequiredFiles =
-        ["AgentLink.exe", "host/AgentLink.Host.exe", "runtime/gateway-node.exe", "components/gateway/device-gateway.mjs"];
+        ["AgentLink.exe", "AgentLink.Host.exe", "runtime/gateway-node.exe", "components/gateway/device-gateway.mjs"];
     private static readonly HashSet<string> DeviceNames = new(Names)
     {
         "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",

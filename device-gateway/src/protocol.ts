@@ -117,6 +117,8 @@ export interface LocalScheduleGrant {
 export const resourceKey = (r: Resource): string =>
   `${r.kind}:${r.backendStoreId}:${r.kind === 'ACS_SESSION' ? r.sessionId : r.taskId}`;
 
+export const localTaskEngineKey = (store: string, task: string) => JSON.stringify([store, task]);
+
 export const launchScopeKey = (s: LaunchScope): string =>
   `${s.backendStoreId}:${s.projectId}:${s.engineId}`;
 
@@ -124,6 +126,8 @@ export const launchScopeKey = (s: LaunchScope): string =>
 export interface ScopeRecord {
   resources?: Resource[];
   launchScopes?: LaunchScope[];
+  /** Owner restrictions on this paired device, independent of workspace scope sync. */
+  engineControlBlocks?: { engineId: string; backendStoreIds: string[] }[];
   /** Derived from resources on normalize; legacy write-only input. */
   sessions?: string[];
   actions?: string[];
@@ -150,9 +154,18 @@ export const scopeContains = (scope: ScopeRecord, kind: string, store: string, t
     r.kind === kind && r.backendStoreId === store &&
     (kind === 'ACS_SESSION' ? r.sessionId : r.taskId) === targetId);
 
+export const allowsEngineControl = (scope: ScopeRecord, engine: string | undefined) =>
+  !scope.engineControlBlocks?.some(block => block.engineId === engine);
+
 export const permitsLaunch = (scope: ScopeRecord, store: string, project: string, engine: string): boolean =>
-  (scope.launchScopes ?? []).some((s) =>
+  allowsEngineControl(scope, engine) && (scope.launchScopes ?? []).some((s) =>
     s.backendStoreId === store && s.projectId === project && s.engineId === engine);
+
+/** Older terminal/history operations do not bind a single engine at the worker. */
+export function restrictedControlStore(scope: ScopeRecord, store: string): boolean {
+  return scope.engineControlBlocks?.some(block => block.backendStoreIds.includes(store) ||
+    scope.launchScopes?.some(s => s.backendStoreId === store && s.engineId === block.engineId)) ?? false;
+}
 
 export const permitsLaunchTarget = (scope: ScopeRecord, target: LaunchScope): boolean =>
   permitsLaunch(scope, target.backendStoreId, target.projectId, target.engineId);
