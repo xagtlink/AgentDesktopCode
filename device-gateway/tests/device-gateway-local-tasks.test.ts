@@ -1164,6 +1164,17 @@ describe('LocalTaskAccess inputs', () => {
     expect((posted.body as Record<string, unknown>).requestKey).toMatch(/^mobile-/);
   });
 
+  it('can stop before native session initialization with the original turn pins', async () => {
+    const { access } = harness();
+    const path = `${ROOT}/${STORE}/tasks/native-t1/commands`;
+    fx.tasks['native-t1']!.nativeSessionId = null;
+    const body = { generation: 'g1', nativeTurnId: 't9', targetCommandId: 'c3', intent: 'STOP', requestKey: 'early' };
+    expect(await codeOf(remote(access, 'POST', path, { ...body, nativeTurnId: 'wrong' }, 'early')))
+      .toEqual({ code: 'NATIVE_TARGET_CHANGED', status: 409 });
+    expect((await remote(access, 'POST', path, body, 'early')).status).toBe(200);
+    expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(1);
+  });
+
   it('rejects unknown intents, stale guards and unsupported capabilities', async () => {
     const { access, devices } = harness();
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks/native-t1/commands`,
