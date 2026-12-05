@@ -2257,7 +2257,11 @@ export class LocalTaskAccess {
     if (!question) {
       id(text(parsed, 'generation'));
       id(text(parsed, 'targetCommandId'));
-      text(parsed, 'nativeSessionId');
+      // A newly spawned turn already has generation, command and turn pins
+      // while the engine is still assigning its session. STOP and input responses can use those
+      // pins alone. The facts comparison below still checks the absent ID.
+      if ((operation === 'STOP' || response) && !('nativeSessionId' in parsed)) id(text(parsed, 'nativeTurnId'));
+      else text(parsed, 'nativeSessionId');
     }
     if ('nativeTurnId' in parsed) text(parsed, 'nativeTurnId');
     if (!stop && !response && !question) {
