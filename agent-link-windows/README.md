@@ -62,7 +62,7 @@ The output directory contains the MSI, the full payload ZIP, and a manifest of t
 
 ### Member coordination MCP
 
-Run `runtime/gateway-node.exe components/gateway/xagt-mcp.mjs` from the installed Agent Link directory. Configure `XAGT_GATEWAY_URL` with the local owner listener's loopback origin and `XAGT_READER_FILE` with an owner-issued scoped reader credential. Enable an individual write lane only with its separate owner-approved credential. The MCP process does not need the local owner API token.
+Run `runtime/gateway-node.exe components/gateway/xagt-collab-mcp.mjs` from the installed Agent Link directory. Configure `XAGT_GATEWAY_URL` with the local owner listener's loopback origin and `XAGT_READER_FILE` with an owner-issued scoped reader credential. Enable an individual write lane only with its separate owner-approved credential. The MCP process does not need the local owner API token.
 
 For an approved cross-host handoff, use `XAGT_HANDOFF_FILE` and `XAGT_HANDOFF_URL`. If a paired Device access token expires during work, refresh it using that Device's normal session flow and submit the replacement through the local owner API `PUT /api/v2/personal-access/mcp-handoff-actions/{credentialRef}/credentials`. Supply `sourceDeviceToken`, `targetDeviceToken`, or both. A changed target address can be supplied as `targetOrigin` with a replacement target token. Agent Link checks the original signed target, Device identity, certificate pin and source grant revision before keeping the same handoff action and request key.
 

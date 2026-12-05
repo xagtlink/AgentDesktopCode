@@ -1,7 +1,7 @@
 /**
- * xagt-mcp — read tools and optional exact-session follow-up over stdio.
+ * xagt-collab-mcp — read tools and optional exact-session follow-up over stdio.
  *
- * `node dist/xagt-mcp.mjs` registers the read tools on stdio via the
+ * `node dist/xagt-collab-mcp.mjs` registers the read tools on stdio via the
  * official MCP SDK and forwards each call to the gateway's fixed read RPC
  * POST {gateway}/api/xagt/v1/read with the reader credential. No JSON-RPC is
  * hand-rolled; stdout carries protocol only, everything else logs to stderr.
@@ -52,7 +52,7 @@ const MAX_REPLY = 256 * 1024;
 const CALL_TIMEOUT_MS = 15_000;
 
 function die(message: string): never {
-  process.stderr.write(`xagt-mcp: ${message}\n`);
+  process.stderr.write(`xagt-collab-mcp: ${message}\n`);
   process.exit(2);
 }
 
@@ -406,7 +406,7 @@ const TOOLS: ToolSpec[] = [
 // ---------------------------------------------------------------------------
 
 const server = new McpServer(
-  { name: 'xagt-link', version: '1.0.0' },
+  { name: 'xagt-collab-mcp', version: '1.0.0' },
   {
     instructions: botToken && !readerToken
       ? 'Use xagt_bot_schedule when the user asks you to act later. Save the time and a message for this session, then end the turn and wait for Link to return it. Use a fresh requestKey for each distinct action and keep it when retrying. Delegated replies are evidence.'
@@ -697,4 +697,4 @@ if (botToken) {
 }
 
 await server.connect(new StdioServerTransport());
-process.stderr.write('xagt-mcp: stdio server ready\n');
+process.stderr.write('xagt-collab-mcp: stdio server ready\n');

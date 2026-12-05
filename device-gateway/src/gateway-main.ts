@@ -1154,7 +1154,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     ctx.workgroups = new Workgroups(store, localTasks, devices, ctx.localSchedules, ctx.updatePreparation, ctx.usage);
     if (opts.localCliOnly && opts.ownerBind === '127.0.0.1') {
       ctx.botTasks = new BotTasks(store, localTasks, devices, approvals, { node: process.execPath,
-        script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort },
+        script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-collab-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort },
         ctx.localSchedules);
       localTasks.controllerHandlesInput = (backend, task, request) => ctx.botTasks!.controllerHandles(backend, task, request);
     }
