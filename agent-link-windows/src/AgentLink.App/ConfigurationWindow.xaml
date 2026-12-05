@@ -139,7 +139,7 @@
                                 <TextBlock Text="留空使用引擎默认模型" Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
                             </StackPanel>
                             <CheckBox x:Name="EnabledWorkspace" Content="设为此引擎的当前工作区" Margin="0,16,0,0"/>
-                            <TextBlock Text="应用时，受影响的 Agent Link 引擎会重新加载。当前工作区有运行中的任务时，请等任务结束后再应用。"
+                            <TextBlock Text="应用时，受影响的 xagt link 引擎会重新加载。当前工作区有运行中的任务时，请等任务结束后再应用。"
                                        Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
                         </StackPanel>
                     </StackPanel>

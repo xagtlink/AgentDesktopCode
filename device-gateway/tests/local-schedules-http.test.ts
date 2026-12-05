@@ -233,6 +233,17 @@ it('enforces explicit per-phone schedule grants through native dispatch and rece
     expect((await ownerCall('GET', grantPath(second))).body).toEqual({ revision: 1, launchScopes: [] });
     expect((await putGrant(second, 1)).status).toBe(200);
     expect((await phoneCall('PUT', secondPath, second.token, { expectedRevision: 2, paused: false })).status).toBe(200);
+    // Exercise desktop owner commands against the same running gateway as both phones.
+    const access = await ownerCall('GET', '/agent-access');
+    expect(access.status).toBe(200);
+    const secondGrant = (access.body as unknown as Json[]).find(row => row.deviceGrantId === second.id)!;
+    const control = { expectedGrantRevision: secondGrant.grantRevision, engineId: target.engineId, enabled: false };
+    expect((await ownerCall('PUT', `/devices/${second.id}/agent-control`, control)).status).toBe(200);
+    const preflightPath = '/local-tasks/' + target.backendStoreId + '/task-preflights';
+    const choice = { projectId: target.projectId, engineId: target.engineId };
+    expect((await phoneCall('POST', preflightPath, second.token, choice)).status).toBe(403);
+    expect((await phoneCall('POST', preflightPath, first.token, choice)).status).toBe(200);
+    expect((await phoneCall('GET', rulePath, second.token)).status).toBe(403);
     expect((await ownerCall('DELETE', `/devices/${second.id}`)).status).toBe(204);
     now += 300_000;
     await scheduler().tick();

@@ -8,7 +8,7 @@ using AgentLink;
 if (args is ["health", var directory, var buildText])
 {
     if (File.ReadAllText(Path.Combine(directory, "AgentLink.exe")) != "tray-" + buildText ||
-        File.ReadAllText(Path.Combine(directory, "host", "AgentLink.Host.exe")) != "host-" + buildText)
+        File.ReadAllText(Path.Combine(directory, "AgentLink.Host.exe")) != "host-" + buildText)
         Environment.ExitCode = 1;
     return;
 }
@@ -117,7 +117,7 @@ try
     Console.WriteLine("PASS: force-killed activation released its lock and recovered the previous committed build.");
 
     var invalidBuild = 60;
-    foreach (var file in new[] { "../outside.exe", "aux.txt", "host/a.exe:stream", "Host/AGENTLINK.HOST.EXE" })
+    foreach (var file in new[] { "../outside.exe", "aux.txt", "host/a.exe:stream", "AGENTLINK.HOST.EXE" })
     {
         var invalid = CreatePayload(scratch, invalidBuild++, file);
         targets.Add(invalid.Target);
@@ -232,7 +232,7 @@ static (PayloadRelease Target, string Path) CreatePayload(string root, long buil
             hashes.Add(new { path = name, sha256 = badHash ? new string('0', 64) : Convert.ToHexString(SHA256.HashData(bytes)) });
         }
         Add("AgentLink.exe", "tray-" + build);
-        Add("host/AgentLink.Host.exe", "host-" + build);
+        Add("AgentLink.Host.exe", "host-" + build);
         Add("runtime/gateway-node.exe", "node-" + build);
         Add("components/gateway/device-gateway.mjs", "gateway-" + build);
         if (extra is not null) Add(extra, "unexpected", attributes);

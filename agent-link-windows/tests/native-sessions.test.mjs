@@ -7,6 +7,37 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+test('Agent access reports the first readable client configuration and keeps its contents private', () => {
+  const root = mkdtempSync(join(tmpdir(), 'link-agent-access-'));
+  const first = join(root, 'Claude'), second = join(root, 'Claude-3p');
+  const file = folder => join(folder, 'claude_desktop_config.json');
+  mkdirSync(first); mkdirSync(second);
+  const cli = join(root, 'config.toml');
+  try {
+    writeFileSync(file(first), '{');
+    writeFileSync(file(second), '{"marker":"private-test-value"}');
+    writeFileSync(cli, 'model="private-test-value"');
+    const read = () => {
+      const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
+      const result = spawnSync(process.execPath, [script, '--agent-access'], { encoding: 'utf8',
+        env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(!result.stdout.includes('private-test-value'));
+      return JSON.parse(result.stdout).sources;
+    };
+    let sources = read();
+    assert.equal(sources['claude-desktop'].path, file(second));
+    assert.equal(sources.codex.path, cli);
+    assert.equal(sources['codex-desktop'], undefined);
+    writeFileSync(file(first), '{}');
+    sources = read();
+    assert.equal(sources['claude-desktop'].path, file(first));
+  } finally {
+    for (const path of [file(first), file(second), cli]) unlinkSync(path);
+    rmdirSync(first); rmdirSync(second); rmdirSync(root);
+  }
+});
+
 test('Claude CLI file timestamps serialize as integral milliseconds across a mixed catalog', () => {
   const root = mkdtempSync(join(tmpdir(), 'agent-link-sessions-'));
   const projects = join(root, 'projects');

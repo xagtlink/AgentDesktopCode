@@ -64,7 +64,7 @@ public partial class MainWindow
     private void RenderLibrarySidebar()
     {
         Navigation.Children.Clear();
-        var recentButton = NavButton("最近会话", null, engine is null && workspaceFilter is null, () =>
+        var recentButton = NavButton(Ui.RecentSessions, null, engine is null && workspaceFilter is null, () =>
         {
             SearchText.Clear();
             recent = true;

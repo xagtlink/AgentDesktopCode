@@ -11,7 +11,7 @@
 
   <ItemGroup>
     <Compile Include="..\AgentLink.App\NativeSessions.cs" Link="NativeSessions.cs" />
-    <None Include="..\AgentLink.App\NativeSessions.mjs" Link="NativeSessions.mjs" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="..\AgentLink.App\NativeSessions.mjs" Link="NativeSessions.mjs" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\AgentLink.Contracts\AgentLink.Contracts.csproj" />
   </ItemGroup>
 

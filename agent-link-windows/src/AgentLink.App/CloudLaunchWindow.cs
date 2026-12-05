@@ -27,7 +27,7 @@ internal sealed class CloudLaunchWindow : Window
     internal CloudLaunchWindow(Func<LinkRequest, Task<LinkReply>> call, JsonObject directory)
     {
         this.call = call;
-        Title = "Agent Link · 云任务授权";
+        Title = Ui.T("xagt link · 云任务授权", "xagt link · Cloud task authorization");
         Width = 580;
         Height = 430;
         MinWidth = 430;

@@ -215,7 +215,7 @@ internal sealed class NativeSessions
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
         try
         {
-            await SendAsync(new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "codex_desktop", title = "Agent Link", version = "1.0" } } });
+            await SendAsync(new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "codex_desktop", title = "xagt link", version = "1.0" } } });
             await ReceiveAsync(1);
             await SendAsync(new { method = "initialized" });
             await SendAsync(new { id = 2, method = "thread/fork", @params = new { threadId = id, cwd = folder } });

@@ -41,6 +41,9 @@ import {
   id,
   isRecord,
   permitsLaunch,
+  restrictedControlStore,
+  allowsEngineControl,
+  localTaskEngineKey,
   text,
   type Device,
   type DeviceRequest,
@@ -752,6 +755,8 @@ export class LocalTaskAccess {
       if (r.kind !== 'WORKER_LOCAL') continue;
       const task = this.ok(await this.source(r.backendStoreId, 'GET', `/tasks/${r.taskId}`));
       if (task.taskId !== r.taskId) fail('LOCAL_BINDING_MISMATCH', 409);
+      if (r.taskId && typeof task.engineId === 'string')
+        this.store.put('local-task-engine', localTaskEngineKey(r.backendStoreId, r.taskId), task.engineId);
     }
     for (const s of launches) {
       const preflight = this.ok(await this.source(
@@ -794,6 +799,9 @@ export class LocalTaskAccess {
     if (p.length < 2) fail('OPERATION_NOT_ALLOWED', 403);
     const backend = p[0]!;
     id(backend);
+    // History commands and legacy unscoped terminals are routed by store alone.
+    if (method !== 'GET' && restrictedControlStore(d, backend) && (p[1] === 'history' ||
+      (p[1] === 'terminals' && !new URLSearchParams(query ?? '').has('engineId')))) fail('DEVICE_SCOPE_DENIED', 403);
     for (let i = 2; i < p.length; i++) id(p[i]);
     if (method === 'GET' && p.length === 4 && p[1] === 'projects' && p[3] === 'file-search') {
       if (!query || query.length > 2048) fail('INVALID_REQUEST', 400);
@@ -1210,6 +1218,9 @@ export class LocalTaskAccess {
         if (artifactChunk) await this.verifyArtifactChunk(backend, task, p[4]!, p[6]!, p[7]!, result);
         if (fileChunk) await this.verifyFileChunk(backend, task, p[4]!, p[6]!, p[7]!, result);
         if (p.length === 3 && result.taskId !== task) fail('LOCAL_BINDING_MISMATCH', 409);
+        if (p.length === 3 && result.taskId === task && typeof result.engineId === 'string' &&
+            this.store.get('local-task-engine', localTaskEngineKey(backend, task)) !== result.engineId)
+          this.store.put('local-task-engine', localTaskEngineKey(backend, task), result.engineId);
         let publicView: Json = (p.length === 3 && result.recipeID === WORKFLOW_RECIPE
           ? this.graphicsTaskView(result)
           : this.visible(result));
@@ -1825,6 +1836,7 @@ export class LocalTaskAccess {
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
     let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+    if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(device, parsed.adoptEngine)) fail('DEVICE_SCOPE_DENIED', 403);
     const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
       ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
 

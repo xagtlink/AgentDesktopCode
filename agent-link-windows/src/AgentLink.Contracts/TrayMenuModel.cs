@@ -140,12 +140,12 @@ public static class TrayMenuModel
         if (!snapshot.Reachable || snapshot.Status is null)
             return
             [
-                new(TrayMenuEntryKind.Header, "Agent Link · 后台连接中", Enabled: false),
+                new(TrayMenuEntryKind.Header, "xagt link · 后台连接中", Enabled: false),
                 new(TrayMenuEntryKind.Problem, "后台暂不可用，点这里打开面板", Action: "open", Icon: "warn"),
                 new(TrayMenuEntryKind.Separator, ""),
                 new(TrayMenuEntryKind.Item, "刷新", Action: "refresh", Icon: "refresh"),
-                new(TrayMenuEntryKind.Item, "打开 Agent Link", Action: "open", Icon: "open"),
-                new(TrayMenuEntryKind.Item, "退出 Agent Link…", Action: "exit", Icon: "exit"),
+                new(TrayMenuEntryKind.Item, "打开 xagt link", Action: "open", Icon: "open"),
+                new(TrayMenuEntryKind.Item, "退出 xagt link…", Action: "exit", Icon: "exit"),
             ];
 
         var status = snapshot.Status;
@@ -172,10 +172,10 @@ public static class TrayMenuModel
             Detail: MemberDetail(status), DetailAccent: status.MemberState == "LINKED",
             Children: MemberChildren(snapshot)));
         entries.Add(new(TrayMenuEntryKind.Separator, ""));
-        entries.Add(new(TrayMenuEntryKind.Item, "打开 Agent Link", Action: "open", Icon: "open"));
+        entries.Add(new(TrayMenuEntryKind.Item, "打开 xagt link", Action: "open", Icon: "open"));
         entries.Add(new(TrayMenuEntryKind.Item, "刷新", Action: "refresh", Icon: "refresh"));
         entries.Add(new(TrayMenuEntryKind.Item, "设置", Action: "openSettings", Icon: "settings"));
-        entries.Add(new(TrayMenuEntryKind.Item, "退出 Agent Link…", Action: "exit", Icon: "exit"));
+        entries.Add(new(TrayMenuEntryKind.Item, "退出 xagt link…", Action: "exit", Icon: "exit"));
         return entries;
     }
 

@@ -21,7 +21,7 @@ internal sealed class TrayIcon : IDisposable
 
     internal TrayIcon()
     {
-        source = new HwndSource(new HwndSourceParameters("Agent Link notification icon")
+        source = new HwndSource(new HwndSourceParameters(Ui.Name + " notification icon")
         {
             WindowStyle = unchecked((int)0x80000000),
             ExtendedWindowStyle = 0x80,
@@ -38,7 +38,7 @@ internal sealed class TrayIcon : IDisposable
             Flags = 0x87, // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
             CallbackMessage = Callback,
             Icon = icon.Handle,
-            Tip = "Agent Link",
+            Tip = Ui.Name,
         };
         source.AddHook(Message);
         Register();

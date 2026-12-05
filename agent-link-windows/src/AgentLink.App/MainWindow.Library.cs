@@ -97,7 +97,7 @@ public partial class MainWindow
         {
             IndependentWorkspace => IndependentWorkspaceName,
             PinnedWorkspace => PinnedWorkspaceName,
-            _ => selectedWorkspace?.Name ?? (engine is null ? "最近会话" : NativeSessions.Name(engine)),
+            _ => selectedWorkspace?.Name ?? (engine is null ? Ui.RecentSessions : NativeSessions.Name(engine)),
         };
         var caption = Text(searching ? "搜索结果" : headingText, 27);
         caption.FontWeight = FontWeights.SemiBold;

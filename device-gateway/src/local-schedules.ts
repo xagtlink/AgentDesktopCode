@@ -239,7 +239,8 @@ export class LocalSchedules {
     if (!device || !device.actions?.includes('LAUNCH') || grant?.deviceRevision !== device.revision
         || !grant.launchScopes.length) return undefined;
     if (target && (!permitsLaunchTarget(grant, target) || !permitsLaunchTarget(device, target))) return undefined;
-    return { device, grant };
+    const launchScopes = grant.launchScopes.filter(scope => permitsLaunchTarget(device, scope));
+    return launchScopes.length ? { device, grant: { ...grant, launchScopes } } : undefined;
   }
 
   private requirePhoneGrant(deviceId: string, target?: LaunchScope) {

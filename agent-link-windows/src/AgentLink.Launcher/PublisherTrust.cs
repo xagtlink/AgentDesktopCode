@@ -11,7 +11,7 @@ internal sealed class PublisherTrust(string expectedKey)
     internal void Verify(InstalledPayload payload)
     {
         Verify(Path.Combine(payload.Directory, "AgentLink.exe"));
-        Verify(Path.Combine(payload.Directory, "host", "AgentLink.Host.exe"));
+        Verify(Path.Combine(payload.Directory, "AgentLink.Host.exe"));
     }
 
     internal void Verify(string path)

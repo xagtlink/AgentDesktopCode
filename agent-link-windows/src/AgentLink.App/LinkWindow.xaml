@@ -247,7 +247,7 @@
                             <Border x:Name="UpdateSettings" Visibility="Collapsed" Padding="11"
                                     Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,8,0,0">
                                 <StackPanel>
-                                    <CheckBox x:Name="AutoUpdate" Content="自动更新 Agent Link" Style="{StaticResource Switch}"/>
+                                    <CheckBox x:Name="AutoUpdate" Content="自动更新 xagt link" Style="{StaticResource Switch}"/>
                                     <TextBlock Text="运行时每天检查更新，待任务空闲后安装。"
                                                Style="{StaticResource SecondaryText}" Margin="0,5,0,8"/>
                                     <CheckBox x:Name="PauseMetered" Content="按流量计费时暂停更新" Margin="0,0,0,8"/>
