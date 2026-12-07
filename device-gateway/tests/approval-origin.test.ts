@@ -1,0 +1,55 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { GatewayApprovals } from '../src/approvals';
+import type { Device } from '../src/protocol';
+import { GatewayStore } from '../src/store';
+
+it('routes popups to the requesting phone while authorizing manual takeover on another phone', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'approval-origin-'));
+  const store = new GatewayStore(directory);
+  try {
+    const android = { id: 'droid', label: 'Pixel', actions: ['APPROVE'], resources: [] } as unknown as Device;
+    const iphone = { ...android, id: 'ios', label: 'iPhone' };
+    store.put('device', android.id, android);
+    store.put('device', iphone.id, iphone);
+    const approvals = new GatewayApprovals(store, { activeDevices: () => [android, iphone] });
+    const launch = { requestKey: 'mobile-' + '1'.repeat(64), backendStoreId: 'claude-store' };
+    const followUp = { ...launch, requestKey: 'mobile-' + '2'.repeat(64) };
+    store.put('local-launch', 'droid:new-chat', { deviceId: android.id,
+      sourceKey: launch.requestKey, backendStoreId: launch.backendStoreId,
+      wire: { requestKey: launch.requestKey }, state: 'DISPATCHED' });
+    store.put('local-input', 'ios:follow-up', { deviceId: iphone.id,
+      sourceKey: followUp.requestKey, backendStoreId: followUp.backendStoreId,
+      wire: { requestKey: followUp.requestKey }, state: 'OBSERVED' });
+    const card = { agent: 'claude-desktop', toolName: 'Bash', question: '运行命令',
+      toolInput: { command: 'find . -type f' }, sessionRef: 'claude-session', sessionTitle: '工作区多少文件' };
+    approvals.submit({ ...card, approvalId: 'first-turn', origin: launch });
+    approvals.submit({ ...card, approvalId: 'next-turn', origin: followUp });
+    approvals.submit({ ...card, approvalId: 'wrong-store', origin: { ...launch, backendStoreId: 'different-store' } });
+    approvals.submit({ ...card, approvalId: 'legacy' });
+    expect(approvals.lookup(android, 'first-turn')).toMatchObject({ originDeviceLabel: 'Pixel',
+      sessionTitle: card.sessionTitle, shouldAutoPresent: true, toolInput: card.toolInput });
+    expect((await approvals.list(iphone)).items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ approvalId: 'first-turn', originDeviceLabel: 'Pixel', shouldAutoPresent: false }),
+      expect.objectContaining({ approvalId: 'next-turn', originDeviceLabel: 'iPhone', shouldAutoPresent: true }),
+      expect.objectContaining({ approvalId: 'wrong-store', shouldAutoPresent: false }),
+      expect.objectContaining({ approvalId: 'legacy', shouldAutoPresent: false }),
+    ]));
+    expect(approvals.lookup(android, 'next-turn').shouldAutoPresent).toBe(false);
+    const decisions = await Promise.allSettled([
+      approvals.decide(iphone, 'first-turn', { decision: 'APPROVED' }),
+      approvals.decide(android, 'first-turn', { decision: 'DENIED' }),
+    ]);
+    expect(decisions).toEqual([
+      { status: 'fulfilled', value: expect.objectContaining({ state: 'APPROVED', decidedByThisDevice: true }) },
+      { status: 'rejected', reason: expect.objectContaining({ code: 'APPROVAL_RESOLVED' }) },
+    ]);
+    expect(approvals.lookup(android, 'first-turn')).toMatchObject({ state: 'APPROVED',
+      shouldAutoPresent: false, decidedByThisDevice: false });
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

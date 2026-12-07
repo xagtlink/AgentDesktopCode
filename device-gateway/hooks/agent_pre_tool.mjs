@@ -11,7 +11,7 @@ const agent = process.argv[2] || 'claude';
 const bot = process.argv[3] === '--bot-workspace';
 const permissionKeys = ['reason', 'permissions', 'additionalPermissions', 'grantRoot',
   'proposedExecpolicyAmendment', 'proposedNetworkPolicyAmendment'];
-const safeKeys = ['file_path', 'path', 'command', 'url', 'query', 'pattern', 'notebook_path',
+const safeKeys = ['file_path', 'path', 'command', 'cmd', 'url', 'query', 'pattern', 'notebook_path',
   'old_path', 'new_path', 'files', ...permissionKeys];
 const risky = new Set(['write', 'edit', 'multiedit', 'notebookedit', 'bash', 'exec', 'shell',
   'apply_patch', 'patch', 'webfetch', 'websearch']);
@@ -38,13 +38,16 @@ function decision(event, allowed, reason) {
   return { hookSpecificOutput: output };
 }
 
-function safeInput(details) {
+function safeInput(details, showCommand = false) {
   const result = {};
   for (const key of safeKeys) {
     const value = details[key];
     if (value == null) continue;
-    const text = Array.isArray(value) ? value.join(' ') : typeof value === 'object' ? JSON.stringify(value) : String(value);
-    result[key] = text.slice(0, 500);
+    const fullCommand = showCommand && (key === 'command' || key === 'cmd');
+    const text = Array.isArray(value) && !fullCommand ? value.join(' ')
+      : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const limit = fullCommand ? 4096 : 500;
+    result[key] = text.slice(0, limit) + (fullCommand && text.length > limit ? '…' : '');
   }
   return result;
 }
@@ -54,7 +57,7 @@ function question(tool, details) {
   if (['Write', 'write_file'].includes(tool)) return '创建 / 覆写: ' + path;
   if (['Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'replace_in_file', 'replace', 'edit'].includes(tool)) return '编辑: ' + path;
   if (['Bash', 'shell', 'run_shell_command', 'Shell', 'run_terminal_cmd', 'exec_command', 'shell_command', 'unified_exec', 'local_shell'].includes(tool)) {
-    const cmd = details.command;
+    const cmd = details.command ?? details.cmd;
     return '运行: ' + String(Array.isArray(cmd) ? cmd.join(' ') : cmd || '').trim().slice(0, 140);
   }
   if (['WebFetch', 'WebSearch', 'web_fetch', 'google_web_search'].includes(tool)) {
@@ -222,8 +225,13 @@ async function handle(payload) {
     for (const key of permissionKeys) details[key] ??= payload[key];
     title = '越权请求 · ' + permissionQuestion(details, title);
   }
+  const requestKey = process.env.AGENT_LINK_APPROVAL_REQUEST_KEY;
+  const backendStoreId = process.env.AGENT_LINK_APPROVAL_STORE_ID;
+  const sessionTitle = process.env.AGENT_LINK_APPROVAL_SESSION_TITLE;
   const result = await request('approvals', 'POST', { approvalId: id, agent, toolName: tool,
-    toolInput: safeInput(details), question: title, options: desktop ? ['本会话允许', '拒绝'] : ['允许一次', '本会话允许', '拒绝'],
+    toolInput: safeInput(details, true), question: title, options: desktop ? ['本会话允许', '拒绝'] : ['允许一次', '本会话允许', '拒绝'],
+    ...(process.env.AGENT_LINK_TASK && requestKey && backendStoreId ? { origin: { requestKey, backendStoreId } } : {}),
+    ...(process.env.AGENT_LINK_TASK && sessionTitle ? { sessionTitle } : {}),
     projectDir: cwd, sessionRef: session, ttlMillis: 290000 });
   if (result?.state !== 'PENDING') return;
   log('DECISION phone-ask id=' + id);

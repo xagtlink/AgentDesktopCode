@@ -74,9 +74,12 @@ it.skipIf(process.platform === 'win32')('returns the phone decision in each CLI 
   writeFileSync(join(root, 'hooks.json'), JSON.stringify({ port, tokenFile }));
   const payload = { tool_name: 'Bash', tool_input: { command: 'echo test', content: 'private data' },
     cwd: home, session_id: 'fixture', hook_event_name: 'PermissionRequest', reason: 'outside' };
-  const env = { AGENT_LINK_TASK: '1' };
+  const origin = { requestKey: 'mobile-' + 'a'.repeat(64), backendStoreId: 'test-worker' };
+  const env = { AGENT_LINK_TASK: '1', AGENT_LINK_APPROVAL_REQUEST_KEY: origin.requestKey,
+    AGENT_LINK_APPROVAL_STORE_ID: origin.backendStoreId, AGENT_LINK_APPROVAL_SESSION_TITLE: '工作区多少文件' };
   expect((await run('codex', payload, env)).hookSpecificOutput.decision).toEqual({ behavior: 'deny', message: 'phone denied' });
   expect(cards[0].toolInput).toEqual({ command: 'echo test', reason: 'outside' });
+  expect(cards[0]).toMatchObject({ origin, sessionTitle: '工作区多少文件' });
   expect(cards[0].question).toContain('outside');
   expect(await run('codex', { ...payload, hook_event_name: 'PreToolUse' }, env)).toBeNull();
   expect((await run('gemini', { ...payload, hook_event_name: 'BeforeTool' }, env)).decision).toBe('deny');

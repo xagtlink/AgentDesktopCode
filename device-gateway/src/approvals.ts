@@ -22,6 +22,7 @@ import {
   isRecord,
   text,
   type Device,
+  type DeviceRequest,
 } from './protocol';
 import type { GatewayStoreView, JsonObject, MaybePromise } from './context';
 
@@ -32,6 +33,7 @@ const MAX_PENDING = 64;
 const DEFAULT_TTL_MS = 300_000;
 const MAX_TTL_MS = 600_000;
 const KEEP_DECIDED_MS = 3600_000;
+const DISPATCHED_STATES = new Set(['DISPATCHED', 'OBSERVED', 'UNKNOWN', 'ACCEPTED_OWNER_ONLY']);
 
 export interface Approval {
   approvalId: string;
@@ -43,6 +45,9 @@ export interface Approval {
   options: string[];
   projectDir?: string;
   sessionRef?: string;
+  sessionTitle?: string;
+  originDeviceId?: string;
+  originDeviceLabel?: string;
   state: string;
   decision?: string;
   reason?: string;
@@ -85,10 +90,24 @@ export class GatewayApprovals {
     }
   }
 
+  private originDevice(origin: unknown): Device | undefined {
+    if (!isRecord(origin) || typeof origin.requestKey !== 'string'
+        || !/^mobile-[a-f0-9]{64}$/.test(origin.requestKey)
+        || typeof origin.backendStoreId !== 'string' || !origin.backendStoreId) return;
+    // Launches and follow-ups are saved under the authenticated phone before
+    // calling the worker. The hook can appear before the task receipt arrives.
+    for (const kind of ['local-launch', 'local-input']) {
+      const request = this.store.list<DeviceRequest>(kind).find((row) =>
+        row.sourceKey === origin.requestKey && row.backendStoreId === origin.backendStoreId
+        && row.wire?.requestKey === origin.requestKey && DISPATCHED_STATES.has(row.state ?? ''));
+      if (request) return this.store.get<Device>('device', request.deviceId);
+    }
+  }
+
   /** Hook side: create or idempotently return the pending ask. */
   submit(body: unknown, deviceId?: string, botProfile?: Approval['botProfile']): JsonObject {
     const input = exact(body, 'approvalId', 'agent', 'toolName', 'toolInput',
-      'question', 'options', 'projectDir', 'sessionRef', 'ttlMillis');
+      'question', 'options', 'projectDir', 'sessionRef', 'sessionTitle', 'origin', 'ttlMillis');
     id(input.approvalId);
     const agent = text(input, 'agent');
     const toolName = text(input, 'toolName');
@@ -109,6 +128,8 @@ export class GatewayApprovals {
       const pending = this.store.list<Approval>(APPROVAL_KIND)
         .filter((r) => r.state === 'PENDING' && r.expiresAt > this.now());
       if (pending.length >= MAX_PENDING) fail('APPROVAL_LIMIT', 429);
+      const origin = deviceId === undefined ? this.originDevice(input.origin) : undefined;
+      const sessionTitle = typeof input.sessionTitle === 'string' ? input.sessionTitle.trim().slice(0, 160) : '';
       const row: Approval = {
         approvalId: input.approvalId as string,
         ...(deviceId === undefined ? {} : { deviceId }),
@@ -119,6 +140,8 @@ export class GatewayApprovals {
           ? { projectDir: input.projectDir } : {}),
         ...(typeof input.sessionRef === 'string' && input.sessionRef.length <= 4096
           ? { sessionRef: input.sessionRef } : {}),
+        ...(sessionTitle ? { sessionTitle } : {}),
+        ...(origin ? { originDeviceId: origin.id, originDeviceLabel: origin.label } : {}),
         state: 'PENDING',
         createdAt: this.now(),
         expiresAt: this.now() + ttl,
@@ -250,6 +273,9 @@ export class GatewayApprovals {
     if (row.toolInput !== undefined) out.toolInput = row.toolInput;
     if (row.projectDir !== undefined) out.projectDir = row.projectDir;
     if (row.sessionRef !== undefined) out.sessionRef = row.sessionRef;
+    if (row.sessionTitle !== undefined) out.sessionTitle = row.sessionTitle;
+    if (row.originDeviceLabel) out.originDeviceLabel = row.originDeviceLabel;
+    if (device) out.shouldAutoPresent = row.state === 'PENDING' && row.originDeviceId === device.id;
     if (row.decision !== undefined) out.decision = row.decision;
     if (row.reason !== undefined) out.reason = row.reason;
     if (row.decidedAt !== undefined) out.decidedAt = row.decidedAt;
