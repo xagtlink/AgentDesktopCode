@@ -26,7 +26,7 @@ await build({
 await build({
   ...shared,
   entryPoints: [resolve(root, 'src/xagt-mcp-main.ts')],
-  outfile: resolve(root, 'dist/xagt-mcp.mjs'),
+  outfile: resolve(root, 'dist/xagt-collab-mcp.mjs'),
 });
 await build({
   ...shared,

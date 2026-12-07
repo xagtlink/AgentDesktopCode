@@ -161,6 +161,9 @@ export class NativeTaskEventClient {
   }
 
   private handleRawFrame(rawFrame: string): void {
+    // A gap (or stop) ends the stream; frames already buffered in the same
+    // transport chunk must not reach the renderer after onResync fired.
+    if (this.stopped) return;
     let id: string | null = null;
     let event: string | null = null;
     const dataLines: string[] = [];
@@ -189,14 +192,22 @@ export class NativeTaskEventClient {
     }
     // strict cursor monotonicity (design §12.2); duplicates are dropped
     if (cursor <= this.cursor) return;
-    if (this.strictCursor && this.lastSeenCursorInStream !== null
-        && cursor !== this.lastSeenCursorInStream + 1) {
-      // a per-task event feed must be gapless; a gap means lost deltas
-      this.onStatus('DISCONNECTED');
-      this.stopped = true;
-      this.onResync('GAP');
-      this.abort?.abort();
-      return;
+    if (this.strictCursor) {
+      // First frame of a (re)connected stream: lastSeenCursorInStream is
+      // reset on every open, so the only anchor is the persisted cursor.
+      // Resuming from a nonzero cursor must land exactly on cursor + 1,
+      // otherwise the first event would silently skip missed positions.
+      const expected = this.lastSeenCursorInStream !== null
+        ? this.lastSeenCursorInStream + 1
+        : this.cursor + 1;
+      if (cursor !== expected) {
+        // a per-task event feed must be gapless; a gap means lost deltas
+        this.onStatus('DISCONNECTED');
+        this.stopped = true;
+        this.onResync('GAP');
+        this.abort?.abort();
+        return;
+      }
     }
     this.lastSeenCursorInStream = cursor;
     this.cursor = cursor;

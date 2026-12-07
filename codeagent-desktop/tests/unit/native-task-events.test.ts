@@ -130,6 +130,23 @@ describe('native task event stream client', () => {
     }
   });
 
+  it.each([
+    { strictCursor: true, cursors: [5], gaps: ['GAP'] },
+    { strictCursor: false, cursors: [5, 7], gaps: [] }
+  ])('handles out-of-order frames in the same read with strictCursor=$strictCursor', async ({ strictCursor, cursors, gaps }) => {
+    const collected = collect();
+    const chunk = [5, 7, 6].map(n => sseFrame(n, 'OUTPUT_DELTA', {})).join('');
+    const client = startClient(async () => ({ status: 200, body: streamOf([chunk], true) }), collected, { initialCursor: 4, strictCursor });
+    try {
+      await waitFor(() => collected.events.length > 0);
+      expect(collected.events.flat().map(frame => frame.cursor)).toEqual(cursors);
+      expect(client.getCursor()).toBe(cursors.at(-1));
+      expect(collected.resyncs).toEqual(gaps);
+    } finally {
+      client.stop();
+    }
+  });
+
   it('strict cursor mode reports an in-stream gap as GAP resync', async () => {
     const collected = collect();
     const client = startClient(async () => ({
@@ -144,6 +161,23 @@ describe('native task event stream client', () => {
       expect(collected.resyncs).toEqual(['GAP']);
       expect(collected.events.flat().map((f) => f.cursor)).toEqual([1]);
       expect(collected.statuses).toContain('DISCONNECTED');
+    } finally {
+      client.stop();
+    }
+  });
+
+  it.each([true, false])('handles a gap on the first resumed frame (strict=%s)', async (strictCursor) => {
+    const collected = collect();
+    const client = startClient(async () => ({
+      status: 200,
+      body: streamOf([sseFrame(6, 'OUTPUT_DELTA', { delta: 'after resume' })], true)
+    }), collected, { initialCursor: 4, strictCursor });
+    try {
+      await waitFor(() => collected.resyncs.length > 0 || collected.events.length > 0);
+      expect(collected.opens).toEqual([4]);
+      expect(collected.resyncs).toEqual(strictCursor ? ['GAP'] : []);
+      expect(collected.events.flat().map(frame => frame.cursor)).toEqual(strictCursor ? [] : [6]);
+      expect(client.getCursor()).toBe(strictCursor ? 4 : 6);
     } finally {
       client.stop();
     }

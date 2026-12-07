@@ -1,6 +1,28 @@
 # Sage Code
 
-## Sage Code（Windows）
+## 本机 Sage Pi 直连工作台
+
+Windows 上双击 **Sage Code**，选择已有提交的 Git 仓库，输入要解决的问题并点击「开始任务」。工作台自动启动或连接随包安装的 Sage Pi，从所选仓库的 HEAD 建立独立副本。工具调用和测试过程在时间线上实时显示。运行中可以「发送纠偏」「排入下一轮」或「停止运行」。右侧按轮审阅 Diff 和测试结果。重开窗口会恢复会话、草稿与审阅位置。
+
+本机需要 Git，以及在中央配置中设置的 `MODEL_NAME`、`MODEL_BASE_URL`、`MODEL_API_KEY` 和 `WORKER_LOCAL_TOKEN`。开发时先在相邻的 `AgentWorkersCode/pi` 执行 `npm ci` 和 `npm run build`，再在本目录构建并执行 `npm start`。可用 `SAGE_PI_WORKER_ROOT` 指向另一个 Worker 检出；Windows 打包也使用该目录，安装后的用户无需检出源码。用 `SAGE_CODE_TEST_EXECUTABLE` 指向打包后的 exe，执行 `node scripts/sage-pi-desktop-start-e2e.mjs` 可以从空首页验证完整修复流程。
+
+显式连接另一个 Pi Host 时，设置其回环地址 `SAGE_PI_URL` 和对应的 `WORKER_LOCAL_TOKEN`。如果 CLI 的任务返回值已存为 `$task`，可用以下命令直接打开。
+
+```powershell
+npm run start:pi -- --pi-task=$($task.taskId) --pi-store=$($task.storeId)
+```
+
+工作台左栏选任务，中栏看实时工具记录、补充当前轮和答复 Pi 的问题，右栏在任务完成后显示该轮的文件补丁与本轮实际执行的测试。关闭窗口后，独立启动的 Pi Host 继续运行。
+
+要复验真实修复，先构建桌面端和 Pi Worker，在本目录加载中央模型环境，设置 `SAGE_PI_WORKER_ROOT` 指向 Worker 仓库中已构建的 `pi` 目录，然后运行 `node scripts/sage-pi-direct-repair-e2e.mjs --keep-open`。脚本在独立检出中复现游标缺口，通过真实 Electron 窗口补充兼容要求，独立执行回归测试，再关窗重开核对结果。输出中的 `REPAIR_DIRECTORY` 是本次截图、补丁和测试日志的位置。
+
+点击回复下方的变更摘要或文件名可审阅该轮，右栏显示文件列表、该轮测试、增删行号。点行号旁的符号可把带轮次和路径的引用放进输入框。回看时新一轮继续运行，重开窗口会恢复所选轮次和文件。「跟随最新」恢复自动跟随。「工作区」按任务起点比较当前磁盘内容。
+
+要实测两轮连续修改同一文件，运行 `node scripts/sage-pi-direct-repair-e2e.mjs --two-turns --keep-open`。验收会核对补丁应用后的源码（统一换行符）、各次测试的实际执行记录、流式运行时的历史选择和重开后的文件定位。
+
+## Agent Link 工作台（Windows）
+
+运行 `Sage Code.exe --agent-link` 或开发命令 `npm run start:link` 打开此入口。
 
 使用包含 Sage Pi 的 Windows Agent Link 时，在空工作台点击「启用本机 Sage Pi」，然后选择「新会话」发送消息。第一次启动会准备本机 Worker 和它的 Git 工作区。Link 进程从环境读取模型配置，配置变更后需要重新打开 Link。
 

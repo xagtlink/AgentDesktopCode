@@ -26,6 +26,7 @@ let key: Uint8Array;
 let counter = 0;
 
 const next = (prefix: string) => `${prefix}-${++counter}`;
+const defaultDeviceSlots = 10;
 
 const expectFail = (fn: () => unknown, code: string, status?: number): GatewayError => {
   try {
@@ -409,13 +410,19 @@ describe('pairing auto-approve', () => {
     expect(deviceRecord(issued.deviceGrantId as string).state).toBe('ACTIVE');
   });
 
-  it('enforces DEVICE_LIMIT at request time without persisting a pairing', () => {
+  it('pairs the tenth device, refuses the eleventh, and reuses a revoked slot', () => {
     enableAutoApprove();
-    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
+    for (let i = 0; i < defaultDeviceSlots - 1; i++) fakeDevice(next('fd'));
+    const { issued } = mintDevice();
+    expect(devices.devices().filter(row => row.pairingSlotOccupied)).toHaveLength(defaultDeviceSlots);
     const inv = invite();
     const rid = next('pr');
-    expectFail(() => requestPairing(inv, rid, secret()), 'DEVICE_LIMIT', 429);
+    const poll = secret();
+    expectFail(() => requestPairing(inv, rid, poll), 'DEVICE_LIMIT', 429);
     expect(store.get('pairing', rid)).toBeUndefined();
+    devices.revoke(issued.deviceGrantId as string);
+    expect(requestPairing(inv, rid, poll).state).toBe('APPROVED');
+    expect(devices.redeem(rid, poll, `red-${rid}`).deviceGrantId).toBeTruthy();
   });
 
 
@@ -484,7 +491,7 @@ describe('member-attested pairing (relay ingress)', () => {
   });
 
   it('enforces DEVICE_LIMIT without persisting a pairing', () => {
-    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     const rid = next('pr');
     expectFail(() => memberPairing(rid), 'DEVICE_LIMIT', 429);
     expect(store.get('pairing', rid)).toBeUndefined();
@@ -590,9 +597,9 @@ describe('decide', () => {
   it('enforces DEVICE_LIMIT at approve time', () => {
     const rid = next('pr');
     legacyPending(rid, secret());
-    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     expectFail(() => devices.decide(rid, true), 'DEVICE_LIMIT', 429);
-    // rejection is still allowed under the limit
+    // The owner can still reject a pending request when all slots are occupied.
     expect(devices.decide(rid, false).state).toBe('REJECTED');
   });
 });
@@ -636,7 +643,7 @@ describe('redeem', () => {
     const poll = secret();
     requestPairing(inv, rid, poll);
     devices.decide(rid, true); // approved while zero devices exist
-    for (let i = 0; i < 4; i++) fakeDevice(next('fd'));
+    for (let i = 0; i < defaultDeviceSlots; i++) fakeDevice(next('fd'));
     expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'DEVICE_LIMIT', 429);
   });
 
@@ -913,6 +920,40 @@ describe('updateScope / updateScopeResources', () => {
     const view = devices.updateScope(issued.deviceGrantId as string, 'sc-9', '1', ['s1'], ['OBSERVE']);
     expect(view.grantRevision).toBe('2');
     expect(store.ids('scope-change')).toHaveLength(65);
+  });
+});
+
+describe('per-phone Agent controls', () => {
+  it('isolates same-name phones and clients, retains read access and survives scope sync and restart', () => {
+    const scopes = [launch('codex'), launch('codex-desktop')];
+    const actions = ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'];
+    const pair = () => mintDevice({ launchScopes: scopes, actions, label: 'Phone' }).issued;
+    const first = pair(), second = pair();
+    const id = String(first.deviceGrantId), token = String(first.accessToken);
+    devices.appendLaunchedTask(id, 1, 'wl-1', 'p1', 'codex', 'cli-task');
+    devices.appendLaunchedTask(id, 2, 'wl-1', 'p1', 'codex-desktop', 'desktop-task');
+    const set = (enabled: boolean, revision: string) => devices.setAgentControl(id,
+      { engineId: 'codex', enabled, expectedGrantRevision: revision });
+    expect(set(false, '3')).toMatchObject({ grantRevision: '4' });
+    expectFail(() => set(true, '3'), 'GRANT_REVISION_CONFLICT');
+    devices.updateScopeResources(id, 'scope-sync-test', '4', [localRes('cli-task'), localRes('desktop-task')], scopes, actions);
+    store.close();
+    store = new GatewayStore(dir);
+    devices = new Devices(store, () => key, () => undefined, undefined, 'https://gw.test');
+    expect(devices.agentAccess().find(row => row.deviceGrantId === id)?.engines).toEqual(expect.arrayContaining([
+      { engineId: 'codex', canControl: true, enabled: false },
+      { engineId: 'codex-desktop', canControl: true, enabled: true }]));
+    expectFail(() => devices.authorizeLaunch(token, 'wl-1', 'p1', 'codex'), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => devices.authorizeLocal(token, 'wl-1', 'cli-task', 'CONTROL'), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => devices.authorizeLocalDevice(id, 'wl-1', 'cli-task', 'INTERACT'), 'DEVICE_SCOPE_DENIED');
+    expect(devices.authorizeLocal(token, 'wl-1', 'cli-task', 'OBSERVE').id).toBe(id);
+    expect(devices.authorizeLocal(token, 'wl-1', 'desktop-task', 'INTERACT').id).toBe(id);
+    expect(devices.authorizeLaunch(String(second.accessToken), 'wl-1', 'p1', 'codex').id).toBe(second.deviceGrantId);
+    set(true, '5');
+    expect(devices.authorizeLaunch(token, 'wl-1', 'p1', 'codex').id).toBe(id);
+    devices.revoke(id);
+    expect(devices.agentAccess().map(row => row.deviceGrantId)).toEqual([second.deviceGrantId]);
+    expectFail(() => set(true, '6'), 'DEVICE_REVOKED');
   });
 });
 

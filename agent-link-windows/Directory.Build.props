@@ -4,7 +4,7 @@
     <Version>0.1.11</Version>
     <!-- Early previews shipped PE version 1.0.0.0. Keep MSI file replacement monotonic. -->
     <FileVersion>1.$(Version)</FileVersion>
-    <Product>Agent Link</Product>
+    <Product>xagt link</Product>
     <Company>Steercrew</Company>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

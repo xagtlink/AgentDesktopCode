@@ -139,7 +139,7 @@ public partial class MainWindow
         if (!reply.Ok)
             throw new IOException(reply.Error == "SHARED_SESSION_BUSY" ? "目标会话正在处理任务，请等它完成后再交接。"
                 : "交接未被目标 Agent 接受。" + (reply.Error is null ? "" : "\n" + reply.Error));
-        MessageBox.Show(this, "交接请求已提交给 " + NativeSessions.Name(destination.Session.Engine) + "。", "Agent Link");
+        MessageBox.Show(this, "交接请求已提交给 " + NativeSessions.Name(destination.Session.Engine) + "。", Ui.Name);
     }
 
     private static bool InProject(string? directory, string project)

@@ -29,7 +29,7 @@ internal sealed class LocalScheduleGrantWindow : Window
     internal LocalScheduleGrantWindow(string deviceId, string label)
     {
         this.deviceId = deviceId;
-        Title = "Agent Link · 本地定时授权";
+        Title = Ui.T("xagt link · 本地定时授权", "xagt link · Local schedule authorization");
         Width = 550;
         Height = 425;
         MinWidth = 395;

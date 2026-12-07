@@ -176,6 +176,14 @@ class Fixture {
     }
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
       record(undefined);
+      const params = new URL(url, 'http://127.0.0.1').searchParams;
+      if (params.get('display') === 'control') {
+        const turnId = params.get('reviewTurn'), ref = params.get('imageRef');
+        send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
+          projectId: params.get('projectId'), projection: 'codex-desktop-timeline/1', items: [],
+          ...(turnId ? { review: { turnId } } : {}), ...(ref ? { image: { ref, index: 0 } } : {}) });
+        return;
+      }
       send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'devin', sessionId: 'sess-1', items: [] });
       return;
     }
@@ -625,7 +633,7 @@ describe('Sage Link task file', () => {
 
   it('dispatches only the local MCP binding and reuses the launch receipt', async () => {
     let admissions = 0;
-    const binding = { id: 'sage-link', command: '/local/mcp', args: ['--bridge', '/local/socket', 'task-only'] };
+    const binding = { id: 'xagt-files-mcp', command: '/local/mcp', args: ['--bridge', '/local/socket', 'task-only'] };
     const { access, devices } = harness(async (file, sourceKey) => {
       expect(file).toEqual(attachment);
       expect(sourceKey).toMatch(/^mobile-[a-f0-9]{64}$/);
@@ -809,6 +817,40 @@ describe('LocalTaskAccess session history', () => {
       .toEqual({ code: 'LOCAL_BINDING_MISMATCH', status: 409 });
     expect(await codeOf(remote(access, 'GET', history + '/sessions/sess-1', null, null, 'engine=codex&after=1')))
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('forwards scoped Codex Desktop timeline, review and image queries through the phone gateway', async () => {
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'desktop-project', engineId: 'codex-desktop' }];
+    const path = `${ROOT}/${STORE}/history/sessions/sess-1`;
+    const worker = '/local/v1/history/sessions/sess-1';
+    const query = 'engine=codex-desktop&projectId=desktop-project&display=control';
+    const ref = 'a'.repeat(64);
+    const read = (params: string, route = path) => remote(access, 'GET', route, null, null, params);
+    expect((await read(query + '&after=8&wait=2&liveSeq=0')).body).toMatchObject({
+      projection: 'codex-desktop-timeline/1', backendStoreId: STORE, projectId: 'desktop-project',
+    });
+    expect(fx.gets(worker + '?' + query + '&after=8&wait=2&liveSeq=0')).toHaveLength(1);
+    expect((await read(query + '&reviewTurn=turn-1')).body).toMatchObject({ review: { turnId: 'turn-1' } });
+    expect((await read(query + '&imageRef=' + ref + '&imageIndex=0')).body).toMatchObject({ image: { ref, index: 0 } });
+    expect(await codeOf(read(query.replace('desktop-project', 'other-project'))))
+      .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+    const invalid = [
+      'engine=codex-desktop&display=control',
+      query.replace('codex-desktop', 'codex'),
+      query.replace('display=control', 'display=workbench'),
+      query + '&reviewTurn=turn-1&before=3',
+      query + '&imageRef=' + ref,
+      query + '&imageIndex=0',
+      query + '&imageIndex=100&imageRef=' + ref,
+      query + '&imageRef=' + ref + '&imageIndex=0&reviewTurn=turn-1',
+      'engine=codex-desktop&projectId=desktop-project&reviewTurn=turn-1',
+    ];
+    for (const params of invalid) {
+      expect(await codeOf(read(params))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+      expect(fx.gets(worker + '?' + params)).toHaveLength(0);
+    }
+    expect(await codeOf(read(query, `${ROOT}/${STORE}/history`))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
   it('POST history/questions forwards the validated body', async () => {
@@ -1136,6 +1178,17 @@ describe('LocalTaskAccess inputs', () => {
     expect(view.sourceRequestKey).toBe((posted.body as Record<string, unknown>).requestKey);
     expect((posted.body as Record<string, unknown>).intent).toBe(intent);
     expect((posted.body as Record<string, unknown>).requestKey).toMatch(/^mobile-/);
+  });
+
+  it('can stop before native session initialization with the original turn pins', async () => {
+    const { access } = harness();
+    const path = `${ROOT}/${STORE}/tasks/native-t1/commands`;
+    fx.tasks['native-t1']!.nativeSessionId = null;
+    const body = { generation: 'g1', nativeTurnId: 't9', targetCommandId: 'c3', intent: 'STOP', requestKey: 'early' };
+    expect(await codeOf(remote(access, 'POST', path, { ...body, nativeTurnId: 'wrong' }, 'early')))
+      .toEqual({ code: 'NATIVE_TARGET_CHANGED', status: 409 });
+    expect((await remote(access, 'POST', path, body, 'early')).status).toBe(200);
+    expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(1);
   });
 
   it('rejects unknown intents, stale guards and unsupported capabilities', async () => {

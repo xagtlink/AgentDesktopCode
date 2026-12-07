@@ -36,6 +36,12 @@ public partial class LinkWindow : UserControl
             else { refresh.Stop(); ClearInvite(); }
         };
         refresh.Tick += async (_, _) => await RefreshAsync();
+        Autostart.Content = Ui.AutostartLabel;
+        CloseToTray.Content = Ui.CloseToTrayLabel;
+        PairingApproval.Content = Ui.AutoApproveLabel;
+        PairingApproval.ToolTip = Ui.AutoApproveTip;
+        AutoUpdate.Content = Ui.AutoUpdateLabel;
+        PauseMetered.Content = Ui.PauseMeteredLabel;
         UpdateAutostart();
     }
 
@@ -58,6 +64,13 @@ public partial class LinkWindow : UserControl
 
     internal void OpenAgentTab() => Tabs.SelectedIndex = 1;
     internal void OpenConnectionTab() => Tabs.SelectedIndex = 0;
+    private string? focusGrant, focusPhoneEngine;
+    internal void FocusPhone(string grant, string engine)
+    {
+        focusGrant = grant;
+        focusPhoneEngine = engine;
+        deviceListSig = null;
+    }
     internal void OpenMemberTab() => Tabs.SelectedItem = Member;
     internal void SetCloseToTray(bool enabled, Action<bool> setter)
     {
@@ -211,7 +224,7 @@ public partial class LinkWindow : UserControl
             devices = list.Select(d =>
                 new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
-                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"] }),
+                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"] }),
         }, LinkProtocol.Json);
         if (sig == deviceListSig) return;
         deviceListSig = sig;
@@ -262,6 +275,7 @@ public partial class LinkWindow : UserControl
             var grant = Text(device, "deviceGrantId");
             var label = Text(device, "label") ?? grant?[..Math.Min(8, grant.Length)] ?? "手机";
             var scopes = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
+            var disabled = device["controlDisabledEngines"]?.Deserialize<string[]>(LinkProtocol.Json) ?? [];
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -375,12 +389,15 @@ public partial class LinkWindow : UserControl
             details.Children.Add(new TextBlock
             {
                 Text = scopes.Length == 0 ? "没有可控工作区" : string.Join(Environment.NewLine,
-                    scopes.Select(scope => $"{NativeSessions.Name(scope.EngineId)} · {scope.ProjectId}")),
+                    scopes.OrderByDescending(s => grant == focusGrant && s.EngineId == focusPhoneEngine)
+                        .Select(scope => $"{NativeSessions.Name(scope.EngineId)} · {scope.ProjectId}" +
+                            (disabled.Contains(scope.EngineId) ? " · 控制已关闭" : ""))),
                 Style = (Style)Resources["SecondaryText"],
             });
             var row = new StackPanel();
             row.Children.Add(grid);
-            row.Children.Add(new Expander { Header = $"手机控制 · {scopes.Length} 个工作区", Content = details,
+            var focus = focusGrant is not null && focusGrant == grant;
+            row.Children.Add(new Expander { Header = $"手机控制 · {scopes.Count(s => !disabled.Contains(s.EngineId))} 个工作区", Content = details, IsExpanded = focus,
                 Foreground = (Brush)Resources["LinkText"], Margin = new Thickness(0, 4, 0, 0) });
             DeviceList.Children.Add(new Border
             {
@@ -388,6 +405,11 @@ public partial class LinkWindow : UserControl
                 Background = (Brush)Resources["LinkSubtle"], CornerRadius = new CornerRadius(8),
                 Child = row,
             });
+            if (focus)
+            {
+                focusGrant = null;
+                row.Dispatcher.InvokeAsync(() => row.BringIntoView(), DispatcherPriority.Loaded);
+            }
         }
     }
 
@@ -633,7 +655,7 @@ public partial class LinkWindow : UserControl
         DockPanel.SetDock(remove, Dock.Right);
         remove.Click += async (_, _) =>
         {
-            if (MessageBox.Show("删除后此工作区注册将从列表中移除（目录文件不受影响）。", "Agent Link",
+            if (MessageBox.Show("删除后此工作区注册将从列表中移除（目录文件不受影响）。", Ui.Name,
                 MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
             await ActAsync(new("agentRemove", agent.Key));
         };
@@ -1291,7 +1313,7 @@ public partial class LinkWindow : UserControl
     private async void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, Tabs) || PageHeading is null) return;
-        PageHeading.Text = Tabs.SelectedIndex switch { 0 => "手机列表", 1 => "本机 Agent", 2 => "通用设置", _ => "会员信息" };
+        PageHeading.Text = Tabs.SelectedIndex switch { 0 => Ui.TabPhones, 1 => Ui.TabAgents, 2 => Ui.PageLabel("启动与后台"), _ => Ui.TabMember };
         PhoneEnabled.Visibility = ConnectionStatus.Visibility = Tabs.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (IsVisible) await RefreshAsync();
     }
@@ -1330,8 +1352,8 @@ public partial class LinkWindow : UserControl
     {
         Autostart.IsChecked = StartupEntry.Registered();
         StartupNotice.Text = StartupEntry.DisabledByWindows()
-            ? "请在 Windows 的「启动应用」设置中启用 Agent Link。"
-            : "登录后在托盘运行，关闭面板时后台继续连接。";
+            ? Ui.StartupDisabledNote
+            : Ui.StartupNote;
     }
 
     private void SaveUpdateSettings_Click(object sender, RoutedEventArgs e)

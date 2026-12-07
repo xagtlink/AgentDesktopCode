@@ -72,7 +72,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   try {
     if (msg.method === 'initialize') {
       return reply(msg.id, { protocolVersion: '2024-11-05',
-        capabilities: { tools: {} }, serverInfo: { name: 'sage-link', version: '1' } });
+        capabilities: { tools: {} }, serverInfo: { name: 'xagt-files-mcp', version: '1' } });
     }
     if (msg.method === 'notifications/initialized') return;
     if (msg.method === 'tools/list') return reply(msg.id, { tools: TOOLS });
@@ -357,7 +357,7 @@ export function hostedPiFiles(opts: {
     }
     const address = server.address() as AddressInfo | null;
     if (!address?.port) fail('LINK_FILE_UNAVAILABLE', 503);
-    return { id: 'sage-link', command: process.execPath,
+    return { id: 'xagt-files-mcp', command: process.execPath,
       args: [mcpEntry, '--bridge', `http://127.0.0.1:${address.port}`,
         opts.dispatchToken, scope.capability] };
   };

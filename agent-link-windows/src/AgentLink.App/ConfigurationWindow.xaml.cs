@@ -156,7 +156,7 @@ public partial class ConfigurationWindow : UserControl
         : editing is { } agent && Changes(agent).Count > 0;
 
     private bool MayDiscard() => !HasEdits() || MessageBox.Show(Window.GetWindow(this), "放弃当前表单中尚未应用的修改？",
-        "Agent Link", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
+        Ui.Name, MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;
 
     private void Selection_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -251,7 +251,7 @@ public partial class ConfigurationWindow : UserControl
     private async void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (busy || editing is not { } agent || MessageBox.Show(Window.GetWindow(this), "移除此工作区的注册？目录中的文件会保留。",
-            "Agent Link", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            Ui.Name, MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         await RunAsync(async () =>
         {
             var reply = await call(new("agentRemove", agent.Key));

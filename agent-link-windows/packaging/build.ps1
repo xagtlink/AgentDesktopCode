@@ -74,7 +74,6 @@ $Node = (Resolve-Path -LiteralPath $Node).Path
 $license = Join-Path (Split-Path $Node -Parent) 'LICENSE'
 if (!(Test-Path -LiteralPath $license -PathType Leaf)) { throw 'Use a Node distribution that includes LICENSE.' }
 $payload = Join-Path $out 'payload'
-$hostOutput = Join-Path $payload 'host'
 New-Item -ItemType Directory -Path $out | Out-Null
 $gateway = Join-Path $repo 'device-gateway'
 
@@ -90,15 +89,15 @@ if ($SagePiArchive) {
 if ($LASTEXITCODE) { throw 'Gateway build failed.' }
 & $Dotnet publish (Join-Path $product 'src/AgentLink.App') -c Release -r win-x64 --self-contained -o $payload @versionArgs
 if ($LASTEXITCODE) { throw 'Tray build failed.' }
-# Terminal transcript surface: self-contained like the tray (end-user machines
-# have no .NET); single file keeps the payload tidy. ~70MB self-contained is
-# the price — revisit with PublishTrimmed only if MSI size becomes a problem.
-& $Dotnet publish (Join-Path $product 'src/AgentLink.Tui') -c Release -r win-x64 --self-contained -o $payload @versionArgs -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# Tray, Tui and Host all publish self-contained into the same payload root:
+# end-user machines have no .NET, so each app needs the runtime, but identical
+# runtime files then coexist instead of shipping three copies.
+& $Dotnet publish (Join-Path $product 'src/AgentLink.Tui') -c Release -r win-x64 --self-contained -o $payload @versionArgs
 if ($LASTEXITCODE) { throw 'Tui build failed.' }
-& $Dotnet publish (Join-Path $product 'src/AgentLink.Host') -c Release -r win-x64 --self-contained -o $hostOutput @versionArgs
+& $Dotnet publish (Join-Path $product 'src/AgentLink.Host') -c Release -r win-x64 --self-contained -o $payload @versionArgs
 if ($LASTEXITCODE) { throw 'Host build failed.' }
 $fileVersion = (Get-Item -LiteralPath (Join-Path $payload 'AgentLink.exe')).VersionInfo.FileVersion
-$hostFileVersion = (Get-Item -LiteralPath (Join-Path $hostOutput 'AgentLink.Host.exe')).VersionInfo.FileVersion
+$hostFileVersion = (Get-Item -LiteralPath (Join-Path $payload 'AgentLink.Host.exe')).VersionInfo.FileVersion
 if ([version]$fileVersion -ne [version]$expectedFileVersion -or [version]$hostFileVersion -ne [version]$expectedFileVersion) {
     throw 'Tray and Host executables must both carry the expected PE file version.'
 }
@@ -113,7 +112,7 @@ if ((Get-FileHash -LiteralPath $runtimeNode -Algorithm SHA256).Hash -ne $nodeSha
 Copy-Item -LiteralPath $license -Destination (Join-Path $runtime 'NODE-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $product 'runtime/await-parent.mjs') -Destination $runtime
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/device-gateway.mjs') -Destination $gatewayOutput
-Copy-Item -LiteralPath (Join-Path $gateway 'dist/xagt-mcp.mjs') -Destination $gatewayOutput
+Copy-Item -LiteralPath (Join-Path $gateway 'dist/xagt-collab-mcp.mjs') -Destination $gatewayOutput
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/mcp-probe.mjs') -Destination $gatewayOutput
 $gatewayHooks = (New-Item -ItemType Directory -Path (Join-Path $gatewayOutput 'hooks')).FullName
 Copy-Item -LiteralPath (Join-Path $gateway 'hooks/agent_pre_tool.py') -Destination $gatewayHooks
@@ -195,7 +194,7 @@ if ($LinkFilesWorker) {
 }
 if ($VersionedPayload) {
     Sign-LinkFile (Join-Path $payload 'AgentLink.exe')
-    Sign-LinkFile (Join-Path $hostOutput 'AgentLink.Host.exe')
+    Sign-LinkFile (Join-Path $payload 'AgentLink.Host.exe')
 }
 $manifest = [ordered]@{
     schemaVersion = 1

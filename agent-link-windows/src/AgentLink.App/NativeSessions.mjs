@@ -10,6 +10,14 @@ import { createInterface } from 'node:readline';
 const sessions = [];
 const workspaces = new Map();
 const errors = [];
+const inspectingAccess = process.argv[2] === '--agent-access';
+const sources = new Map();
+const unreadable = new Set();
+function source(engine, file, kind = '会话索引') {
+  if (inspectingAccess && !sources.has(engine)) sources.set(engine, { path: file, kind });
+}
+const codexRoot = process.env.CODEX_HOME || join(homedir(), '.codex');
+const claudeRoot = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const transcriptLimit = 24 * 1024 * 1024;
 const transcript = process.argv[2] === '--transcript' ? { engine: process.argv[3], id: process.argv[4] } : null;
@@ -76,7 +84,7 @@ function headRows(file) {
   } finally { closeSync(fd); }
 }
 function codex() {
-  const root = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const root = codexRoot;
   const dbName = scan(root, 0, (s) => /^state_\d+\.sqlite$/.test(s))
     .sort((a, b) => Number(basename(b).match(/\d+/)[0]) - Number(basename(a).match(/\d+/)[0]))[0];
   if (!dbName) return;
@@ -119,6 +127,7 @@ function codex() {
       const cli = /^cli$|^exec$/i.test(row.source) || /^codex_cli_rs$|^codex_exec$/i.test(originator ?? '');
       if (!desktop && !cli) continue;
       const engine = desktop ? 'codex-desktop' : 'codex';
+      source(engine, dbName);
       const roots = desktop ? projectIndex.get(row.project) : null;
       const cwd = directory(row.cwd)?.toLowerCase();
       const group = roots?.filter((key) => {
@@ -157,6 +166,7 @@ function claude() {
           const meta = readJson(file);
           if (uuid.test(meta.cliSessionId)) desktopIds.add(meta.cliSessionId.toLowerCase());
           if (meta.isArchived || meta.sessionId !== basename(file, '.json')) continue;
+          source('claude-desktop', file);
           const folder = meta.originCwd || meta.cwd;
           add('claude-desktop', meta.sessionId, workspace('claude-desktop', folder),
             meta.title, meta.lastActivityAt ?? meta.createdAt, meta.cwd);
@@ -166,7 +176,7 @@ function claude() {
       }
     }
   }
-  const root = join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+  const root = join(claudeRoot, 'projects');
   const sources = scan(root, 1, (s) => s.endsWith('.jsonl') && uuid.test(basename(s, '.jsonl')));
   if (desktopTranscriptId) {
     const file = sources.find(path => basename(path, '.jsonl').toLowerCase() === desktopTranscriptId);
@@ -186,6 +196,7 @@ function claude() {
       !row.isMeta && row.message)?.message?.content;
     const title = typeof user === 'string' ? user : (Array.isArray(user) ? user.find((part) => part?.type === 'text')?.text : null);
     if (!cwd && !title) continue;
+    source('claude', file);
     add('claude', id, workspace('claude', cwd), title, at, cwd);
     if (wanted('claude', id)) readTranscript = () => jsonlTranscript(file, false);
   }
@@ -227,9 +238,35 @@ async function jsonlTranscript(path, isCodex) {
   return messages;
 }
 
+if (inspectingAccess) {
+  // Only report the path. Never serialize the contents of local configuration.
+  const probe = (engine, files) => {
+    for (const file of files) {
+      try {
+        if (file.endsWith('.json')) readJson(file);
+        else {
+          const fd = openSync(file, 'r');
+          try { readSync(fd, Buffer.alloc(1), 0, 1, 0); } finally { closeSync(fd); }
+        }
+        source(engine, file, '配置文件');
+        return;
+      } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') unreadable.add(engine); }
+    }
+  };
+  probe('codex', [join(codexRoot, 'config.toml')]);
+  probe('codex-desktop', [join(codexRoot, '.codex-global-state.json')]);
+  probe('claude', [join(claudeRoot, 'settings.json'), join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json')]);
+  probe('claude-desktop', [process.env.APPDATA, process.env.LOCALAPPDATA].filter(Boolean).flatMap(base =>
+    ['Claude', 'Claude-3p', 'Claude-Data'].map(app => join(base, app, 'claude_desktop_config.json'))));
+}
 for (const [name, read] of [['Codex', codex], ['Claude', claude]]) {
   if (transcript && !transcript.engine?.startsWith(name.toLowerCase())) continue;
-  try { read(); } catch { errors.push(name + ' 的本地会话索引暂不可读'); }
+  if (inspectingAccess && sources.has(name.toLowerCase()) && sources.has(name.toLowerCase() + '-desktop')) continue;
+  try { read(); } catch {
+    unreadable.add(name.toLowerCase());
+    unreadable.add(name.toLowerCase() + '-desktop');
+    errors.push(name + ' 的本地会话索引暂不可读');
+  }
 }
 for (const engine of ['opencode', 'devin']) {
   if (transcript && transcript.engine !== engine) continue;
@@ -237,15 +274,29 @@ for (const engine of ['opencode', 'devin']) {
   const file = new URL('./components/cli-bridge/adapters/' + engine + '/adapter.mjs', pathToFileURL(process.argv[1]));
   try {
     const adapter = (await import(file.href)).default;
+    if (inspectingAccess) {
+      for (const candidate of adapter.manifest.detect.configDirs) {
+        if (!existsSync(candidate)) continue;
+        if (adapter.supported({ exists: p => p === candidate, openSqlite: p => new DatabaseSync(p, { readOnly: true }) }) === true) {
+          source(engine, candidate);
+          break;
+        }
+        unreadable.add(engine);
+      }
+      continue;
+    }
     for (const row of await adapter.store.sessions({ limit: 300 })) {
       add(engine, row.id, workspace(engine, row.cwd), row.title, Date.parse(row.at), row.cwd);
       if (wanted(engine, row.id)) readTranscript = () => adapter.store.transcript(row.id);
     }
   } catch (error) {
+    if (inspectingAccess) unreadable.add(engine);
     if (error.code !== 'ERR_MODULE_NOT_FOUND') errors.push(engine + ' 的本地会话索引暂不可读');
   }
 }
-if (transcript) {
+if (inspectingAccess) {
+  console.log(JSON.stringify({ sources: Object.fromEntries(sources), unreadable: [...unreadable] }));
+} else if (transcript) {
   let result;
   try {
     const messages = await readTranscript?.();
