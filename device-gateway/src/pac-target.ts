@@ -13,7 +13,7 @@ import { isRecord } from './protocol.js';
 
 export const PAC_SCHEMA = 'pac-relay/1';
 export const PAC_OPERATIONS = new Set(['pac.read', 'pac.write']);
-export const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
+export const MAX_ENVELOPE_BYTES = 20 * 1024 * 1024;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);

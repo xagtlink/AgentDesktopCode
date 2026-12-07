@@ -57,6 +57,24 @@ it('sends no Content-Length when the envelope carries no body', async () => {
   expect(calls[0]!.headers['Content-Length']).toBeUndefined();
 });
 
+it('forwards a 20 MiB request envelope to the pinned PAC and rejects larger envelopes', async () => {
+  const { calls, target } = targetWith({ status: 200, contentType: 'application/json',
+    body: Buffer.from('{}') });
+  const limit = 20 * 1024 * 1024;
+  const makeEnvelope = (padding: string) => envelope({
+    method: 'POST', path: '/personal/v1/local-tasks', body: { padding },
+  });
+  const padding = 'a'.repeat(limit - makeEnvelope('').length);
+  const request = makeEnvelope(padding);
+  expect(request.length).toBe(limit);
+  await target.execute('pac.write', 'req-1', request);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.payload?.length).toBe(Buffer.byteLength(JSON.stringify({ padding })));
+  await expect(target.execute('pac.write', 'req-1', makeEnvelope(padding + 'a')))
+    .rejects.toThrow('RELAY_OPERATION_FORBIDDEN');
+  expect(calls).toHaveLength(1);
+});
+
 it('maps envelope violations to the wire codes the phone expects', async () => {
   const { target } = targetWith({ status: 200, contentType: 'application/json', body: Buffer.from('{}') });
   // envelope() carries key 'req-1'; matching requestKey exercises the later checks.

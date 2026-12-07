@@ -12,7 +12,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import * as protocol from './relay-protocol.js';
 import type { RelayFrame } from './relay-protocol.js';
-import type { ConnectorTarget } from './pac-target.js';
+import { MAX_ENVELOPE_BYTES, type ConnectorTarget } from './pac-target.js';
 
 // The relay can expire a session without closing the socket; TCP-level
 // keepalive then leaves a zombie that blackholes every OPEN frame while
@@ -25,7 +25,6 @@ const WATCHDOG_PROBE_MS = 15_000;
 const WINDOW_GRANT = 65536;
 const STREAM_CREDIT_MAX = 1_048_576;
 const MAX_STREAMS = 2;
-const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
 const CREDIT_WAIT_MS = 60_000;
 
 /** Minimal ws seam — the connected socket; `next()` yields each inbound

@@ -141,6 +141,24 @@ it('fails digest mismatch, over-declared bodies, unknown streams and a third str
   await running;
 });
 
+it('admits 20 MiB envelopes but rejects an extra byte before opening a stream', async () => {
+  const sock = new FakeSocket();
+  const { running } = await start(sock, stubTarget({}));
+  const limit = 20 * 1024 * 1024;
+  try {
+    sock.feed(open({ streamId: '1', operation: 'pac.write', declaredTotalLength: String(limit) }));
+    sock.feed(open({ streamId: '2', operation: 'pac.write', declaredTotalLength: String(limit + 1) }));
+    await until(() => sock.frames().some(frame => frame.streamId === '2'), 'over-limit response');
+    expect(sock.frames().find(frame => frame.streamId === '1'))
+      .toMatchObject({ type: 'WINDOW', allowedReceiveBytes: '65536' });
+    expect(sock.frames().find(frame => frame.streamId === '2'))
+      .toMatchObject({ type: 'ERROR', code: 'RELAY_FRAME_TOO_LARGE' });
+  } finally {
+    sock.close();
+    await running;
+  }
+});
+
 it('maps a target validation failure to an ERROR frame carrying the wire code', async () => {
   const sock = new FakeSocket();
   const target = stubTarget(async () => { throw new TargetValidationError('PAC_RELAY_BINDING_MISMATCH'); });

@@ -29,6 +29,7 @@ import { handlePhoneRoute } from './phone-api.js';
 import { handleOwnerRoute } from './owner-api.js';
 import { handleHooksRoute } from './hooks-api.js';
 import { attachRequestMeta } from './request-meta.js';
+import { MAX_ENVELOPE_BYTES } from './pac-target.js';
 
 export interface TlsKeyCertMaterial {
   key: Buffer | string;
@@ -257,7 +258,12 @@ export function createGatewayListener(opts: GatewayListenerOptions): https.Serve
 /** Local connector ingress uses the exact phone handler, TLS identity and
  * device authorization. It is never an owner or arbitrary-proxy endpoint. */
 export function createRelayListener(opts: Omit<GatewayListenerOptions, 'bind'>): https.Server {
-  return createGatewayListener({ ...opts, bind: '127.0.0.1', relayIngress: true });
+  return createGatewayListener({
+    ...opts,
+    maxRawBody: opts.maxRawBody ?? MAX_ENVELOPE_BYTES,
+    bind: '127.0.0.1',
+    relayIngress: true,
+  });
 }
 
 export interface HooksListenerOptions {
