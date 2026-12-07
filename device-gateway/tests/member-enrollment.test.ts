@@ -82,6 +82,39 @@ it.skipIf(typeof process.getuid !== 'function')('enrolls privately and fences an
   }
 });
 
+it('keeps the current account until a replacement is confirmed', async () => {
+  vi.useFakeTimers();
+  const dir = mkdtempSync(join(tmpdir(), 'member-switch-'));
+  try {
+    let decision = Response.json(token);
+    const reset = vi.fn();
+    const enrollment = new MemberEnrollment(join(dir, 'session.json'), 'installation', reset,
+      async (input) => new URL(String(input)).pathname.endsWith('/oauth/device')
+        ? Response.json(device, { status: 201 }) : decision.clone());
+    const first = await enrollment.begin(origin);
+    vi.advanceTimersByTime(2000);
+    expect(await enrollment.poll(first.id)).toMatchObject({ state: 'signed_in', memberId: token.memberId });
+    await expect(enrollment.begin(origin)).rejects.toThrow('MEMBER_ALREADY_LINKED');
+    await expect(enrollment.begin('https://other.example.test', true)).rejects.toThrow('MEMBER_ORIGIN_INVALID');
+
+    const denied = await enrollment.begin(origin, true);
+    decision = Response.json({ code: 'access_denied' }, { status: 400 });
+    expect(enrollment.current()?.memberId).toBe(token.memberId);
+    vi.advanceTimersByTime(2000);
+    expect(await enrollment.poll(denied.id)).toEqual({ state: 'denied' });
+    expect(enrollment.current()?.memberId).toBe(token.memberId);
+
+    const approved = await enrollment.begin(origin, true);
+    decision = Response.json({ ...token, memberId: 'another-member', agentInstanceId: 'another-instance' });
+    vi.advanceTimersByTime(2000);
+    expect(await enrollment.poll(approved.id)).toMatchObject({ state: 'signed_in', memberId: 'another-member' });
+    expect(reset.mock.calls.map(([session]) => session.memberId)).toEqual(['member', 'member', 'another-member']);
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('declares the device key and PAC relay trust in the enrollment binding', async () => {
   vi.useFakeTimers();
   const dir = mkdtempSync(join(tmpdir(), 'member-enroll-'));

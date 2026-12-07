@@ -365,6 +365,9 @@ export async function handleOwnerRoute(
       }
     }
 
+    if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/account` && method === 'GET') {
+      return { status: 200, body: await ctx.member.accountDetails() };
+    }
     if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/access` && method === 'GET') {
       await ctx.member.refresh();
       const identity = ctx.member.current();
@@ -377,7 +380,9 @@ export async function handleOwnerRoute(
     }
 
     if (ctx.member && (path === `${ROOT}/member-session` ||
-        path === `${ROOT}/member-session/login` || path === `${ROOT}/member-session/poll`)) {
+        path === `${ROOT}/member-session/login` || path === `${ROOT}/member-session/poll` ||
+        path === `${ROOT}/member-session/email-code` || path === `${ROOT}/member-session/email-confirm` ||
+        path === `${ROOT}/member-session/cancel`)) {
       const finish = method !== 'GET' ? ctx.updatePreparation?.admit() : undefined;
       try {
         if (path === `${ROOT}/member-session`) {
@@ -389,7 +394,24 @@ export async function handleOwnerRoute(
           if (method === 'DELETE') return { status: 200, body: await ctx.member.logout() };
         }
         if (method === 'POST' && path.endsWith('/login')) {
-          return { status: 200, body: await ctx.member.begin(jsonBody(req).origin) };
+          const body = jsonBody(req);
+          return { status: 200, body: await ctx.member.begin(body.origin, body.switchAccount === true) };
+        }
+        if (method === 'POST' && path.endsWith('/email-code')) {
+          const body = jsonBody(req);
+          if (typeof body.email !== 'string' || body.email.length > 160 ||
+              typeof body.lang !== 'string' ||
+              !/^[a-z]{2,8}(?:[-_][a-z0-9]{1,8}){0,6}$/i.test(body.lang)) fail('VALIDATION', 400);
+          return { status: 200, body: await ctx.member.begin(body.origin, body.switchAccount === true,
+            { email: body.email, lang: body.lang }) };
+        }
+        if (method === 'POST' && path.endsWith('/email-confirm')) {
+          const body = jsonBody(req);
+          return { status: 200, body: await ctx.member.confirmEmail(body.id, body.code) };
+        }
+        if (method === 'POST' && path.endsWith('/cancel')) {
+          ctx.member.cancelEnrollment(jsonBody(req).id);
+          return { status: 200, body: { ok: true } };
         }
         if (method === 'POST' && path.endsWith('/poll')) {
           return { status: 200, body: await ctx.member.poll(jsonBody(req).id) };

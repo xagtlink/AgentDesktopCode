@@ -16,6 +16,12 @@ const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value);
 const credential = (value: unknown): value is string =>
   typeof value === 'string' && /^[\x21-\x7e]{16,4096}$/.test(value);
+const safeSeconds = (value: unknown, max: number, min = 1): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+const emailErrors = new Set(['VALIDATION', 'SERVICE_BUSY', 'NOT_FOUND', 'ACCOUNT_NOT_FOUND',
+  'ACCOUNT_DISABLED', 'ENTITLEMENT_REQUIRED', 'DEVICE_LIMIT', 'POLICY_UNCONFIGURED']);
+const memberEmailError = (value: Json) =>
+  typeof value.code === 'string' && emailErrors.has(value.code) ? value.code : 'MEMBER_DEVICE_REQUEST_REJECTED';
 
 export interface CloudMemberIdentity {
   readonly origin: string;
@@ -40,6 +46,8 @@ interface Pending {
   expiresAt: number;
   intervalMs: number;
   nextPollAt: number;
+  emailChallenge?: { email: string; codeId: string };
+  verifyingEmail?: boolean;
 }
 
 const writeSessionFile = (file: string, session: Session): void => {
@@ -190,6 +198,20 @@ export class MemberEnrollment {
     return { state: this.pending && Date.now() < this.pending.expiresAt ? 'pending' : 'signed_out' };
   }
 
+  async accountDetails(): Promise<Json> {
+    await this.refresh();
+    const current = this.current();
+    if (!current) return fail('MEMBER_LOGIN_REQUIRED', 401);
+    const { ok, status, value } = await this.request(current.origin, '/agent/self/link-account',
+      undefined, current.bearer);
+    if (!ok) return fail('MEMBER_ACCOUNT_UNAVAILABLE', status);
+    const latest = this.current();
+    if (current.memberId !== latest?.memberId || current.instanceId !== latest?.instanceId) {
+      return fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    }
+    return value;
+  }
+
   stop(): void {
     this.closed = true;
     this.generation++;
@@ -219,14 +241,17 @@ export class MemberEnrollment {
     return fail('MEMBER_ORIGIN_UNAVAILABLE', 503);
   }
 
-  async begin(originInput?: unknown): Promise<Json> {
+  async begin(originInput?: unknown, switchAccount = false,
+    emailLogin?: { email: string; lang?: string }): Promise<Json> {
     // A live session blocks a parallel enrollment; a dead one must not —
     // an expired file otherwise walls the member out of re-linking short
     // of manual logout (the retired connector's --link always re-ran).
-    if (this.closed || (this.saved !== undefined && this.current() !== undefined)) {
+    const current = this.current();
+    if (this.closed || (current !== undefined && !switchAccount)) {
       fail('MEMBER_ALREADY_LINKED', 409);
     }
     const origin = memberOrigin(originInput ?? 'https://api.steercrew.com');
+    if (current !== undefined && current.origin !== origin) fail('MEMBER_ORIGIN_INVALID', 400);
     const generation = ++this.generation;
     this.pending = undefined;
     const binding: Json = {
@@ -241,6 +266,19 @@ export class MemberEnrollment {
     }
     const scope = [...scopes, ...(this.enroll?.guiAccess ? ['assets:ingest'] : []),
       ...(this.hostedModel ? ['model:invoke'] : [])];
+    if (emailLogin) {
+      if (!this.enroll) return fail('MEMBER_DEVICE_REQUEST_REJECTED', 409);
+      const { ok, status, value } = await this.request(origin, '/link/email-code', { ...emailLogin, scope, binding });
+      if (generation !== this.generation) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+      if (!ok) return fail(memberEmailError(value), status);
+      if (!credential(value.deviceCode) || !identifier(value.codeId) ||
+          !safeSeconds(value.expiresIn, 3600) || !safeSeconds(value.interval, 120) ||
+          !safeSeconds(value.resendAfter, 3600, 0)) fail('MEMBER_DEVICE_REQUEST_REJECTED', 502);
+      const id = randomUUID(), expiresAt = Date.now() + value.expiresIn * 1000;
+      this.pending = { id, origin, deviceCode: value.deviceCode, expiresAt, intervalMs: value.interval * 1000,
+        nextPollAt: 0, emailChallenge: { email: emailLogin.email, codeId: value.codeId } };
+      return { id, expiresAt, resendAfter: value.resendAfter };
+    }
     const { ok, value } = await this.request(origin, '/oauth/device', { clientId, scope, binding });
     if (generation !== this.generation) fail('MEMBER_ENROLLMENT_CHANGED', 409);
     if (!ok || !credential(value.deviceCode) || typeof value.userCode !== 'string' ||
@@ -266,9 +304,37 @@ export class MemberEnrollment {
       ...(typeof value.qrToken === 'string' ? { qrToken: value.qrToken } : {}) };
   }
 
+  async confirmEmail(id: unknown, code: unknown): Promise<Json> {
+    const pending = this.pending;
+    if (!pending || id !== pending.id) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) fail('VALIDATION', 400);
+    if (!pending.emailChallenge) return this.poll(id);
+    if (pending.expiresAt <= Date.now()) fail('NOT_FOUND', 404);
+    if (pending.verifyingEmail) fail('MEMBER_ENROLLMENT_BUSY', 409);
+    pending.verifyingEmail = true;
+    try {
+      const { ok, status, value } = await this.request(pending.origin, '/link/email-confirm',
+        { ...pending.emailChallenge, code, deviceCode: pending.deviceCode });
+      if (this.pending !== pending) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+      if (!ok) return fail(memberEmailError(value), status);
+      if (value.status !== 'approved') return fail('MEMBER_AUTHORIZATION_REJECTED', 409);
+      pending.emailChallenge = undefined;
+      return await this.poll(id);
+    } finally {
+      pending.verifyingEmail = false;
+    }
+  }
+
+  cancelEnrollment(id: unknown): void {
+    if (!this.pending || id !== this.pending.id) return;
+    this.generation++;
+    this.pending = undefined;
+  }
+
   async poll(id: unknown): Promise<Json> {
     const pending = this.pending;
     if (!pending || id !== pending.id) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    if (pending.emailChallenge) fail('MEMBER_EMAIL_CONFIRM_REQUIRED', 409);
     const now = Date.now();
     if (now >= pending.expiresAt) {
       this.pending = undefined;
@@ -284,6 +350,12 @@ export class MemberEnrollment {
       if (generation !== this.generation) fail('MEMBER_ENROLLMENT_CHANGED', 409);
       if (ok) {
         const session = tokenSession(pending.origin, this.installationId, value);
+        const previous = this.saved;
+        // An earlier refresh must never replace the newly confirmed account.
+        ++this.generation;
+        if (previous && (previous.memberId !== session.memberId || previous.instanceId !== session.instanceId)) {
+          this.resetGrant(previous);
+        }
         this.resetGrant(session);
         this.save(session);
         this.pending = undefined;

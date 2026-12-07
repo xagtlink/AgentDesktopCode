@@ -1524,6 +1524,24 @@ describe('owner gate', () => {
 });
 
 describe('owner routes', () => {
+  it.each(['zh-Hant-TW', 'en-GB', 'fr-FR'])('forwards the Mac email locale %s', async (lang) => {
+    const ctx = fakeCtx();
+    const email = 'owner@example.test';
+    const origin = 'https://member.test';
+    const calls: unknown[][] = [];
+    ctx.member = {
+      begin: async (...args: unknown[]) => {
+        calls.push(args);
+        return { id: 'enrollment' };
+      },
+    } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    const res = await handleOwnerRoute(ctx, ownerReq('POST', '/api/v2/personal-access/member-session/email-code', {
+      rawBody: new Uint8Array(Buffer.from(JSON.stringify({ email, origin, lang }), 'utf8')),
+    }), creds);
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([[origin, false, { email, lang }]]);
+  });
+
   it('GET capabilities → ownerStatus + certificate + actions view', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handleOwnerRoute(ctx, ownerReq('GET', '/api/v2/personal-access/capabilities'), creds);
