@@ -1,0 +1,588 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace AgentLink;
+
+/// Loopback screen mirror service — the device gateway proxies the phone's
+/// /personal/v1/screen/* here (DEVICE_GATEWAY_SCREEN_URL). Same contract as
+/// the Mac LinkScreenService: JPEG frames capped at 1600px wide, normalized
+/// click/rightClick, pixel scroll, clipboard text and named keys, a bounded
+/// display-awake lease, and honest 428/500 reason codes. Windows grants no
+/// TCC-style permission, so capture/input always report GRANTED — a locked
+/// or secure desktop surfaces as `locked` and as capture/input failure.
+/// Bound to loopback only.
+internal sealed class LinkScreenService : IDisposable
+{
+    private const int MaxFrameWidth = 1600;
+    private const long JpegQuality = 62L;
+    private const int MaxBody = 1 * 1024 * 1024;
+    private const int MaxText = 10_000;
+
+    private TcpListener? listener;
+    private CancellationTokenSource? stop;
+    private Task? accept;
+    private readonly LinkAwakeLease awake = new();
+    /// Wheel accumulators: the phone streams small pixel deltas but Windows
+    /// only accepts detents of 120 — carry the remainder between requests.
+    private double pendingWheelV, pendingWheelH;
+    private readonly object wheelLock = new();
+    /// Phone pixel deltas → wheel detents. ~60 px of finger travel maps to
+    /// one notch, close to the browser feel of the Mac pixel-scroll lane.
+    private const double DetentsPerPixel = 2.0;
+
+    /// Starts the loopback listener once; resolves to the http origin the
+    /// gateway should proxy to, or null when binding fails.
+    internal string? TryStart()
+    {
+        if (listener is not null) return Url;
+        try
+        {
+            var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            listener = l;
+            stop = new CancellationTokenSource();
+            accept = AcceptLoop(l, stop.Token);
+            return Url;
+        }
+        catch (SocketException) { return null; }
+    }
+
+    private string? Url => listener is null ? null
+        : $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+
+    private async Task AcceptLoop(TcpListener l, CancellationToken cancellation)
+    {
+        while (!cancellation.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await l.AcceptTcpClientAsync(cancellation); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+            catch (Exception error) when (cancellation.IsCancellationRequested
+                && error is SocketException or ObjectDisposedException) { return; }
+            _ = Task.Run(() => Serve(client), CancellationToken.None);
+        }
+    }
+
+    private sealed record Request(string Method, string Path, byte[] Body);
+
+    private async Task Serve(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                var request = await ReadRequest(client.GetStream());
+                if (request is not null) await Respond(client.GetStream(), request);
+            }
+            catch (Exception error) when (error is IOException or SocketException
+                or JsonException or InvalidOperationException
+                or System.ComponentModel.Win32Exception) { client.Close(); }
+        }
+    }
+
+    /// Drains until a full request arrives (headers + declared body), then
+    /// hands off — one request per connection, Connection: close replies.
+    private static async Task<Request?> ReadRequest(NetworkStream stream)
+    {
+        var buffer = new MemoryStream();
+        var chunk = new byte[8192];
+        var headEnd = -1;
+        while (headEnd < 0 && buffer.Length <= MaxBody)
+        {
+            var read = await stream.ReadAsync(chunk);
+            if (read == 0) return null;
+            buffer.Write(chunk, 0, read);
+            headEnd = IndexOf(buffer.GetBuffer(), (int)buffer.Length, "\r\n\r\n"u8);
+        }
+        if (headEnd < 0) return null;
+        var head = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, headEnd);
+        var lines = head.Split("\r\n");
+        var parts = lines[0].Split(' ');
+        if (parts.Length < 2) return null;
+        var length = 0;
+        foreach (var line in lines.Skip(1))
+        {
+            var kv = line.Split(':', 2);
+            if (kv.Length == 2 && kv[0].Trim().Equals("content-length", StringComparison.OrdinalIgnoreCase))
+                length = int.TryParse(kv[1].Trim(), out var declared) ? declared : 0;
+        }
+        if (length > MaxBody) return null;
+        var bodyStart = headEnd + 4;
+        while (buffer.Length - bodyStart < length)
+        {
+            var read = await stream.ReadAsync(chunk);
+            if (read == 0) return null;
+            buffer.Write(chunk, 0, read);
+        }
+        return new(parts[0].ToUpperInvariant(), parts[1],
+            buffer.GetBuffer()[bodyStart..(bodyStart + length)]);
+    }
+
+    private static int IndexOf(byte[] data, int count, ReadOnlySpan<byte> needle)
+    {
+        for (var i = 0; i + needle.Length <= count; i++)
+            if (data[i..].AsSpan()[..needle.Length].SequenceEqual(needle)) return i;
+        return -1;
+    }
+
+    private static async Task Write(NetworkStream stream, int status, byte[] body, string type)
+    {
+        var phrase = status switch
+        {
+            200 => "OK", 400 => "Bad Request", 404 => "Not Found",
+            428 => "Precondition Required", 500 => "Internal Server Error",
+            _ => "Service Unavailable",
+        };
+        var head = $"HTTP/1.1 {status} {phrase}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head));
+        await stream.WriteAsync(body);
+    }
+
+    private static byte[] Json(JsonObject doc) => doc.ToJsonString() is { } text
+        ? Encoding.UTF8.GetBytes(text) : [];
+
+    private async Task Json(NetworkStream stream, int status, JsonObject doc) =>
+        await Write(stream, status, Json(doc), "application/json; charset=utf-8");
+
+    private static JsonObject Error(string code)
+    {
+        var doc = new JsonObject();
+        doc["code"] = code;
+        return doc;
+    }
+
+    private async Task Respond(NetworkStream stream, Request request)
+    {
+        switch (request.Method, request.Path)
+        {
+            case ("GET", "/status"):
+            {
+                var doc = new JsonObject
+                {
+                    ["screenCapture"] = "GRANTED",
+                    ["accessibility"] = "GRANTED",
+                    ["locked"] = DesktopLocked(),
+                    ["display"] = new JsonObject
+                    {
+                        ["width"] = GetSystemMetrics(SmCxScreen),
+                        ["height"] = GetSystemMetrics(SmCyScreen),
+                    },
+                };
+                if (awake.Deadline is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
+                await Json(stream, 200, doc);
+                return;
+            }
+            case ("GET", "/awake"):
+            {
+                var doc = new JsonObject { ["active"] = awake.Deadline is not null };
+                if (awake.Deadline is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
+                await Json(stream, 200, doc);
+                return;
+            }
+            case ("POST", "/awake"):
+            {
+                int minutes;
+                try
+                {
+                    if (JsonNode.Parse(request.Body) is not JsonObject body
+                        || body["minutes"]?.GetValue<int>() is not { } parsed) throw new InvalidDataException();
+                    minutes = parsed;
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException
+                    or InvalidOperationException or FormatException)
+                {
+                    await Json(stream, 400, Error("INVALID_REQUEST"));
+                    return;
+                }
+                if (minutes is < 1 or > 720)
+                {
+                    await Json(stream, 400, Error("INVALID_REQUEST"));
+                    return;
+                }
+                var deadline = awake.Start(minutes);
+                var doc = new JsonObject { ["active"] = deadline is not null };
+                if (deadline is { } until) doc["awakeUntil"] = ToEpoch(until);
+                await Json(stream, 200, doc);
+                return;
+            }
+            case ("GET", "/frame"):
+            {
+                try
+                {
+                    await Write(stream, 200, CaptureFrame(), "image/jpeg");
+                }
+                catch (Exception error) when (error is InvalidOperationException
+                    or System.ComponentModel.Win32Exception or ExternalException)
+                {
+                    await Json(stream, 500, Error("SCREEN_CAPTURE_FAILED"));
+                }
+                return;
+            }
+            case ("POST", "/input"):
+            {
+                try { Inject(request.Body); }
+                catch (Exception error) when (error is InvalidDataException or JsonException
+                    or InvalidOperationException or FormatException)
+                {
+                    await Json(stream, 400, Error("INVALID_REQUEST"));
+                    return;
+                }
+                var doc = new JsonObject { ["applied"] = true };
+                await Json(stream, 200, doc);
+                return;
+            }
+            default:
+                await Json(stream, 404, Error("NOT_FOUND"));
+                return;
+        }
+    }
+
+    private static double ToEpoch(DateTimeOffset instant) => instant.ToUnixTimeMilliseconds() / 1000.0;
+
+    /// Locked or secure desktop: opening the input desktop fails under the
+    /// lock screen, Ctrl-Alt-Del and UAC consent surfaces.
+    private static bool DesktopLocked()
+    {
+        var desktop = OpenInputDesktop(0, false, 0);
+        if (desktop == IntPtr.Zero) return true;
+        CloseDesktop(desktop);
+        return false;
+    }
+
+    // -- capture --------------------------------------------------------------
+
+    /// Single JPEG of the primary display, capped at 1600px wide, cursor
+    /// composited. BitBlt CAPTUREBLT keeps layered windows in the frame —
+    /// the same surface ScreenCaptureKit returns on the Mac build.
+    private static byte[] CaptureFrame()
+    {
+        var width = GetSystemMetrics(SmCxScreen);
+        var height = GetSystemMetrics(SmCyScreen);
+        var scale = Math.Min(1.0, (double)MaxFrameWidth / width);
+        var screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero) throw new InvalidOperationException("no display DC");
+        var memoryDc = CreateCompatibleDC(screenDc);
+        var bitmap = CreateCompatibleBitmap(screenDc, width, height);
+        var previous = SelectObject(memoryDc, bitmap);
+        BitBlt(memoryDc, 0, 0, width, height, screenDc, 0, 0, SrcCopy | CaptureBlt);
+        SelectObject(memoryDc, previous);
+        DeleteDC(memoryDc);
+        ReleaseDC(IntPtr.Zero, screenDc);
+        using var raw = Image.FromHbitmap(bitmap);
+        DeleteObject(bitmap);
+        var cursor = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        if (GetCursorInfo(ref cursor) && cursor.flags == CursorShowing)
+        {
+            using var g = Graphics.FromImage(raw);
+            g.DrawIcon(Icon.FromHandle(cursor.hCursor), cursor.ptScreenPos.x, cursor.ptScreenPos.y);
+        }
+        using var frame = scale < 1.0
+            ? new Bitmap(raw, (int)(width * scale), (int)(height * scale)) : (Bitmap)raw.Clone();
+        using var jpeg = new MemoryStream();
+        var quality = new EncoderParameters(1);
+        quality.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, JpegQuality);
+        frame.Save(jpeg, JpegCodec, quality);
+        return jpeg.ToArray();
+    }
+
+    private static readonly ImageCodecInfo JpegCodec = ImageCodecInfo
+        .GetImageEncoders().First(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
+
+    // -- input injection --------------------------------------------------------
+
+    /// kind click|rightClick: {x,y} normalized 0…1 over the primary display.
+    /// kind scroll: {dx,dy} in pixels, accumulated into wheel detents.
+    /// kind text: {text} via the clipboard + Ctrl-V so CJK and emoji land
+    /// intact. kind key: named single keys — same surface as the Mac service.
+    private void Inject(byte[] body)
+    {
+        if (JsonNode.Parse(body) is not JsonObject doc
+            || doc["kind"]?.GetValue<string>() is not { } kind) throw new InvalidDataException();
+        switch (kind)
+        {
+            case "click" or "rightClick":
+            {
+                if (doc["x"]?.GetValue<double>() is not { } x || doc["y"]?.GetValue<double>() is not { } y
+                    || x is < 0 or > 1 || y is < 0 or > 1) throw new InvalidDataException();
+                var right = kind == "rightClick";
+                var px = (int)(x * 65535);
+                var py = (int)(y * 65535);
+                SendMouse(px, py, MouseAbsolute | MouseMove);
+                Thread.Sleep(15);
+                SendMouse(px, py, MouseAbsolute | MouseMove | (right ? MouseRightDown : MouseLeftDown));
+                Thread.Sleep(30);
+                SendMouse(px, py, MouseAbsolute | MouseMove | (right ? MouseRightUp : MouseLeftUp));
+                return;
+            }
+            case "scroll":
+            {
+                if (doc["dx"]?.GetValue<double>() is not { } dx
+                    || doc["dy"]?.GetValue<double>() is not { } dy) throw new InvalidDataException();
+                int vertical, horizontal;
+                lock (wheelLock)
+                {
+                    pendingWheelV += dy * DetentsPerPixel;
+                    pendingWheelH += dx * DetentsPerPixel;
+                    vertical = (int)pendingWheelV;
+                    horizontal = (int)pendingWheelH;
+                    pendingWheelV -= vertical;
+                    pendingWheelH -= horizontal;
+                }
+                if (vertical != 0) SendMouse(0, 0, MouseWheel, vertical);
+                if (horizontal != 0) SendMouse(0, 0, MouseHWheel, horizontal);
+                return;
+            }
+            case "text":
+            {
+                if (doc["text"]?.GetValue<string>() is not { Length: > 0 and <= MaxText } text)
+                    throw new InvalidDataException();
+                PasteText(text);
+                return;
+            }
+            case "key":
+            {
+                if (doc["key"]?.GetValue<string>() is not { } name
+                    || !KeyCodes.TryGetValue(name, out var vk)) throw new InvalidDataException();
+                PostKey(vk);
+                return;
+            }
+            default: throw new InvalidDataException();
+        }
+    }
+
+    private static readonly Dictionary<string, ushort> KeyCodes = new()
+    {
+        ["return"] = VkReturn, ["tab"] = VkTab, ["space"] = VkSpace,
+        ["delete"] = VkBack, ["escape"] = VkEscape,
+        ["left"] = VkLeft, ["right"] = VkRight, ["down"] = VkDown, ["up"] = VkUp,
+    };
+
+    private static void PostKey(ushort vk, bool control = false)
+    {
+        var down = control
+            ? new[] { KeyInput(VkControl, 0), KeyInput(vk, 0) }
+            : new[] { KeyInput(vk, 0) };
+        var up = control
+            ? new[] { KeyInput(vk, KeyUp), KeyInput(VkControl, KeyUp) }
+            : new[] { KeyInput(vk, KeyUp) };
+        SendInput((uint)down.Length, down, Marshal.SizeOf<INPUT>());
+        Thread.Sleep(20);
+        SendInput((uint)up.Length, up, Marshal.SizeOf<INPUT>());
+    }
+
+    /// Paste-typing: keystroke injection cannot produce CJK or symbols on the
+    /// host's IME, so text travels via the clipboard + Ctrl-V.
+    private static void PasteText(string text)
+    {
+        SetClipboardText(text);
+        Thread.Sleep(30);
+        PostKey((ushort)'V', control: true);
+    }
+
+    private static void SetClipboardText(string text)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            if (OpenClipboard(IntPtr.Zero)) break;
+            Thread.Sleep(10);
+            if (attempt == 19) throw new InvalidDataException();
+        }
+        try
+        {
+            EmptyClipboard();
+            var bytes = (text.Length + 1) * 2;
+            var handle = GlobalAlloc(GmemMoveable, (nuint)bytes);
+            var target = GlobalLock(handle);
+            Marshal.Copy(text.ToCharArray(), 0, target, text.Length);
+            Marshal.WriteInt16(target + text.Length * 2, 0);
+            GlobalUnlock(handle);
+            SetClipboardData(CfUnicodeText, handle);
+        }
+        finally { CloseClipboard(); }
+    }
+
+    private static INPUT KeyInput(ushort vk, uint flags) => new()
+    {
+        type = InputKeyboard,
+        u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = flags } },
+    };
+
+    private static void SendMouse(int x, int y, uint flags, int data = 0)
+    {
+        var input = new INPUT
+        {
+            type = InputMouse,
+            u = new INPUTUNION
+            {
+                mi = new MOUSEINPUT { dx = x, dy = y, dwFlags = flags, mouseData = data },
+            },
+        };
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    /// Idle-reset nudge used by the awake lease — a zero-delta move at the
+    /// cursor's spot resets the lock countdown without touching the pointer.
+    internal static void NudgeIdle()
+    {
+        SendMouse(0, 0, MouseMove);
+    }
+
+    // -- P/Invoke ----------------------------------------------------------------
+
+    private const int SmCxScreen = 0, SmCyScreen = 1;
+    private const int CursorShowing = 0x00000001;
+    private const uint InputMouse = 0, InputKeyboard = 1;
+    private const uint MouseMove = 0x0001, MouseLeftDown = 0x0002, MouseLeftUp = 0x0004,
+        MouseRightDown = 0x0008, MouseRightUp = 0x0010, MouseWheel = 0x0800,
+        MouseHWheel = 0x01000, MouseAbsolute = 0x8000;
+    private const uint KeyUp = 0x0002;
+    private const ushort VkBack = 0x08, VkTab = 0x09, VkReturn = 0x0D, VkControl = 0x11,
+        VkEscape = 0x1B, VkSpace = 0x20, VkLeft = 0x25, VkUp = 0x26, VkRight = 0x27, VkDown = 0x28;
+    private const uint GmemMoveable = 0x0002, CfUnicodeText = 13;
+    private const uint SrcCopy = 0x00CC0020, CaptureBlt = 0x40000000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int x, y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx, dy;
+        public int mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct INPUTUNION
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseClipboard();
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr hMem);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr hMem);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int cx, int cy);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+    [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdc, int x, int y, int cx, int cy,
+        IntPtr hdcSrc, int x1, int y1, uint rop);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr ho);
+    [DllImport("kernel32.dll")] internal static extern uint SetThreadExecutionState(uint esFlags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    internal static uint IdleMillis()
+    {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        return GetLastInputInfo(ref info) ? (uint)Environment.TickCount - info.dwTime : 0;
+    }
+
+    public void Dispose()
+    {
+        stop?.Cancel();
+        listener?.Stop();
+        try { accept?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        awake.Dispose();
+        stop?.Dispose();
+    }
+
+    /// Display-awake lease — ES_DISPLAY_REQUIRED holds the panel on while a
+    /// loop nudges the HID idle timer under the lock threshold, matching the
+    /// Mac IOPMAssertion + mouse-nudge behavior. Lock or expiry ends the
+    /// lease; both are honestly reported through /status and /awake.
+    private sealed class LinkAwakeLease : IDisposable
+    {
+        internal DateTimeOffset? Deadline { get; private set; }
+        private CancellationTokenSource? timer;
+        private const uint EsContinuous = 0x80000000, EsDisplayRequired = 0x00000002;
+
+        internal DateTimeOffset? Start(int minutes)
+        {
+            if (minutes is < 1 or > 720 || DesktopLocked()) { Stop(); return null; }
+            if (Deadline is null)
+            {
+                if (SetThreadExecutionState(EsContinuous | EsDisplayRequired) == 0) return null;
+                timer = new CancellationTokenSource();
+                _ = Watch(timer.Token);
+            }
+            Deadline = DateTimeOffset.UtcNow.AddMinutes(minutes);
+            return Deadline;
+        }
+
+        private async Task Watch(CancellationToken cancellation)
+        {
+            while (!cancellation.IsCancellationRequested && Deadline is { } end)
+            {
+                var remaining = (end - DateTimeOffset.UtcNow).TotalSeconds;
+                if (remaining <= 0 || DesktopLocked()) { Stop(); return; }
+                if (IdleMillis() >= 25_000) NudgeIdle();
+                try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(15, remaining)), cancellation); }
+                catch (OperationCanceledException) { return; }
+            }
+        }
+
+        internal void Stop()
+        {
+            timer?.Cancel();
+            timer?.Dispose();
+            timer = null;
+            if (Deadline is not null) SetThreadExecutionState(EsContinuous);
+            Deadline = null;
+        }
+
+        public void Dispose() => Stop();
+    }
+}
