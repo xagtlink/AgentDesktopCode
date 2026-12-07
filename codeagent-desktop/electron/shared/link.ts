@@ -144,6 +144,7 @@ export interface LinkApi extends WorkbenchGitApi {
   configureSagePi(model: PiModelInput): Promise<LinkResult<boolean>>;
   openMemberDevice(code:string):Promise<LinkResult<boolean>>;
   startSagePi(): Promise<LinkResult<boolean>>;
+  openCloudDevelopment(): Promise<LinkResult<boolean>>;
   openDownloads(): Promise<LinkResult<boolean>>;
   studio(command:StudioCommand):Promise<LinkResult<StudioResult>>;
   image(agent:string,relative:string):Promise<LinkResult<string>>;

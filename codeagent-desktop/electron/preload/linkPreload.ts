@@ -12,6 +12,7 @@ const api: LinkApi = {
   configureSagePi: model => ipcRenderer.invoke('link/configure-pi', model),
   openMemberDevice: code => ipcRenderer.invoke('link/open-member-device', code),
   startSagePi: () => ipcRenderer.invoke('link/start-sage-pi'),
+  openCloudDevelopment: () => ipcRenderer.invoke('link/cloud-development'),
   openDownloads: () => ipcRenderer.invoke('link/downloads'),
   studio:command=>ipcRenderer.invoke('link/studio',command),
   image:(key,relative)=>ipcRenderer.invoke('link/image',{agent:key,relative}),

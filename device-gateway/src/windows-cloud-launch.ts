@@ -1306,6 +1306,7 @@ export class WindowsCloudLaunch {
       },
     };
     return operation(new LocalTaskAccess(auth, this.transport, this.store, this.taskFiles,
-      deadline === undefined ? undefined : () => { assertCurrent(); return deadline; }));
+      deadline === undefined ? undefined : () => { assertCurrent(); return deadline; },
+      process.env.DEVICE_GATEWAY_HOSTED_PI === '1' && process.env.SAGE_PI_CLOUD_DEV === '1'));
   }
 }

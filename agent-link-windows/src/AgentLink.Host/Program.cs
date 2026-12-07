@@ -91,6 +91,7 @@ internal sealed class LinkHost : IDisposable
     private readonly ConnectorSupervisor connector;
     private readonly WindowsLinkFiles fileService;
     private readonly WindowsTaskFiles taskFiles;
+    private readonly LinkScreenService screen = new();
     internal LinkHost()
     {
         managed = new ManagedAgents(InstallRoot, OwnerAsync);
@@ -217,6 +218,10 @@ internal sealed class LinkHost : IDisposable
         MemberCredentials.EnsureMaterialized();
         var variables = launch.Environment;
         variables["DEVICE_GATEWAY_LOCAL_PI_MODEL"] = "1";
+        // The phone's screen mirror lives in this process — the gateway
+        // proxies /personal/v1/screen/* to the loopback-only service.
+        if (screen.TryStart() is { } screenUrl)
+            variables["DEVICE_GATEWAY_SCREEN_URL"] = screenUrl;
         if (Environment.GetEnvironmentVariable("NODE_EXTRA_CA_CERTS") is { Length: > 0 } caFile)
             variables["NODE_EXTRA_CA_CERTS"] = caFile;
         bundledPi.OwnerPort = chosen.Owner;
@@ -1132,6 +1137,7 @@ internal sealed class LinkHost : IDisposable
 
     public void Dispose()
     {
+        screen.Dispose();
         managed.Dispose();
         owner.Dispose();
         scheduleOwner.Dispose();
