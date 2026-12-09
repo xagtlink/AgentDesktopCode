@@ -479,7 +479,7 @@ internal sealed class LinkHost : IDisposable
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
             cap?["localSchedules"]?.GetValue<bool>() == true,
-            member.Qr, member.SignedIn, devices?.Count(LinkProtocol.OccupiesPairingSlot));
+            member.Qr, member.SignedIn, devices?.Count(LinkProtocol.OccupiesPairingSlot), member.EmailPending);
     }
 
     private async Task<bool> SyncWorkspaceAccessAsync(IReadOnlySet<LaunchScope> available, JsonArray? devices, CancellationToken cancellation)
@@ -727,6 +727,7 @@ internal sealed class LinkHost : IDisposable
                 MemberSignedIn = account.SignedIn,
                 MemberInfo = account.UserCode ?? account.Detail ?? status.MemberInfo,
                 MemberQr = account.Qr,
+                MemberEmailPending = account.EmailPending,
             }, LinkProtocol.Json));
         }
         if (request.Operation == "localUsage")
@@ -754,7 +755,7 @@ internal sealed class LinkHost : IDisposable
             if (request.Operation == "memberLogout")
             {
                 connector.RequestLogout();
-                status = status with { MemberState = "NONE", MemberInfo = connector.PackagePresent
+                status = status with { MemberState = "NONE", MemberEmailPending = false, MemberInfo = connector.PackagePresent
                     ? null : "此安装不包含会员连接组件" };
                 return new(true);
             }
@@ -1157,6 +1158,22 @@ internal sealed class LinkHost : IDisposable
                     {
                         state = MemberStateName(login.Phase), userCode = login.UserCode, qr = login.Qr,
                     }, LinkProtocol.Json));
+                case "memberEmailCode":
+                    if (!connector.PackagePresent) return new(false, "此安装不包含会员连接组件");
+                    if (request.Args?["email"]?.GetValue<string>() is not { Length: > 0 } email || email.Length > 160)
+                        return new(false, "请输入正确的邮箱地址");
+                    connector.RequestEmailLogin(email);
+                    var emailLogin = connector.GetSnapshot();
+                    return new(true, Data: JsonSerializer.SerializeToNode(new
+                    {
+                        state = MemberStateName(emailLogin.Phase), emailPending = emailLogin.EmailPending,
+                    }, LinkProtocol.Json));
+                case "memberEmailConfirm":
+                    if (!connector.PackagePresent) return new(false, "此安装不包含会员连接组件");
+                    if (request.Args?["code"]?.GetValue<string>() is not { Length: > 0 } code)
+                        return new(false, "请输入验证码");
+                    connector.RequestEmailConfirm(code.Trim());
+                    return new(true);
                 case "memberCancel":
                     connector.RequestCancel();
                     return new(true);

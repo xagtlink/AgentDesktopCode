@@ -14,7 +14,8 @@ internal sealed class ConnectorSupervisor : IDisposable
     internal enum Phase { Off, Starting, Linking, Ready, Failed }
 
     internal sealed record Snapshot(Phase Phase, string? Detail, RelayRoute? Route,
-        string? UserCode, string? Qr, bool PackagePresent, bool SignedIn = false);
+        string? UserCode, string? Qr, bool PackagePresent, bool SignedIn = false,
+        bool EmailPending = false);
 
     private readonly string memberOrigin;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
@@ -30,6 +31,9 @@ internal sealed class ConnectorSupervisor : IDisposable
     private string? linkId;
     private bool wantLink;
     private bool wantLogout;
+    private string? wantEmail;
+    private bool emailPending;
+    private string? pendingConfirm;
     private bool packagePresent;
     private bool signedIn;
     private Task? loop;
@@ -61,8 +65,36 @@ internal sealed class ConnectorSupervisor : IDisposable
         lock (gate)
         {
             wantLink = true;
+            wantEmail = null;
             if (phase == Phase.Failed) phase = Phase.Off;
             detail = null;
+        }
+        Kick();
+    }
+
+    internal void RequestEmailLogin(string email)
+    {
+        lock (gate)
+        {
+            wantEmail = email;
+            wantLink = false;
+            linkId = null;
+            emailPending = false;
+            pendingConfirm = null;
+            userCode = null;
+            qr = null;
+            if (phase == Phase.Failed) phase = Phase.Off;
+            detail = null;
+        }
+        Kick();
+    }
+
+    internal void RequestEmailConfirm(string code)
+    {
+        lock (gate)
+        {
+            if (!emailPending) return;
+            pendingConfirm = code;
         }
         Kick();
     }
@@ -74,7 +106,10 @@ internal sealed class ConnectorSupervisor : IDisposable
             // The outstanding device code simply expires at the center; the
             // poll stops driving it locally.
             wantLink = false;
+            wantEmail = null;
             linkId = null;
+            emailPending = false;
+            pendingConfirm = null;
             userCode = null;
             qr = null;
             phase = Phase.Off;
@@ -90,7 +125,10 @@ internal sealed class ConnectorSupervisor : IDisposable
             MemberCredentials.BeginLogout();
             wantLink = false;
             wantLogout = true;
+            wantEmail = null;
             linkId = null;
+            emailPending = false;
+            pendingConfirm = null;
             phase = Phase.Off;
             route = null;
             userCode = null;
@@ -106,7 +144,7 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             if (MemberCredentials.LogoutPending || wantLogout)
                 return new(Phase.Off, null, null, null, null, packagePresent);
-            return new(phase, detail, route, userCode, qr, packagePresent, signedIn);
+            return new(phase, detail, route, userCode, qr, packagePresent, signedIn, emailPending);
         }
     }
 
@@ -177,6 +215,7 @@ internal sealed class ConnectorSupervisor : IDisposable
 
         string? link = null;
         var needLogin = false;
+        var needEmail = false;
         lock (gate)
         {
             packagePresent = true;
@@ -185,7 +224,10 @@ internal sealed class ConnectorSupervisor : IDisposable
             if (memberState == "signed_in")
             {
                 wantLink = false;
+                wantEmail = null;
                 linkId = null;
+                emailPending = false;
+                pendingConfirm = null;
                 userCode = null;
                 qr = null;
                 var relay = body["relay"] as JsonObject;
@@ -208,7 +250,8 @@ internal sealed class ConnectorSupervisor : IDisposable
                 // signed_out/expired/pending without an in-flight link of
                 // ours — an expired session may still be re-enrolled.
                 route = null;
-                if (wantLink) needLogin = true;
+                if (wantEmail is not null) needEmail = true;
+                else if (wantLink) needLogin = true;
                 else { phase = Phase.Off; userCode = null; qr = null; detail = null; }
             }
             link = linkId;
@@ -249,6 +292,90 @@ internal sealed class ConnectorSupervisor : IDisposable
                 detail = null;
             }
             link = id;
+        }
+
+        if (needEmail)
+        {
+            string? email;
+            lock (gate) email = wantEmail;
+            if (email is null) return;
+            JsonNode? begin;
+            try
+            {
+                begin = await owner(HttpMethod.Post, "member-session/email-code",
+                    new { origin = memberOrigin, email, lang = System.Globalization.CultureInfo.CurrentCulture.Name }, cancellation);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            {
+                lock (gate)
+                {
+                    wantEmail = null;
+                    detail = EmailErrorText(error) ?? "验证码发送失败，请稍后重试";
+                }
+                return;
+            }
+            if (begin is not JsonObject grant || grant["id"]?.GetValue<string>() is not { Length: > 0 } emailId) return;
+            lock (gate)
+            {
+                if (wantEmail is null || linkId is not null || disposed) return;
+                wantEmail = null;
+                linkId = emailId;
+                emailPending = true;
+                userCode = null;
+                qr = null;
+                phase = Phase.Linking;
+                detail = null;
+            }
+            link = emailId;
+        }
+
+        bool awaitingEmail;
+        string? confirmCode = null;
+        lock (gate)
+        {
+            awaitingEmail = emailPending;
+            if (awaitingEmail) confirmCode = pendingConfirm;
+        }
+        if (awaitingEmail)
+        {
+            // The email grant rejects device polls until the code is confirmed;
+            // confirm performs the token exchange server-side.
+            if (link is null || confirmCode is not { Length: > 0 }) return;
+            JsonNode? confirmed;
+            try
+            {
+                confirmed = await owner(HttpMethod.Post, "member-session/email-confirm",
+                    new { id = link, code = confirmCode }, cancellation);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            {
+                lock (gate)
+                {
+                    if (linkId == link)
+                    {
+                        pendingConfirm = null;
+                        detail = EmailErrorText(error) ?? "验证码错误或已过期";
+                    }
+                }
+                return;
+            }
+            lock (gate)
+            {
+                if (linkId != link) return;
+                pendingConfirm = null;
+                if (confirmed?["state"]?.GetValue<string>() == "signed_in")
+                {
+                    signedIn = true;
+                    linkId = null;
+                    emailPending = false;
+                    userCode = null;
+                    qr = null;
+                    phase = Phase.Starting;
+                    detail = null;
+                }
+                else detail = "验证未完成，请重试";
+            }
+            return;
         }
 
         if (link is null) return;
@@ -300,6 +427,18 @@ internal sealed class ConnectorSupervisor : IDisposable
             }
         }
     }
+
+    private static string? EmailErrorText(Exception error) => error switch
+    {
+        HttpRequestException http when http.Message.Contains("ACCOUNT_NOT_FOUND", StringComparison.Ordinal) => "该邮箱未注册会员",
+        HttpRequestException http when http.Message.Contains("ACCOUNT_DISABLED", StringComparison.Ordinal) => "账号已被停用",
+        HttpRequestException http when http.Message.Contains("ENTITLEMENT_REQUIRED", StringComparison.Ordinal) => "需开通会员后才能连接",
+        HttpRequestException http when http.Message.Contains("DEVICE_LIMIT", StringComparison.Ordinal) => "设备数量已达上限",
+        HttpRequestException http when http.Message.Contains("SERVICE_BUSY", StringComparison.Ordinal) => "操作太频繁，请稍后再试",
+        HttpRequestException http when http.Message.Contains("NOT_FOUND", StringComparison.Ordinal) => "验证码已过期，请重新发送",
+        HttpRequestException http when http.Message.Contains("VALIDATION", StringComparison.Ordinal) => "请输入正确的邮箱或验证码",
+        _ => null,
+    };
 
     private static bool Missing(HttpRequestException error) =>
         error.Message.Contains("404", StringComparison.Ordinal)

@@ -143,6 +143,12 @@ public partial class LinkWindow : UserControl
                 _ => "登录会员",
             };
             MemberButton.IsEnabled = state.Ready && memberPhase is not "CONNECTING";
+            var emailPending = state.MemberEmailPending;
+            MemberEmailPanel.Visibility = memberPhase is "LINKED" or "CONNECTING"
+                || memberPhase == "LINKING" && !emailPending ? Visibility.Collapsed : Visibility.Visible;
+            MemberEmailRow.Visibility = emailPending ? Visibility.Collapsed : Visibility.Visible;
+            MemberCodeRow.Visibility = emailPending ? Visibility.Visible : Visibility.Collapsed;
+            if (emailPending && memberPhase == "LINKING") MemberInfo.Text = "验证码已发送至邮箱";
             if (memberPhase == "LINKING" && state.MemberQr is { Length: > 0 } qr)
             {
                 // The dismissed signature keeps a manual close sticky for
@@ -1230,6 +1236,44 @@ public partial class LinkWindow : UserControl
         {
             var reply = await LinkProtocol.CallAsync(new(operation));
             if (!reply.Ok) MemberInfo.Text = reply.Error ?? "操作失败";
+        }
+        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
+        await RefreshAsync();
+    }
+
+    private async void MemberEmailSend_Click(object sender, RoutedEventArgs e)
+    {
+        if (working) return;
+        var email = MemberEmail.Text.Trim();
+        if (email.Length is 0 or > 160 || !email.Contains('@'))
+        {
+            MemberInfo.Text = "请输入正确的邮箱地址";
+            return;
+        }
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new LinkRequest("memberEmailCode",
+                Args: new JsonObject { ["email"] = email }));
+            if (!reply.Ok) MemberInfo.Text = reply.Error ?? "验证码发送失败";
+        }
+        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
+        await RefreshAsync();
+    }
+
+    private async void MemberCodeConfirm_Click(object sender, RoutedEventArgs e)
+    {
+        if (working) return;
+        var code = MemberCode.Text.Trim();
+        if (code.Length != 6 || code.Any(c => c is < '0' or > '9'))
+        {
+            MemberInfo.Text = "请输入 6 位验证码";
+            return;
+        }
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new LinkRequest("memberEmailConfirm",
+                Args: new JsonObject { ["code"] = code }));
+            if (!reply.Ok) MemberInfo.Text = reply.Error ?? "验证失败";
         }
         catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
         await RefreshAsync();

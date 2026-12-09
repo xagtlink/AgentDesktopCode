@@ -13,7 +13,8 @@ public sealed record LinkStatus(bool Ready, string Message, string Computer, str
     int PendingCount, string? PersonalHostId, string? StoreId, int? GatewayPid, bool Enabled,
     string? MemberState = null, string? MemberInfo = null, string? DailyOrigin = null,
     bool PairingApprovalRequired = false, bool AcsSessionCreate = false, bool LocalSchedules = false,
-    string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null);
+    string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null,
+    bool MemberEmailPending = false);
 
 public static class LinkProtocol
 {

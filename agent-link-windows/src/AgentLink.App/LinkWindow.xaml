@@ -282,6 +282,22 @@
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
+                            <StackPanel x:Name="MemberEmailPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                                <DockPanel x:Name="MemberEmailRow">
+                                    <Button DockPanel.Dock="Right" x:Name="MemberEmailSend" Content="发送验证码"
+                                            Click="MemberEmailSend_Click" MinHeight="30" Padding="12,3"
+                                            VerticalAlignment="Center"/>
+                                    <TextBox x:Name="MemberEmail" VerticalAlignment="Center"
+                                             ToolTip="会员账号邮箱" AutomationProperties.Name="会员账号邮箱"/>
+                                </DockPanel>
+                                <DockPanel x:Name="MemberCodeRow" Visibility="Collapsed" Margin="0,6,0,0">
+                                    <Button DockPanel.Dock="Right" x:Name="MemberCodeConfirm" Content="确认登录"
+                                            Click="MemberCodeConfirm_Click" MinHeight="30" Padding="12,3"
+                                            VerticalAlignment="Center"/>
+                                    <TextBox x:Name="MemberCode" VerticalAlignment="Center" MaxLength="6"
+                                             ToolTip="邮箱收到的 6 位验证码" AutomationProperties.Name="邮箱验证码"/>
+                                </DockPanel>
+                            </StackPanel>
                             <Button x:Name="MemberFiles" Content="跨设备文件" Click="MemberFiles_Click"
                                     IsEnabled="False" Margin="0,8,0,0"/>
                     </StackPanel>
