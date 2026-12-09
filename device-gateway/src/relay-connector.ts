@@ -10,6 +10,7 @@
  * OPEN/body.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { GatewayError } from './protocol.js';
 import * as protocol from './relay-protocol.js';
 import type { RelayFrame } from './relay-protocol.js';
 import { MAX_ENVELOPE_BYTES, type ConnectorTarget } from './pac-target.js';
@@ -495,6 +496,11 @@ const abortable = (signal: AbortSignal, ms: number): Promise<void> => new Promis
  * requiring PAC original-key reads. Reconnect uses the §5.3 ladder:
  * 1s → 2s → … → 60s cap with jitter, reset after a healthy minute.
  */
+/** Ticket-mint failures that mean the bound route is gone, not merely
+ *  unreachable: retrying the same assignment can never succeed — the
+ *  caller must re-run bind/prepareDevice for a fresh assignment. */
+const STALE_ROUTE_CODES = new Set(['NOT_FOUND', 'RELAY_AGENT_OFFLINE', 'RELAY_NODE_UNAVAILABLE']);
+
 export async function maintainConnector(opts: MaintainOptions): Promise<void> {
   const sleep = (ms: number) => opts.sleep ? opts.sleep(ms) : abortable(opts.stop, ms);
   let backoff = 1000;
@@ -526,6 +532,10 @@ export async function maintainConnector(opts: MaintainOptions): Promise<void> {
       // Deliberately omit exception text: auth failures may contain
       // tickets.
       opts.onError?.(error);
+      // A dead route (deleted assignment, closed node-side, unbooted
+      // pending node) never heals inside this loop — surface it so
+      // the run loop re-prepares instead of retrying a stale id.
+      if (error instanceof GatewayError && STALE_ROUTE_CODES.has(error.code)) throw error;
     }
     if (opts.stop.aborted) return;
     const healthy = (opts.now ?? Date.now)() - started >= 60_000;

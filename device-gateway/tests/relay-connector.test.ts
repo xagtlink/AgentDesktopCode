@@ -267,3 +267,27 @@ it('maintainConnector validates the endpoint, retries with the §5.3 ladder and 
   expect(errors[0]).toBeInstanceOf(Error);
   expect((errors[0] as Error).message).toBe('HTTPS_ORIGIN_REQUIRED');
 });
+
+it('maintainConnector surfaces stale-route ticket failures for re-bind', async () => {
+  const { GatewayError } = await import('../src/protocol');
+  const abort = new AbortController();
+  let calls = 0;
+  await expect(maintainConnector({
+    target: stubTarget({}), serviceId: () => 'svc-1',
+    ticketProvider: async () => { calls++; throw new GatewayError('NOT_FOUND', 404); },
+    stop: abort.signal,
+    connect: async () => { throw new Error('must not connect'); },
+  })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(calls).toBe(1); // no retry against a dead assignment
+
+  const retryAbort = new AbortController();
+  let retries = 0;
+  await maintainConnector({
+    target: stubTarget({}), serviceId: () => 'svc-1',
+    ticketProvider: async () => { retries++; throw new GatewayError('MEMBER_CLUSTER_UNAVAILABLE', 503); },
+    stop: retryAbort.signal,
+    connect: async () => { throw new Error('must not connect'); },
+    sleep: async () => { if (retries >= 3) retryAbort.abort(); },
+  });
+  expect(retries).toBe(3); // transient failures still retry
+});
