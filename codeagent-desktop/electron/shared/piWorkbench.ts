@@ -24,6 +24,14 @@ export interface PiReview {taskId:string; turn:string; scope?:string; coverage?:
   files:{path:string;patch:string;status:string}[]; tests:{id:string;command:string;status:string;output:string}[]}
 export interface PiPush {taskId:string; status?:string; tools?:PiActivity[]; refresh?:boolean; surfaceChanged?:boolean; deltas?:{cursor:number;text:string}[]}
 export interface PiAction {taskId:string; guard:PiGuard; requestId:string; text?:string; reviewAnchor?:PiReviewAnchor; intent?:'followUp'|'steer'|'enqueue'|'stop'; question?:string; answer?:string|boolean}
+export interface PiPreset {id:string; label:string; endpoint:string; model:string}
+export interface PiModelState {supplier:string; model?:string; presets:PiPreset[]}
+export type PiModelChoice = {supplier:'member';memberId:string;model:string}
+  | {supplier:'custom';presetId:string}
+  | {supplier:'environment'};
+export interface PiPresetInput {id?:string; label?:string; endpoint:string; model:string; key:string; session?:string}
+export interface PiMember {signedIn:boolean; memberId?:string; models:string[]; userCode?:string; credits?:string; plan?:string}
+export interface PiStatus {state:'ready'|'connecting'|'error'; detail?:string}
 export interface PiApi {
   surfaces(task:string):Promise<SurfaceInfo[]>;
   windows(task:string):Promise<WindowTarget[]>;
@@ -39,5 +47,14 @@ export interface PiApi {
   review(taskId:string,turn?:string):Promise<PiReview>;
   submit(input:PiAction):Promise<{state:string;requestKey:string}>;
   receipt(taskId:string,key:string):Promise<{state:string;requestKey:string}>;
+  status():Promise<PiStatus>;
+  member():Promise<PiMember>;
+  memberLogin():Promise<{signedIn?:boolean;userCode?:string}>;
+  memberCancel():Promise<boolean>;
+  memberOpenDevice(code:string):Promise<boolean>;
+  modelState():Promise<PiModelState>;
+  modelSavePreset(preset:PiPresetInput):Promise<boolean>;
+  modelDeletePreset(id:string):Promise<boolean>;
+  modelSelect(choice:PiModelChoice):Promise<boolean>;
   onPush(cb:(event:PiPush)=>void):()=>void;
 }

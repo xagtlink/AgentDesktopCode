@@ -3095,7 +3095,7 @@ void app.whenReady().then(() => {
     createdByVersion: app.getVersion()
   });
   if (piMode) {
-    registerPiWorkbench(() => mainWindow);
+    registerPiWorkbench(() => mainWindow, new LinkOperations(new LinkHost()));
   } else if (linkMode) {
     const ops = new LinkOperations(new LinkHost());
     const terminals = new TerminalWindows(ops);

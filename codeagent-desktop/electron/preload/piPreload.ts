@@ -22,6 +22,15 @@ const api:PiApi = {
   review:(id,turn)=>ipcRenderer.invoke('pi/review',id,turn),
   submit:input=>ipcRenderer.invoke('pi/submit',input),
   receipt:(id,key)=>ipcRenderer.invoke('pi/receipt',id,key),
+  status:()=>ipcRenderer.invoke('pi/status'),
+  member:()=>ipcRenderer.invoke('pi/member'),
+  memberLogin:()=>ipcRenderer.invoke('pi/member-login'),
+  memberCancel:()=>ipcRenderer.invoke('pi/member-cancel'),
+  memberOpenDevice:code=>ipcRenderer.invoke('pi/member-open-device',code),
+  modelState:()=>ipcRenderer.invoke('pi/model-state'),
+  modelSavePreset:preset=>ipcRenderer.invoke('pi/model-preset-save',preset),
+  modelDeletePreset:preset=>ipcRenderer.invoke('pi/model-preset-delete',preset),
+  modelSelect:choice=>ipcRenderer.invoke('pi/model-select',choice),
   onPush(callback) {
     const listener = (_event:unknown, data:PiPush) => callback(data);
     ipcRenderer.on('pi/push',listener);

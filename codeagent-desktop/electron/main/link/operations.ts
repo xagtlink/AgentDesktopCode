@@ -1,6 +1,8 @@
 import type { LinkAgent, LinkCapabilities, LinkCatalog, LinkMessage, LinkMaterial, StudioResult, LinkPage, LinkResult, LinkReview, LinkRun, LinkSession } from '../../shared/link';
 import type { LinkHost } from './pipe';
 import type { PiModelView, PiMemberModels } from '../../shared/link';
+import type { PiModelState } from '../../shared/piWorkbench';
+export interface PiModelRuntime {supplier:string; endpoint:string; model:string; key:string; session?:string}
 import type { LinkUsage } from '../../shared/linkWindows';
 import { GitError } from './gitProcess';
 
@@ -111,6 +113,58 @@ export class LinkOperations {
     if (!bounded(data.model,256) || (member ? !id(data.memberId) : data.mode !== 'custom' ||
       !bounded(data.endpoint,2048) || !bounded(data.key,4096) || (data.session !== undefined && !bounded(data.session,4096)))) invalid();
     if (await this.read({operation:'configureSagePi',args:data}) !== true) protocol();
+    return true;
+  }
+
+  async piModelPresets(): Promise<PiModelState> {
+    const data = object(await this.read({operation:'piModelPresets'}));
+    const presets = (Array.isArray(data.presets) ? data.presets : []).map(row => {
+      const d = object(row);
+      if (!id(d.id) || !bounded(d.label,64) || !bounded(d.endpoint,2048) || !bounded(d.model,256)) protocol();
+      return {id:d.id, label:d.label, endpoint:d.endpoint, model:d.model};
+    });
+    return {supplier:bounded(data.supplier,32) ? data.supplier : 'environment',
+      model:bounded(data.model,256) ? data.model : undefined, presets};
+  }
+
+  async piModelPresetSave(value:unknown):Promise<boolean> {
+    const data = input(value,['id','label','endpoint','model','key','session']);
+    if ((data.id !== undefined && !id(data.id)) || (data.label !== undefined && !bounded(data.label,64)) ||
+      !bounded(data.endpoint,2048) || !bounded(data.model,256) || !bounded(data.key,4096) ||
+      (data.session !== undefined && !bounded(data.session,4096))) invalid();
+    if (await this.read({operation:'piModelPresetSave',args:data}) !== true) protocol();
+    return true;
+  }
+
+  async piModelPresetDelete(value:unknown):Promise<boolean> {
+    const data = input(value,['id']);
+    if (!id(data.id)) invalid();
+    if (await this.read({operation:'piModelPresetDelete',args:data}) !== true) protocol();
+    return true;
+  }
+
+  async piModelSelect(value:unknown):Promise<boolean> {
+    const data = object(value);
+    if (data.supplier === 'member') {
+      input(data,['supplier','memberId','model']);
+      if (!id(data.memberId) || !bounded(data.model,256)) invalid();
+    } else if (data.supplier === 'custom') {
+      input(data,['supplier','presetId']);
+      if (!id(data.presetId)) invalid();
+    } else if (data.supplier !== 'environment' || Object.keys(data).length !== 1) invalid();
+    if (await this.read({operation:'piModelSelect',args:data}) !== true) protocol();
+    return true;
+  }
+
+  async piModelRuntime(): Promise<PiModelRuntime> {
+    const data = object(await this.read({operation:'piModelRuntime'}));
+    if (!bounded(data.supplier,32) || !bounded(data.endpoint,2048) || !bounded(data.model,256) || !bounded(data.key,4096)) protocol();
+    return {supplier:data.supplier, endpoint:data.endpoint, model:data.model, key:data.key,
+      session:bounded(data.session,4096) ? data.session : undefined};
+  }
+
+  async memberCancel():Promise<boolean> {
+    if (await this.read({operation:'memberCancel'}) !== true) protocol();
     return true;
   }
 

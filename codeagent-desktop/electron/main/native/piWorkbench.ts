@@ -1,21 +1,25 @@
-import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import {desktopHost} from './piHost';
 import type {PiActivity} from '../../shared/piWorkbench';
 import {randomUUID} from 'node:crypto';
+import {readFile, rm} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
 import { NativeTaskEventClient } from '../transport/nativeTaskEvents';
 import type { PiAction, PiPush } from '../../shared/piWorkbench';
+import type { LinkOperations } from '../link/operations';
 
 function id(value:unknown):string {
   if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(value)) throw new Error('无效的任务或请求标识');
   return value;
 }
-export function registerPiWorkbench(window:()=>BrowserWindow|null) {
+export function registerPiWorkbench(window:()=>BrowserWindow|null, ops:LinkOperations) {
   const argument = (name:string) => process.argv.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
   const selected = argument('--pi-task');
   let store = argument('--pi-store');
   let stream:NativeTaskEventClient | undefined;
   let subscription = 0;
-  const host=desktopHost(argument('--pi-url')||process.env.SAGE_PI_URL);
+  const host=desktopHost(argument('--pi-url')||process.env.SAGE_PI_URL,()=>ops.piModelRuntime());
   async function connect(path:string,init:RequestInit={},timeout?:number){
     const endpoint=await host.connect();
     try {
@@ -79,6 +83,40 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null) {
     void watchDirectory();
     const page=await json('desktop-tasks?limit=50'+(cursor?'&cursor='+id(cursor):''));
     return {storeId:store,selected,items:page.items,pending:page.pendingTasks,nextCursor:page.nextCursor};
+  });
+  handle('status',async()=>{
+    try{const endpoint=await host.connect();return {state:'ready',storeId:endpoint.storeId};}
+    catch(e){return {state:'error',detail:e instanceof Error?e.message:String(e)};}
+  });
+  handle('member',async()=>{
+    const models=await ops.sagePiMemberModels();
+    const member=await ops.studio({op:'member'}).catch(()=>undefined);
+    return {...models,credits:member?.credits,plan:member?.plan};
+  });
+  handle('member-login',()=>ops.studio({op:'login'}));
+  handle('member-cancel',()=>ops.memberCancel());
+  handle('member-open-device',async(code)=>{
+    if(typeof code!=='string'||!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code))throw new Error('INVALID_REQUEST');
+    const origin=new URL(process.env.AGENT_LINK_MEMBER_ORIGIN||'https://api.steercrew.com');
+    if(origin.protocol!=='https:'||origin.username||origin.password)throw new Error('INVALID_REQUEST');
+    await shell.openExternal(new URL('/member/device?userCode='+code,origin.origin).href);
+    return true;
+  });
+  handle('model-state',()=>ops.piModelPresets());
+  handle('model-preset-save',value=>ops.piModelPresetSave(value));
+  handle('model-preset-delete',value=>ops.piModelPresetDelete(value));
+  handle('model-select',async(choice)=>{
+    await ops.piModelSelect(choice);
+    // The spawned desktop pi holds its model in process env — retire it so the
+    // next connect() respawns with the newly selected binding.
+    try{
+      const state=process.env.SAGE_PI_DESKTOP_STATE||join(homedir(),'.sage-pi','desktop');
+      const card=JSON.parse(await readFile(join(state,'endpoint.json'),'utf8'));
+      if(typeof card.pid==='number'&&Number.isInteger(card.pid)&&card.pid>0)try{process.kill(card.pid);}catch{/* already gone */}
+      await rm(join(state,'endpoint.json'),{force:true});
+    }catch{/* No running desktop pi to retire. */}
+    host.invalidate();
+    return true;
   });
   handle('snapshot',(task)=>json('tasks/'+id(task)+'/workbench-view'));
   const client=randomUUID();

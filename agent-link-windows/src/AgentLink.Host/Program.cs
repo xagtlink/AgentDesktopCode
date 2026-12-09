@@ -680,7 +680,7 @@ internal sealed class LinkHost : IDisposable
                 try
                 {
                     var request = await LinkProtocol.ReadAsync<LinkRequest>(channel, deadline.Token);
-                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi") deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi" or "piModelSelect") deadline.CancelAfter(TimeSpan.FromSeconds(60));
                     if (request.Operation == "agentWorkbenchAttach") deadline.CancelAfter(TimeSpan.FromSeconds(110));
                     LinkReply reply;
                     try { reply = await HandleAsync(request, deadline.Token); }
@@ -757,6 +757,82 @@ internal sealed class LinkHost : IDisposable
                 status = status with { MemberState = "NONE", MemberInfo = connector.PackagePresent
                     ? null : "此安装不包含会员连接组件" };
                 return new(true);
+            }
+            if (request.Operation == "piModelPresets")
+            {
+                var active = PiModel.Read();
+                return new(true, Data: new JsonObject
+                {
+                    ["supplier"] = active?.Mode ?? "environment",
+                    ["model"] = active?.Model,
+                    ["presets"] = new JsonArray(PiModelPreset.ReadAll().Select(p => (JsonNode)new JsonObject
+                    {
+                        ["id"] = p.Id, ["label"] = p.Label, ["endpoint"] = p.Endpoint, ["model"] = p.Model,
+                    }).ToArray()),
+                });
+            }
+            if (request.Operation == "piModelPresetSave" && request.Args is JsonObject presetArgs)
+            {
+                try { PiModelPreset.Upsert(PiModelPreset.From(presetArgs, PiModelPreset.ReadAll())); }
+                catch (IOException error) { return new(false, error.Message); }
+                return new(true);
+            }
+            if (request.Operation == "piModelPresetDelete" && request.Args is JsonObject deleteArgs)
+            {
+                var pid = (string?)deleteArgs["id"];
+                if (!PiModelPreset.ValidId(pid)) return new(false, "INVALID_REQUEST");
+                PiModelPreset.Delete(pid!);
+                return new(true);
+            }
+            if (request.Operation == "piModelSelect" && request.Args is JsonObject selectArgs)
+            {
+                if (updateActivity.Held || LinkUpdateTransition.IsHeld() || bundledPi.Starting) return new(false, "MODEL_OVERRIDE_REQUIRES_IDLE");
+                PiModel next;
+                var supplier = (string?)selectArgs["supplier"];
+                if (supplier == "member")
+                {
+                    if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");
+                    var catalog = await OwnerAsync(HttpMethod.Get, "local-pi-model", null, cancellation);
+                    if (catalog?["signedIn"]?.GetValue<bool>() != true) return new(false, "MEMBER_LOGIN_REQUIRED");
+                    if ((string?)selectArgs["memberId"] != (string?)catalog["memberId"]) return new(false, "MEMBER_ACCOUNT_CHANGED");
+                    var name = (string?)selectArgs["model"];
+                    if (name is null || catalog["models"] is not JsonArray models || !models.Any(m => (string?)m == name))
+                        return new(false, "MODEL_REF_UNKNOWN");
+                    next = new("member", name, "", (string?)catalog["key"] ?? throw new IOException("MEMBER_MODEL_UNAVAILABLE"));
+                }
+                else if (supplier == "custom")
+                {
+                    var preset = PiModelPreset.ReadAll().FirstOrDefault(p => p.Id == (string?)selectArgs["presetId"]);
+                    if (preset is null) return new(false, "MODEL_REF_UNKNOWN");
+                    next = new("custom", preset.Model, preset.Endpoint, preset.Key, preset.Session);
+                }
+                else if (supplier == "environment") next = PiModel.FromEnvironment();
+                else return new(false, "INVALID_REQUEST");
+                if (bundledPi.Enabled && File.Exists(bundledPi.Card))
+                {
+                    if (registered.GetValueOrDefault("builtin-sage-pi")?.Workbench is not { } worker)
+                        return new(false, "MODEL_OVERRIDE_REQUIRES_IDLE");
+                    await worker.ReserveModelChange(cancellation);
+                }
+                await bundledPi.StopAsync();
+                if (registered.Remove("builtin-sage-pi") && ports is not null)
+                    await OwnerAsync(HttpMethod.Delete, "worker-registrations/builtin-sage-pi", null, cancellation);
+                next.Save();
+                if (bundledPi.Installed) bundledPi.Enable(stop.Token);
+                return new(true, Data: JsonValue.Create(true));
+            }
+            if (request.Operation == "piModelRuntime")
+            {
+                var binding = bundledPi.Binding();
+                if (binding.Error() is { } bindingError) return new(false, bindingError);
+                return new(true, Data: new JsonObject
+                {
+                    ["supplier"] = binding.Mode,
+                    ["endpoint"] = binding.Endpoint,
+                    ["model"] = binding.Model,
+                    ["key"] = binding.Key,
+                    ["session"] = binding.Session,
+                });
             }
             if (!status.Ready || ports is null) return new(false, "后台网关暂未就绪");
             if (request.Operation == "sagePiStatus") return new(true, Data: JsonValue.Create(bundledPi.Status));

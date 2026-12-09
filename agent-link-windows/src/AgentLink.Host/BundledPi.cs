@@ -33,7 +33,7 @@ internal sealed class BundledPi(string installRoot)
     }
 
     internal int OwnerPort { get; set; }
-    private PiModel Binding()
+    internal PiModel Binding()
     {
         var configured = PiModel.Read() ?? PiModel.FromEnvironment();
         return configured.Mode == "member" ? configured with { Endpoint = $"http://127.0.0.1:{OwnerPort}/v1" } : configured;

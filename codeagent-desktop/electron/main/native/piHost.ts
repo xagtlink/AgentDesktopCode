@@ -27,11 +27,18 @@ function localUrl(value:string){
   if(url.hostname!=='127.0.0.1'||url.protocol!=='http:'||!url.port||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error('Pi 地址必须为本机回环地址');
   return url.origin;
 }
-export function desktopHost(explicit?:string){
+export interface PiRuntime {endpoint:string;model:string;key:string;session?:string}
+export function desktopHost(explicit?:string,runtime?:()=>Promise<PiRuntime>){
   let pending:Promise<Connection>|undefined;
   async function open():Promise<Connection>{
     const env=await hostEnvironment(),secret=env.WORKER_LOCAL_TOKEN!;
     if(explicit)return {url:localUrl(explicit),token:secret};
+    if(runtime)try{
+      const bound=await runtime();
+      Object.assign(env,{MODEL_BASE_URL:bound.endpoint,MODEL_API_KEY:bound.key,MODEL_NAME:bound.model,MODEL_DEFAULT_MODEL:bound.model});
+      delete env.LLM_HEADER_x_opencode_session;
+      if(bound.session)env.LLM_HEADER_x_opencode_session=bound.session;
+    }catch{/* The environment model remains when the configured binding is unavailable. */}
     const state=process.env.SAGE_PI_DESKTOP_STATE||join(homedir(),'.sage-pi','desktop');
     async function discover(){
       try{

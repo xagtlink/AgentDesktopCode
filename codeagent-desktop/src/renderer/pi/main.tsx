@@ -6,6 +6,7 @@ import {ReviewPane,restoreSelection,type Location,type ReviewQuote,type Selectio
 import {TurnTranscript} from './TurnTranscript';
 import {SurfacePane} from './SurfacePane';
 import {NewTask} from './NewTask';
+import {MemberBar} from './MemberBar';
 import './style.css';
 
 declare global { interface Window { sagePi:PiApi } }
@@ -24,7 +25,7 @@ function App() {
   const [reload,setReload]=useState(0);
   useEffect(()=>{
     let live=true;
-    let reading=false,dirty=true;
+    let reading=false,dirty=true,timer:ReturnType<typeof setTimeout>|undefined;
     async function refresh(){
       dirty=true;if(reading)return;reading=true;
       try{while(live&&dirty){
@@ -42,19 +43,19 @@ function App() {
           select(old=>old || page.selected || remembered || items[0]?.taskId || '');
         }
         setError('');
-      }}catch(e){if(live)setError(errorText(e));}finally{reading=false;}
+      }}catch(e){if(live){setError(errorText(e));timer=setTimeout(refresh,8000);}}finally{reading=false;}
     }
     const off=api.onDirectory(()=>void refresh());void refresh();
-    return ()=>{live=false;off();};
+    return ()=>{live=false;clearTimeout(timer);off();};
   },[reload,pages]);
   function enter(task:string){setHome(false);select(task);if(store)localStorage.setItem('sage.pi.selected/'+store,task);}
   return <div className="layout">
-    <header><span className="brand-mark"><Icon name="code" size={18}/></span><b>Sage Code</b><span className="header-divider"/><span>本机工作台</span></header>
+    <header><span className="brand-mark"><Icon name="code" size={18}/></span><b>Sage Code</b><span className="header-divider"/><span>本机工作台</span><MemberBar api={api} onChanged={()=>setReload(n=>n+1)}/></header>
     <aside><div className="heading"><h2><Icon name="list" size={15}/>任务</h2><button className="icon" aria-label="刷新任务" onClick={()=>setReload(n=>n+1)}><Icon name="refresh" size={14}/></button></div>
       <button className="new-thread" onClick={()=>setHome(true)}>＋ 新建任务</button>
       {tasks.map(t=><button className={'thread '+(id===t.taskId?'selected':'')} key={t.taskId} onClick={()=>enter(t.taskId)}>
         <strong title={t.title||t.projectName||t.projectId}>{t.title||t.projectName||t.projectId}</strong><small>{t.projectName||t.projectId} · {t.hasPendingInput?'需要你决定':labels[t.state]||t.state}</small></button>)}
-      {more&&<button onClick={()=>setPages(p=>p+1)}>更多任务</button>}{error && <p role="alert">{error}</p>}</aside>
+      {more&&<button onClick={()=>setPages(p=>p+1)}>更多任务</button>}{error && <p role="alert" className="pi-offline">{error}（自动重连中）<button onClick={()=>setReload(n=>n+1)}>立即重试</button></p>}</aside>
     {id&&!home ? <Thread key={store+id} taskId={id} store={store}/> : <NewTask api={api} onCreated={task=>{enter(task);setReload(n=>n+1);}}/>}
   </div>;
 }
