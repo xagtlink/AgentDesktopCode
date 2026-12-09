@@ -978,6 +978,30 @@ export class LocalTaskAccess {
           || !(d.launchScopes ?? []).some((s) => s.backendStoreId === backend)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
+      if (isRecord(body) && body.intent === 'COMPACT') {
+        const parsed = exact(body, 'requestKey', 'intent', 'engine', 'projectId');
+        const clientKey = text(parsed, 'requestKey');
+        id(clientKey);
+        if (key !== clientKey) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
+        const engine = text(parsed, 'engine'), projectId = text(parsed, 'projectId');
+        id(engine);
+        id(projectId);
+        if (!['codex', 'codex-desktop'].includes(engine)) fail('COMPACTION_UNAVAILABLE', 409);
+        if (!(d.actions ?? []).includes('CONTROL') || !permitsLaunch(d, backend, projectId, engine)) {
+          fail('DEVICE_SCOPE_DENIED', 403);
+        }
+        await this.auth.authorizeLaunch(token, backend, projectId, engine);
+        const sourceKey = await this.sourceKey(d.id, clientKey);
+        if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+        const out = this.ok(await this.source(backend, 'POST', `/history/sessions/${p[3]}/commands`,
+          { ...parsed, requestKey: sourceKey }, sourceKey));
+        if (!isRecord(out) || out.schemaVersion !== 'codex-context-compaction/1' || out.requestKey !== sourceKey
+            || out.sessionId !== p[3] || out.projectId !== projectId || out.engine !== engine
+            || !['RUNNING', 'SUCCEEDED', 'FAILED', 'UNKNOWN'].includes(String(out.state))
+            || (out.state === 'SUCCEEDED' && typeof out.turnId !== 'string')) fail('LOCAL_BINDING_MISMATCH', 409);
+        if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+        return { status: 200, body: { ...out, requestKey: clientKey, backendStoreId: backend } };
+      }
       const parsed = exact(body, 'requestKey', 'intent', 'engine');
       if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
       const intent = text(parsed, 'intent');

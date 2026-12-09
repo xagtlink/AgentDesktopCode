@@ -174,6 +174,16 @@ class Fixture {
         ...(project === 'p1' && params.get('limit') === '100' ? { engineId: 'claude' } : {}) });
       return;
     }
+    if (req.method === 'POST' && url === '/local/v1/history/sessions/sess-1/commands') {
+      readBody(body => {
+        record(body);
+        const input = body as Record<string, unknown>;
+        send(200, { schemaVersion: 'codex-context-compaction/1', sessionId: 'sess-1',
+          requestKey: input.requestKey, engine: input.engine, projectId: input.projectId,
+          state: 'SUCCEEDED', turnId: 'compact-turn-1' });
+      });
+      return;
+    }
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
@@ -1161,6 +1171,30 @@ describe('LocalTaskAccess task reads', () => {
     expect(await codeOf(remote(access, 'GET', `${ROOT}/${STORE}/tasks/native-t1/events`, null, null, 'limit=200')))
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
+});
+
+it('requires the exact Codex launch scope and control permission before forwarding context compaction', async () => {
+  const { access, devices } = harness();
+  const path = `${ROOT}/${STORE}/history/sessions/sess-1/commands`;
+  const workerPath = '/local/v1/history/sessions/sess-1/commands';
+  const body = { engine: 'codex', projectId: 'p1', intent: 'COMPACT', requestKey: 'compact-key' };
+  const submit = () => remote(access, 'POST', path, body, body.requestKey);
+  const device = devices.get('dev1')!;
+  expect(await codeOf(submit())).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  device.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'codex' }];
+  device.actions = ['LAUNCH'];
+  expect(await codeOf(submit())).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  expect(fx.posts(workerPath)).toHaveLength(0);
+  device.actions.push('CONTROL');
+  const first = await submit();
+  const replay = await submit();
+  expect(first.body).toMatchObject({ state: 'SUCCEEDED', requestKey: body.requestKey,
+    turnId: 'compact-turn-1', backendStoreId: STORE });
+  expect(replay.body).toEqual(first.body);
+  const requests = fx.posts(workerPath);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.body).toMatchObject({ ...body, requestKey: expect.stringMatching(/^mobile-[a-f0-9]{64}$/) });
+  expect(requests[0]?.body).toEqual(requests[1]?.body);
 });
 
 // ---- commands / messages / input responses -------------------------------------
