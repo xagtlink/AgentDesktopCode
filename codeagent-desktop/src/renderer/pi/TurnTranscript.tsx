@@ -70,9 +70,10 @@ export const TurnTranscript=memo(function TurnTranscript({view,preview,open}:{vi
       if(!messages.length && !summary && !current)return null;
       return <section className="turn-section" key={id}>
         <div className="turn-label"><span>第 {i+1} 轮</span><hr/></div>
-        <Messages items={messages} open={open} turns={turns}/>
+        <Messages items={messages.filter(m=>m.role==='user')} open={open} turns={turns}/>
         <ToolSteps events={view.recentTools?.filter(e=>e.targetCommandId===id)??(current?view.activity:[])} running={current&&view.state==='RUNNING'}/>
         {current && preview && <p className="live">{preview}</p>}
+        <Messages items={messages.filter(m=>m.role!=='user')} open={open} turns={turns}/>
         {summary && <ChangeCard summary={summary} n={i+1} open={open}/>}
       </section>;
     })}
