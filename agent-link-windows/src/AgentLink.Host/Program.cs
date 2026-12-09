@@ -289,7 +289,8 @@ internal sealed class LinkHost : IDisposable
                 for (var attempt = 0; ; attempt++)
                 {
                     try { await RefreshAsync(gateway.Process.Id, cancellation); break; }
-                    catch (Exception error) when ((error is HttpRequestException or IOException) && attempt < 30)
+                    catch (Exception error) when ((error is HttpRequestException or IOException
+                        || error is OperationCanceledException && !cancellation.IsCancellationRequested) && attempt < 30)
                     {
                         await Task.Delay(500, cancellation);
                     }
@@ -312,8 +313,10 @@ internal sealed class LinkHost : IDisposable
                     refreshFailures = 0;
                 }
                 // A transient owner-API failure must not kill a live gateway;
-                // only surface it after ~30s of consecutive failures.
-                catch (Exception error) when (error is HttpRequestException or IOException)
+                // only surface it after ~30s of consecutive failures. HttpClient
+                // timeouts surface as TaskCanceledException — equally transient.
+                catch (Exception error) when (error is HttpRequestException or IOException
+                    || error is OperationCanceledException && !cancellation.IsCancellationRequested)
                 {
                     if (++refreshFailures >= 10)
                         status = NewStatus("后台刷新失败（" + error.GetType().Name + "）");

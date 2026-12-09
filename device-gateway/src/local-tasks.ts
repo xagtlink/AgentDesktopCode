@@ -624,9 +624,9 @@ export class LocalTaskAccess {
   }
 
   /** One backend's registered public choices, never the native token or config paths. */
-  private async backendCatalog(backend: string): Promise<Json> {
+  private async backendCatalog(backend: string, deadlineMillis?: number): Promise<Json> {
     const out: Json = { available: true, backendStoreId: backend, macAdoptionRevision: 'worker-host-mac-adoption/1.1.0' };
-    const projectFeed = this.ok(await this.source(backend, 'GET', '/projects'));
+    const projectFeed = this.ok(await this.source(backend, 'GET', '/projects', undefined, undefined, deadlineMillis));
     const projects: Json[] = [];
     for (const p of (Array.isArray(projectFeed.items) ? projectFeed.items : [])) {
       if (projects.length >= 100) break;
@@ -634,7 +634,7 @@ export class LocalTaskAccess {
       if (isRecord(p) && 'graphicsProfile' in p) row.graphicsProfile = LocalTaskAccess.graphicsProfile(p.graphicsProfile);
       projects.push(row);
     }
-    const engineFeed = this.ok(await this.source(backend, 'GET', '/engines'));
+    const engineFeed = this.ok(await this.source(backend, 'GET', '/engines', undefined, undefined, deadlineMillis));
     const engines: Json[] = [];
     for (const e of (Array.isArray(engineFeed.items) ? engineFeed.items : [])) {
       if (engines.length >= 10) break;
@@ -693,10 +693,13 @@ export class LocalTaskAccess {
   /** Owner sees registered public choices — every reachable worker-local backend. */
   async ownerCatalog(): Promise<Json> {
     const backends = await this.identities();
+    // The supervisor's owner API budget is ~5s; a single wedged worker must
+    // degrade to "unavailable" instead of stalling the whole catalog read.
+    const deadline = Date.now() + 4000;
     const catalogs: Json[] = [];
     for (const b of backends) {
       try {
-        catalogs.push({ ...(await this.backendCatalog(b.storeId)), connectionId: b.connectionId });
+        catalogs.push({ ...(await this.backendCatalog(b.storeId, deadline)), connectionId: b.connectionId });
       } catch { /* offline backend stays out */ }
     }
     if (catalogs.length === 0) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
