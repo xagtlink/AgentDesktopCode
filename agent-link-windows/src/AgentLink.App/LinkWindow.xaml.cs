@@ -1284,6 +1284,25 @@ public partial class LinkWindow : UserControl
         new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
+    private async void RelayDirect_Click(object sender, RoutedEventArgs e)
+    {
+        if (working) return;
+        MemberInfo.Text = "正在写入直连路由…";
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new LinkRequest("relayDirectFix"));
+            if (reply.Ok)
+            {
+                var routed = reply.Data?["routed"] as JsonArray;
+                var ips = routed is null ? "" : "（" + string.Join("、", routed.Select(n => n?.GetValue<string>())) + "）";
+                MemberInfo.Text = "直连路由已生效" + ips;
+            }
+            else MemberInfo.Text = reply.Error ?? "直连路由写入失败";
+        }
+        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
+        await RefreshAsync();
+    }
+
     private async void ConnectionSwitch_Click(object sender, RoutedEventArgs e)
     {
         if (working) return;

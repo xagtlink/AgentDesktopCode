@@ -48,6 +48,9 @@ interface ActiveRelay {
   binding?: PacMemberBinding;
   /** Dedup signature `serviceId|o1|o2…` of the last accepted origins push. */
   originsSignature?: string;
+  /** Last data-plane endpoint the lane dialed (from the ticket response)
+   *  — the host the direct-route fix pins. */
+  lastEndpoint?: string;
 }
 
 const identityKey = (s: CloudMemberIdentity): string =>
@@ -172,6 +175,20 @@ export class MemberRelay {
     const active = this.active;
     if (active === undefined) return;
     void this.pushOrigins(active).catch(() => { /* next tick retries */ });
+  }
+
+  /** Relay data-plane endpoint(s) the lane is bound to — consumed by the
+   *  owner's direct-route fix so the host can pin a /32 route past any
+   *  system proxy/TUN for exactly the IP the connector dials. */
+  endpoints(): { endpoint: string; host: string }[] {
+    const active = this.active;
+    const endpoint = active?.lastEndpoint;
+    if (endpoint === undefined) return [];
+    try {
+      return [{ endpoint, host: new URL(endpoint).host }];
+    } catch {
+      return [];
+    }
   }
 
   private onSession(): void {
@@ -320,7 +337,11 @@ export class MemberRelay {
         await maintainConnector({
           target,
           serviceId: () => serviceId,
-          ticketProvider: () => binding.ticket() as Promise<{ ticket: string; endpoint: string }>,
+          ticketProvider: async () => {
+            const ticket = await binding.ticket() as { ticket: string; endpoint: string };
+            relay.lastEndpoint = ticket.endpoint;
+            return ticket;
+          },
           stop: relay.abort.signal,
           ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
           ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),

@@ -1177,11 +1177,83 @@ internal sealed class LinkHost : IDisposable
                 case "memberCancel":
                     connector.RequestCancel();
                     return new(true);
+                case "relayDirectFix":
+                    return await RelayDirectFixAsync(cancellation);
                 default:
                     return new(false, "操作当前不可用");
             }
         }
         finally { mutations.Release(); }
+    }
+
+    /// Direct-route fix: pin /32 host routes for the relay endpoints the
+    /// connector actually dials so a system-wide proxy/TUN (mihomo,
+    /// Clash, wireguard) cannot detour the lane through a remote exit.
+    /// Elevates once via UAC; manages a state file so routes added for a
+    /// previous endpoint get removed after a relay-node switch.
+    private async Task<LinkReply> RelayDirectFixAsync(CancellationToken cancellation)
+    {
+        var data = await OwnerAsync(HttpMethod.Get, "relay-endpoints", null, cancellation);
+        var ips = ((data?["endpoints"] as JsonArray) ?? new JsonArray())
+            .Select(e => e?["host"]?.GetValue<string>())
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Select(h => h!.Split(':')[0])
+            .Where(h => IPAddress.TryParse(h, out var a) && a.AddressFamily == AddressFamily.InterNetwork)
+            .Distinct().ToList();
+        if (ips.Count == 0) return new(false, "暂无可直连的中继端点，请先登录会员并完成绑定");
+        if (PhysicalGateway() is not { } gateway)
+            return new(false, "未找到物理网卡默认网关");
+
+        var statePath = Path.Combine(LinkProtocol.Root, "relay-direct-routes.json");
+        var previous = new List<string>();
+        try
+        {
+            if (File.Exists(statePath))
+                previous = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(statePath)) ?? [];
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { }
+
+        var commands = previous.Where(ip => !ips.Contains(ip))
+            .Select(ip => $"route delete -p {ip}")
+            .Concat(ips.Select(ip => $"route add -p {ip} mask 255.255.255.255 {gateway}")).ToList();
+        try
+        {
+            var psi = new ProcessStartInfo("cmd.exe", "/c " + string.Join(" & ", commands))
+            { Verb = "runas", UseShellExecute = true, CreateNoWindow = true };
+            var proc = Process.Start(psi);
+            if (proc is null) return new(false, "未能启动提权进程");
+            await proc.WaitForExitAsync(cancellation);
+            if (proc.ExitCode != 0) return new(false, $"路由写入失败（exit {proc.ExitCode}）");
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223)
+        {
+            return new(false, "已取消提权授权");
+        }
+        File.WriteAllText(statePath, JsonSerializer.Serialize(ips));
+        return new(true, Data: JsonSerializer.SerializeToNode(new { routed = ips, gateway = gateway.ToString() }, LinkProtocol.Json));
+    }
+
+    /// First IPv4 gateway of an up, non-tunnel NIC — the TUN/fake-IP
+    /// interfaces (mihomo/wintun/…) own the default route but their
+    /// gateway sits in 198.18.0.0/15 or shares the adapter name, so
+    /// filtering by both keeps us on the physical egress.
+    private static IPAddress? PhysicalGateway()
+    {
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up
+                || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+            var name = (ni.Name + " " + ni.Description).ToLowerInvariant();
+            if (name.Contains("tun") || name.Contains("tap") || name.Contains("mihomo")
+                || name.Contains("wintun") || name.Contains("wireguard")
+                || name.Contains("tailscale") || name.Contains("openvpn")) continue;
+            var gateway = ni.GetIPProperties().GatewayAddresses
+                .Select(g => g.Address)
+                .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork
+                    && !a.ToString().StartsWith("198.18."));
+            if (gateway is not null) return gateway;
+        }
+        return null;
     }
 
     private async Task<LinkReply> PrepareUpdateAsync(string? operationId, CancellationToken cancellation)

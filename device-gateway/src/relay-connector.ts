@@ -22,6 +22,7 @@ import { MAX_ENVELOPE_BYTES, type ConnectorTarget } from './pac-target.js';
 // we treat the session as dead and let maintainConnector rebuild it.
 const WATCHDOG_IDLE_MS = 90_000;
 const WATCHDOG_PROBE_MS = 15_000;
+const WATCHDOG_PROBE_ATTEMPTS = 3;
 
 const WINDOW_GRANT = 65536;
 const STREAM_CREDIT_MAX = 1_048_576;
@@ -274,11 +275,19 @@ export class PacConnector {
       this.inbound = false;
       if (await this.waitInbound(WATCHDOG_IDLE_MS)) continue;
       if (this.watchdogStop.stopped) return;
-      this.inbound = false;
-      try {
-        ws.send(protocol.encode({ type: 'PING', pingId: randomBytes(4).toString('hex') }));
-      } catch { /* a dead write is decided by the probe window below */ }
-      if (await this.waitInbound(WATCHDOG_PROBE_MS)) continue;
+      // Proxied lanes (system VPN/TUN detours) drop or delay single
+      // frames — give the probe a few shots before declaring the
+      // session dead, or an idle lane rebuilds every couple of minutes.
+      let alive = false;
+      for (let probe = 0; probe < WATCHDOG_PROBE_ATTEMPTS && !alive; probe++) {
+        if (this.watchdogStop.stopped) return;
+        this.inbound = false;
+        try {
+          ws.send(protocol.encode({ type: 'PING', pingId: randomBytes(4).toString('hex') }));
+        } catch { /* a dead write is decided by the probe window below */ }
+        alive = await this.waitInbound(WATCHDOG_PROBE_MS);
+      }
+      if (alive) continue;
       if (this.watchdogStop.stopped) return;
       // Session silent beyond the probe window — reconnect.
       try { ws.close(); } catch { /* best effort */ }
