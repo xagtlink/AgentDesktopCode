@@ -48,7 +48,7 @@ import { taskFileBinding } from './sage-link-files.js';
  *                                  {dataDir}/hooks.token, mode 0600)
  */
 import { randomBytes, randomUUID, createHmac } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { isIP, type Socket } from 'node:net';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -1522,6 +1522,20 @@ const isMain = process.argv[1] !== undefined
   && (process.argv[1].endsWith('device-gateway.mjs') || process.argv[1].endsWith('gateway-main.js'));
 
 if (isMain) {
+  // Node's default for unhandled rejection is process death; a supervised
+  // long-lived connector must survive transient async faults instead. Log to
+  // a file (Host drains but does not persist stdout/stderr) and keep running.
+  const crashLog = join(
+    process.env.DEVICE_GATEWAY_DATA_DIR ?? join(process.env.LOCALAPPDATA ?? '.', 'Steercrew', 'AgentLink'),
+    'gateway-fatal.log',
+  );
+  const logCrash = (kind: string) => (error: unknown) => {
+    try {
+      appendFileSync(crashLog, `${new Date().toISOString()} ${kind} ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    } catch { /* logging must never throw */ }
+  };
+  process.on('unhandledRejection', logCrash('REJECTION'));
+  process.on('uncaughtException', logCrash('EXCEPTION'));
   main().catch((error: unknown) => {
     const code = error instanceof GatewayError ? error.code
       : error instanceof Error && 'code' in error ? String((error as Error & { code?: unknown }).code)
