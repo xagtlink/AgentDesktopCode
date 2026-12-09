@@ -23,6 +23,7 @@ import { MAX_ENVELOPE_BYTES, type ConnectorTarget } from './pac-target.js';
 const WATCHDOG_IDLE_MS = 90_000;
 const WATCHDOG_PROBE_MS = 15_000;
 const WATCHDOG_PROBE_ATTEMPTS = 3;
+const KEEPALIVE_MS = 25_000;
 
 const WINDOW_GRANT = 65536;
 const STREAM_CREDIT_MAX = 1_048_576;
@@ -231,6 +232,14 @@ export class PacConnector {
 
   private async loop(ws: RelaySocket): Promise<void> {
     const watchdog = this.sessionWatchdog(ws);
+    // Carrier NATs reclaim silent TCP flows around 60-120s — inside the
+    // watchdog's idle window, so a quiet lane dies before it is ever
+    // probed. A cheap periodic PING keeps the NAT binding hot.
+    const keepalive = setInterval(() => {
+      try {
+        ws.send(protocol.encode({ type: 'PING', pingId: randomBytes(4).toString('hex') }));
+      } catch { /* a dead write is the watchdog's call, not ours */ }
+    }, KEEPALIVE_MS);
     try {
       for (;;) {
         const raw = await ws.next();
@@ -260,6 +269,7 @@ export class PacConnector {
         }
       }
     } finally {
+      clearInterval(keepalive);
       this.watchdogStop.stopped = true;
       this.markInbound();
       await watchdog;
