@@ -1169,6 +1169,13 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       hostedPi) : undefined;
   if (ownerGrantStorage && cloudLaunch && !cloudRecoveryOnly) {
     ctx.cloudLaunchGrant = request => cloudLaunch.ownerGrant(request);
+    ctx.cloudLaunchWorkspaces = {
+      directory: () => cloudLaunch.workspaceDirectory(),
+      propose: (device, body) => cloudLaunch.proposeScopes(device, body),
+      proposal: proposalId => cloudLaunch.proposalStatus(proposalId),
+      proposals: () => cloudLaunch.proposalDirectory(),
+      resolve: (proposalId, approve) => cloudLaunch.resolveProposal(proposalId, approve),
+    };
   }
   const scheduler = ctx.localSchedules;
   if (cloudLaunch && scheduler) {

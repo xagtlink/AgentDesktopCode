@@ -18,6 +18,18 @@ const actions = 'windows-cloud-action';
 const fileGrantSchema = 'windows-cloud-launch-grant/1';
 const ownershipSchema = 'link-schedule-ownership/1';
 const ownershipRequests = 'schedule-ownership-requests';
+const proposalKind = 'cloud-launch-proposals';
+const proposalTtlMs = 7 * 24 * 3600_000;
+
+interface LaunchProposal {
+  proposalId: string;
+  scope: string;
+  deviceId: string;
+  launchScopes: LaunchScope[];
+  state: 'PENDING' | 'APPLIED' | 'REJECTED' | 'EXPIRED';
+  requestedAt: string;
+  decidedAt?: string;
+}
 const time = (value: unknown): number => typeof value === 'string' ? Date.parse(value) : NaN;
 
 interface Session extends CloudMemberIdentity {
@@ -285,7 +297,172 @@ export class WindowsCloudLaunch {
       }
     }
     return { revision: grant?.revision ?? 0, launchScopes: grant?.scopes ?? [],
-      scope: session.scope, controls: grant?.controls ?? false, approvals: grant?.approvals ?? false, targets: catalog };
+      scope: session.scope, controls: grant?.controls ?? false, approvals: grant?.controls ?? false, targets: catalog };
+  }
+
+  // -------------------------------------------------------------------------
+  // Phone-workspace proposals: a paired device may propose launch scopes for
+  // the member directory ("手机工作区"). Windows applies them directly — the
+  // owner-grant record is already owner-trusted local state; other platforms
+  // park the request until someone decides on the computer itself.
+  // -------------------------------------------------------------------------
+
+  private requireSession(): Session {
+    const session = this.session();
+    if (!session) fail('CLOUD_SESSION_REQUIRED', 409);
+    return session;
+  }
+
+  private proposalList(session: Session): LaunchProposal[] {
+    const now = Date.now();
+    return this.store.list<LaunchProposal>(proposalKind)
+      .filter(row => row.scope === session.scope)
+      .map(row => {
+        if (row.state === 'PENDING' && now - Date.parse(row.requestedAt) > proposalTtlMs) {
+          const expired = { ...row, state: 'EXPIRED' as const };
+          this.store.put(proposalKind, row.proposalId, expired);
+          return expired;
+        }
+        return row;
+      });
+  }
+
+  private proposalView(row: LaunchProposal): Json {
+    return {
+      proposalId: row.proposalId, deviceId: row.deviceId,
+      launchScopes: row.launchScopes, state: row.state,
+      requestedAt: row.requestedAt,
+      ...(row.decidedAt !== undefined ? { decidedAt: row.decidedAt } : {}),
+    };
+  }
+
+  private static scopeEquals(a: LaunchScope, b: LaunchScope): boolean {
+    return a.backendStoreId === b.backendStoreId
+      && a.projectId === b.projectId && a.engineId === b.engineId;
+  }
+
+  /** Catalog + grant + proposals — everything the phone workspace page renders. */
+  async workspaceDirectory(): Promise<Json> {
+    const session = this.requireSession();
+    const view = await this.ownerGrant();
+    return {
+      schemaVersion: 'launch-workspaces/1',
+      platform: process.platform,
+      scope: session.scope,
+      grant: {
+        revision: view.revision, launchScopes: view.launchScopes,
+        controls: view.controls === true, approvals: view.approvals === true,
+      },
+      catalog: view.targets,
+      proposals: this.proposalList(session)
+        .map(row => this.proposalView(row)),
+    };
+  }
+
+  /** Phone proposes scopes; win32 applies immediately, others wait for the computer. */
+  async proposeScopes(device: { id?: string }, body: Json): Promise<Json> {
+    if (!this.ownerGrantStorage || this.recoveryOnly) fail('OPERATION_NOT_ALLOWED', 403);
+    const session = this.requireSession();
+    const selection = body['launchScopes'];
+    const controls = body['controls'];
+    const approvals = body['approvals'];
+    if (!Array.isArray(selection) || selection.length === 0 || selection.length > 100
+        || (controls !== undefined && typeof controls !== 'boolean')
+        || (approvals !== undefined && typeof approvals !== 'boolean')
+        || (body['proposalId'] !== undefined && !identifier(body['proposalId']))) {
+      fail('CLOUD_GRANT_INVALID', 400);
+    }
+    const scopes: LaunchScope[] = [];
+    for (const entry of selection) {
+      if (!isRecord(entry) || !identifier(entry['backendStoreId'])
+          || !identifier(entry['projectId']) || !identifier(entry['engineId'])) {
+        fail('CLOUD_GRANT_INVALID', 400);
+      }
+      const scope = {
+        backendStoreId: entry['backendStoreId'] as string,
+        projectId: entry['projectId'] as string,
+        engineId: entry['engineId'] as string,
+      };
+      if (scopes.some(other => WindowsCloudLaunch.scopeEquals(other, scope))) continue;
+      scopes.push(scope);
+    }
+    const view = await this.ownerGrant();
+    const catalog = Array.isArray(view['targets']) ? view['targets'] as Json[] : [];
+    for (const scope of scopes) {
+      if (!catalog.some(target => this.matches(scope, target))) {
+        fail('CLOUD_TARGET_UNAVAILABLE', 409);
+      }
+    }
+    const current = (view['launchScopes'] as LaunchScope[] | undefined) ?? [];
+    const added = scopes.filter(scope =>
+      !current.some(existing => WindowsCloudLaunch.scopeEquals(existing, scope)));
+    if (added.length === 0) {
+      return { state: 'APPLIED', added: 0, grant: view };
+    }
+    if (process.platform === 'win32') {
+      const applied = await this.ownerGrant({
+        expectedRevision: view['revision'], expectedScope: view['scope'],
+        launchScopes: [...current, ...added],
+        controls: view['controls'] === true, approvals: view['approvals'] === true,
+      });
+      return { state: 'APPLIED', added: added.length, grant: applied };
+    }
+    const proposal: LaunchProposal = {
+      proposalId: typeof body['proposalId'] === 'string' ? body['proposalId'] : randomUUID(),
+      scope: session.scope,
+      deviceId: typeof device.id === 'string' ? device.id : '',
+      launchScopes: added,
+      state: 'PENDING',
+      requestedAt: new Date().toISOString(),
+    };
+    this.store.put(proposalKind, proposal.proposalId, proposal);
+    return { state: 'PENDING_APPROVAL', proposal: this.proposalView(proposal) };
+  }
+
+  /** Owner-side decision: approve merges into the grant, reject closes the row. */
+  async resolveProposal(proposalId: string, approve: boolean): Promise<Json> {
+    if (!identifier(proposalId)) fail('INVALID_REQUEST', 400);
+    const session = this.requireSession();
+    const row = this.store.get<LaunchProposal>(proposalKind, proposalId);
+    if (!row || row.scope !== session.scope) fail('NOT_FOUND', 404);
+    if (row.state === 'PENDING'
+        && Date.now() - Date.parse(row.requestedAt) > proposalTtlMs) {
+      this.store.put(proposalKind, row.proposalId, { ...row, state: 'EXPIRED' });
+      row.state = 'EXPIRED';
+    }
+    if (row.state !== 'PENDING') fail('CLOUD_PROPOSAL_CLOSED', 409);
+    if (!approve) {
+      const rejected = { ...row, state: 'REJECTED' as const, decidedAt: new Date().toISOString() };
+      this.store.put(proposalKind, row.proposalId, rejected);
+      return { proposal: this.proposalView(rejected) };
+    }
+    const view = await this.ownerGrant();
+    const current = (view['launchScopes'] as LaunchScope[] | undefined) ?? [];
+    const added = row.launchScopes.filter(scope =>
+      !current.some(existing => WindowsCloudLaunch.scopeEquals(existing, scope)));
+    const applied = added.length === 0 ? view : await this.ownerGrant({
+      expectedRevision: view['revision'], expectedScope: view['scope'],
+      launchScopes: [...current, ...added],
+      controls: view['controls'] === true, approvals: view['approvals'] === true,
+    });
+    const done = { ...row, state: 'APPLIED' as const, decidedAt: new Date().toISOString() };
+    this.store.put(proposalKind, row.proposalId, done);
+    return { proposal: this.proposalView(done), grant: applied };
+  }
+
+  /** Proposal lookup for phone polling + owner listing. */
+  async proposalStatus(proposalId: string): Promise<Json> {
+    if (!identifier(proposalId)) fail('INVALID_REQUEST', 400);
+    const session = this.requireSession();
+    const row = this.proposalList(session).find(item => item.proposalId === proposalId);
+    if (!row) fail('NOT_FOUND', 404);
+    return this.proposalView(row);
+  }
+
+  /** Owner-facing proposal list (pending first). */
+  async proposalDirectory(): Promise<Json> {
+    const session = this.requireSession();
+    return { proposals: this.proposalList(session).map(row => this.proposalView(row)) };
   }
 
   private async hosted(session: Session, method: 'GET' | 'POST' | 'PUT', path: string, body?: Json): Promise<Json> {

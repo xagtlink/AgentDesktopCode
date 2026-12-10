@@ -631,7 +631,35 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       capabilities.handoffTargetSealing = true;
     capabilities.screen = ctx.config.screenUrl !== undefined;
     if (capabilities.screen) capabilities.screenInput = actions.has('INTERACT');
+    capabilities.launchWorkspaces = ctx.cloudLaunchWorkspaces !== undefined && actions.has('LAUNCH');
     return { status: 200, body: view };
+  }
+
+  // Phone-workspace directory (手机工作区): the member-facing view of the
+  // owner's cloud launch grant — the catalog entries the phone may ask for,
+  // the granted set, and proposals waiting on the computer. Proposing is a
+  // LAUNCH-scoped write; win32 applies immediately, elsewhere the request
+  // parks until someone decides at the owner listener.
+  if (path === '/personal/v1/launch-workspaces' && method === 'GET') {
+    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (ctx.cloudLaunchWorkspaces === undefined) fail('OPERATION_NOT_ALLOWED', 403);
+    return { status: 200, body: await ctx.cloudLaunchWorkspaces.directory() };
+  }
+  if (path === '/personal/v1/launch-workspaces/proposals' && method === 'POST') {
+    rate(ctx, req);
+    if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
+    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (ctx.cloudLaunchWorkspaces === undefined) fail('OPERATION_NOT_ALLOWED', 403);
+    const b = exact(jsonBody(req), 'proposalId', 'launchScopes', 'controls', 'approvals');
+    const out = await ctx.cloudLaunchWorkspaces.propose(device, b);
+    return { status: out['state'] === 'APPLIED' ? 200 : 202, body: out };
+  }
+  if (path.startsWith('/personal/v1/launch-workspaces/proposals/') && method === 'GET') {
+    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (ctx.cloudLaunchWorkspaces === undefined) fail('OPERATION_NOT_ALLOWED', 403);
+    const proposalId = path.slice('/personal/v1/launch-workspaces/proposals/'.length);
+    if (proposalId.includes('/')) fail('NOT_FOUND', 404);
+    return { status: 200, body: await ctx.cloudLaunchWorkspaces.proposal(proposalId) };
   }
 
   // Screen mirror lane — the host app owns capture + injection on a loopback

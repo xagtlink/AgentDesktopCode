@@ -440,6 +440,23 @@ export async function handleOwnerRoute(
       } finally { finished?.(); }
     }
 
+    // Computer-side decision seam for phone workspace proposals ("mac 需要
+    // 电脑点击授权"): the desktop lists pending rows and approves/rejects.
+    if (ctx.cloudLaunchWorkspaces && path === `${ROOT}/cloud-launch-proposals` && method === 'GET') {
+      return { status: 200, body: await ctx.cloudLaunchWorkspaces.proposals() };
+    }
+    if (ctx.cloudLaunchWorkspaces && path.startsWith(`${ROOT}/cloud-launch-proposals/`)
+        && path.endsWith('/decision') && method === 'POST') {
+      const proposalId = path.slice(`${ROOT}/cloud-launch-proposals/`.length, -'/decision'.length);
+      if (proposalId.includes('/')) fail('NOT_FOUND', 404);
+      const finished = ctx.updatePreparation?.admit();
+      try {
+        const b = jsonBody(req);
+        if (typeof b?.['approve'] !== 'boolean') fail('INVALID_REQUEST', 400);
+        return { status: 200, body: await ctx.cloudLaunchWorkspaces.resolve(proposalId, b['approve']) };
+      } finally { finished?.(); }
+    }
+
     if (method === 'GET' && path === `${ROOT}/local-pi-model` && ctx.localPiModel) {
       return {status:200,body:await ctx.localPiModel.catalog()};
     }

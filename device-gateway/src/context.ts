@@ -518,6 +518,15 @@ export interface GatewayContext {
   updatePreparation?: import('./update-preparation.js').UpdatePreparation;
   startupUpdate?: { operationId: string; ready: boolean };
   cloudLaunchGrant?: (request?: JsonObject) => Promise<JsonObject>;
+  /** Phone-workspace proposals: catalog+grant view, member proposals and the
+   *  owner-side decision seam (Windows applies directly; elsewhere pending). */
+  cloudLaunchWorkspaces?: {
+    directory(): Promise<JsonObject>;
+    propose(device: { id?: string }, body: JsonObject): Promise<JsonObject>;
+    proposal(proposalId: string): Promise<JsonObject>;
+    proposals(): Promise<JsonObject>;
+    resolve(proposalId: string, approve: boolean): Promise<JsonObject>;
+  };
   member?: import('./member-enrollment.js').MemberEnrollment;
   localPiModel?: ReturnType<typeof import('./hosted-pi-model.js').localPiModel>;
   guiMemberAccess?: boolean;
