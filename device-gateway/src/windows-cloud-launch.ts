@@ -349,6 +349,7 @@ export class WindowsCloudLaunch {
       schemaVersion: 'launch-workspaces/1',
       platform: process.platform,
       scope: session.scope,
+      instanceId: session.instanceId,
       grant: {
         revision: view.revision, launchScopes: view.launchScopes,
         controls: view.controls === true, approvals: view.approvals === true,

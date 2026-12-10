@@ -54,6 +54,9 @@ it('uses the Windows grant file through the local owner route and fences a stale
     const original = await (await fetch(path, { headers })).json() as Record<string, unknown>;
     expect(original).toMatchObject({ revision: 4, launchScopes: [project],
       targets: [{ backendId: 'store', projectId: 'project', engineId: 'pi' }] });
+    expect(await launch.workspaceDirectory()).toMatchObject({
+      instanceId: 'instance', scope: original.scope, grant: { launchScopes: [project] },
+    });
     const update = { expectedScope: original.scope, expectedRevision: 4,
       launchScopes: [project], controls: true, approvals: true };
     expect(await (await put({ ...update, launchScopes: [{ ...project, engineId: 'unlisted' }] })).json())
