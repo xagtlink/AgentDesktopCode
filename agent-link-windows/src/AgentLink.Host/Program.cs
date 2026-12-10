@@ -744,6 +744,22 @@ internal sealed class LinkHost : IDisposable
             if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");
             return await ScheduleTransferRequests.HandleAsync(request, OwnerAsync, cancellation);
         }
+        if (request.Operation is "relayNodes" or "relayMeasure" or "relaySelect")
+        {
+            if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");
+            try
+            {
+                return request.Operation switch
+                {
+                    "relayNodes" => new(true, Data: await OwnerAsync(HttpMethod.Get, "relay-nodes", null, cancellation)),
+                    "relayMeasure" => new(true, Data: await OwnerAsync(HttpMethod.Get, "relay-nodes/measure", null, cancellation)),
+                    _ => new(true, Data: await OwnerAsync(HttpMethod.Post, "relay-nodes",
+                        new { nodeId = (string?)request.Args?["nodeId"] }, cancellation)),
+                };
+            }
+            catch (IOException e) { return new(false, e.Message); }
+            catch (HttpRequestException) { return new(false, "GATEWAY_UNAVAILABLE"); }
+        }
         await mutations.WaitAsync(cancellation);
         try
         {

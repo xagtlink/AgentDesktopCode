@@ -12,7 +12,7 @@ import type { CloudMemberIdentity, MemberEnrollment, PacRelayDeclaration } from 
 import type { DeviceKeys } from './device-keys.js';
 import { PacMemberBinding, type MemberRequest } from './pac-member.js';
 import { PacTarget } from './pac-target.js';
-import { maintainConnector, type RelaySocketFactory } from './relay-connector.js';
+import { maintainConnector, measureRelayLatency, type RelaySocketFactory } from './relay-connector.js';
 
 type Json = Record<string, unknown>;
 const API = '/api/daily/v1';
@@ -51,6 +51,11 @@ interface ActiveRelay {
   /** Last data-plane endpoint the lane dialed (from the ticket response)
    *  — the host the direct-route fix pins. */
   lastEndpoint?: string;
+  connectedNodeId?: string;
+  dialingNodeId?: string;
+  channel?: AbortController;
+  checkingRoute?: boolean;
+  nextRouteCheckAt?: number;
 }
 
 const identityKey = (s: CloudMemberIdentity): string =>
@@ -115,6 +120,7 @@ export class MemberRelay {
   private detail?: string;
   private stopped = false;
   private refreshTimer?: ReturnType<typeof setInterval>;
+  private routeTimer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly opts: MemberRelayOptions) {}
 
@@ -134,6 +140,10 @@ export class MemberRelay {
       }
     }, 30_000);
     this.refreshTimer.unref?.();
+    this.routeTimer = setInterval(() => {
+      if (this.active) void this.checkRoute(this.active).catch(() => { /* next poll retries */ });
+    }, 5_000);
+    this.routeTimer.unref?.();
     this.onSession();
   }
 
@@ -141,6 +151,7 @@ export class MemberRelay {
     this.stopped = true;
     this.generation++;
     if (this.refreshTimer !== undefined) clearInterval(this.refreshTimer);
+    if (this.routeTimer !== undefined) clearInterval(this.routeTimer);
     const active = this.active;
     this.active = undefined;
     active?.abort.abort();
@@ -188,6 +199,70 @@ export class MemberRelay {
       return [{ endpoint, host: new URL(endpoint).host }];
     } catch {
       return [];
+    }
+  }
+
+  async catalog(): Promise<Json> {
+    const relay = this.requireRelay();
+    const assignmentId = relay.route?.assignmentId;
+    const path = assignmentId ? `?assignmentId=${encodeURIComponent(assignmentId)}` : '';
+    const result = await this.request(relay)('GET', '/member/relay/nodes' + path, undefined);
+    return { ...result, connectedNodeId: relay.connectedNodeId ?? null };
+  }
+
+  async measure(): Promise<Json> {
+    const catalog = await this.catalog();
+    const nodes = Array.isArray(catalog.nodes) ? catalog.nodes.filter(isRecord) : [];
+    const samples = await Promise.all(nodes.map(async (node) => ({
+      ...node, latencyMs: typeof node.endpoint === 'string'
+        ? await measureRelayLatency(node.endpoint) : null,
+    })));
+    return { nodes: samples, measuredAt: new Date().toISOString() };
+  }
+
+  async selectNode(nodeId: unknown): Promise<Json> {
+    if (typeof nodeId !== 'string' || nodeId.length > 128) throw new GatewayError('VALIDATION', 400);
+    const relay = this.requireRelay();
+    const catalog = await this.catalog();
+    const assignment = catalog.assignment;
+    if (!isRecord(assignment) || typeof assignment.assignmentId !== 'string' ||
+        typeof assignment.version !== 'number') throw new GatewayError('RELAY_ASSIGNMENT_REQUIRED', 409);
+    if (assignment.pendingNodeId === nodeId || assignment.activeNodeId === nodeId) return catalog;
+    if (!Array.isArray(catalog.nodes) ||
+        !catalog.nodes.some((item) => isRecord(item) && item.nodeId === nodeId && item.selectable === true)) {
+      throw new GatewayError('RELAY_REGION_UNAVAILABLE', 409);
+    }
+    const path = `/member/relay/assignments/${encodeURIComponent(assignment.assignmentId)}/failover`;
+    const next = await this.request(relay)('POST', path, {
+      expectedVersion: assignment.version, candidateNodeIds: [nodeId],
+    }, randomBytes(16).toString('hex'));
+    if (next.pendingNodeId !== nodeId) throw new GatewayError('RELAY_ROUTE_STALE', 409);
+    relay.channel?.abort();
+    return { ...catalog, assignment: next };
+  }
+
+  private requireRelay(): ActiveRelay {
+    if (!this.active) throw new GatewayError('MEMBER_LOGIN_REQUIRED', 401);
+    return this.active;
+  }
+
+  private async checkRoute(relay: ActiveRelay): Promise<void> {
+    const id = relay.route?.assignmentId;
+    if (!id || !relay.channel || relay.checkingRoute || !relay.dialingNodeId) return;
+    // Healthy sockets need fewer directory reads. A route without an AUTH_OK
+    // is checked on every tick so it can recover from an unreachable node.
+    if (Date.now() < (relay.nextRouteCheckAt ?? 0)) return;
+    relay.nextRouteCheckAt = Date.now() + (relay.connectedNodeId ? 15_000 : 5_000);
+    relay.checkingRoute = true;
+    try {
+      const path = `/member/relay/assignments/${encodeURIComponent(id)}`;
+      const assignment = await this.request(relay)('GET', path, undefined);
+      const expected = assignment.pendingNodeId ?? assignment.activeNodeId;
+      if (this.active === relay && typeof expected === 'string' && expected !== relay.dialingNodeId) {
+        relay.channel?.abort();
+      }
+    } finally {
+      relay.checkingRoute = false;
     }
   }
 
@@ -324,7 +399,7 @@ export class MemberRelay {
           serviceId, assignmentId: binding.assignmentId!,
           memberOrigin: relay.identity.origin,
         };
-        this.phase = 'linked';
+        this.phase = 'connecting';
         this.detail = undefined;
         await this.pushOrigins(relay).catch(() => { /* the 30s tick retries */ });
         const target = new PacTarget({
@@ -334,20 +409,41 @@ export class MemberRelay {
           personalHostId: this.opts.trust.personalHostId,
           storeId: this.opts.trust.storeId,
         });
-        await maintainConnector({
-          target,
-          serviceId: () => serviceId,
-          ticketProvider: async () => {
-            const ticket = await binding.ticket() as { ticket: string; endpoint: string };
-            relay.lastEndpoint = ticket.endpoint;
-            return ticket;
-          },
-          stop: relay.abort.signal,
-          ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
-          ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),
-          onError: this.opts.onError,
-        });
-        return;
+        const channel = new AbortController();
+        relay.channel = channel;
+        try {
+          await maintainConnector({
+            target,
+            serviceId: () => serviceId,
+            ticketProvider: async () => {
+              const ticket = await binding.ticket();
+              if (typeof ticket.ticket !== 'string' || typeof ticket.endpoint !== 'string') {
+                throw new GatewayError('INVALID_RESPONSE', 502);
+              }
+              relay.lastEndpoint = ticket.endpoint;
+              relay.dialingNodeId = typeof ticket.nodeId === 'string' ? ticket.nodeId : undefined;
+              return { ...ticket, ticket: ticket.ticket, endpoint: ticket.endpoint, nodeId: relay.dialingNodeId };
+            },
+            stop: AbortSignal.any([relay.abort.signal, channel.signal]),
+            onAuthenticated: (nodeId) => {
+              if (this.active !== relay || channel.signal.aborted) return;
+              relay.connectedNodeId = nodeId;
+              this.phase = 'linked';
+              this.detail = undefined;
+            },
+            onDisconnected: () => {
+              if (this.active !== relay) return;
+              relay.connectedNodeId = undefined;
+              this.phase = 'connecting';
+            },
+            ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
+            ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),
+            onError: this.opts.onError,
+          });
+        } finally {
+          relay.channel = undefined;
+          relay.dialingNodeId = undefined;
+        }
       } catch (error) {
         if (relay.abort.signal.aborted || generation !== this.generation) return;
         this.phase = 'error';
