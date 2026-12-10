@@ -368,6 +368,17 @@ export async function handleOwnerRoute(
     if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/account` && method === 'GET') {
       return { status: 200, body: await ctx.member.accountDetails() };
     }
+    if (ctx.memberRelay && path === `${ROOT}/relay-nodes`) {
+      if (method === 'GET') return { status: 200, body: await ctx.memberRelay.catalog() };
+      if (method === 'POST') {
+        const finish = ctx.updatePreparation?.admit();
+        try { return { status: 200, body: await ctx.memberRelay.selectNode(jsonBody(req).nodeId) }; }
+        finally { finish?.(); }
+      }
+    }
+    if (ctx.memberRelay && path === `${ROOT}/relay-nodes/measure` && method === 'GET') {
+      return { status: 200, body: await ctx.memberRelay.measure() };
+    }
     if (ctx.member && ctx.memberRelay && path === `${ROOT}/relay-endpoints` && method === 'GET') {
       return { status: 200, body: { endpoints: ctx.memberRelay.endpoints() } };
     }

@@ -91,7 +91,11 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
       if (url.pathname === '/api/daily/v1/member/relay/tickets') {
         expect(body).toMatchObject({ assignmentId: 'asg-1', role: 'connector',
           operations: ['pac.read', 'pac.write'] });
-        return Response.json({ ticket: 'ticket-1', endpoint: 'https://node.test' });
+        return Response.json({ ticket: 'ticket-1', endpoint: 'https://node.test', nodeId: 'node-1' });
+      }
+      if (url.pathname === '/api/daily/v1/member/relay/nodes') {
+        expect(url.searchParams.get('assignmentId')).toBe('asg-1');
+        return Response.json({ nodes: [{ nodeId: 'node-1', code: 't-hk-01' }] });
       }
       if (url.pathname === '/api/daily/v1/member/agent/self') {
         return Response.json({ agentInstanceId: 'inst-1', bindingRevision: 1 });
@@ -112,16 +116,19 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
         expect(url).toBe('wss://node.test/relay/v1/connectors');
         const sock = new FakeSocket();
         sockets.push(sock);
-        setTimeout(() => sock.feed({ type: 'AUTH_OK', sessionId: 's-1', assignmentId: 'asg-1',
-          routeEpoch: '1', expiresAt: '9' }), 1);
         return sock;
       },
       sleep: async () => { /* reconnect backoff collapses; sockets park */ },
     });
     relay.start();
 
-    await until(() => relay.status().state === 'LINKED', 'link');
     await until(() => sockets.length >= 1 && sockets[0]!.frames().some(f => f.type === 'AUTH'), 'AUTH');
+    expect(relay.status().state).toBe('CONNECTING');
+    expect((await relay.catalog()).connectedNodeId).toBeNull();
+    sockets[0]!.feed({ type: 'AUTH_OK', sessionId: 's-1', assignmentId: 'asg-1',
+      routeEpoch: '1', expiresAt: '9' });
+    await until(() => relay.status().state === 'LINKED', 'link');
+    expect((await relay.catalog()).connectedNodeId).toBe('node-1');
     const auth = sockets[0]!.frames()[0]!;
     expect(auth).toMatchObject({ type: 'AUTH', ticket: 'ticket-1',
       metadata: { servicesManifest: { 'svc-1': ['pac.read', 'pac.write'] } } });
@@ -135,6 +142,8 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
       '/api/daily/v1/member/relay/devices/proofs',
       '/api/daily/v1/member/relay/assignments',
       '/api/daily/v1/member/relay/tickets',
+      '/api/daily/v1/member/relay/nodes',
+      '/api/daily/v1/member/relay/nodes',
     ]);
 
     // Logout revokes the session → the lane aborts and the socket closes.

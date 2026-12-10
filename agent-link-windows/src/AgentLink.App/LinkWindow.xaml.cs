@@ -20,6 +20,7 @@ public partial class LinkWindow : UserControl
     private bool working;
     private bool agentProbing;
     private int statusMisses;
+    private DateTimeOffset nextRelayRefresh;
     private string memberPhase = "NONE";
     private string? memberQr;
     private string? memberQrDismissed;
@@ -30,6 +31,7 @@ public partial class LinkWindow : UserControl
     {
         InitializeComponent();
         ApplyTheme();
+        RelayNodes.Content = RelayNodesWindow.DefaultEnglish ? "Relay nodes & latency" : "中继节点与测速";
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) refresh.Start();
@@ -126,6 +128,13 @@ public partial class LinkWindow : UserControl
             Invite.IsEnabled = state.Ready && state.Enabled;
             memberPhase = state.MemberState ?? "NONE";
             MemberFiles.IsEnabled = memberPhase == "LINKED";
+            RelayNodes.IsEnabled = state.Ready && state.MemberSignedIn;
+            if (!RelayNodes.IsEnabled) RelayNodes.Content = RelayNodesWindow.DefaultEnglish ? "Current connection" : "当前连接";
+            else if (DateTimeOffset.UtcNow >= nextRelayRefresh)
+            {
+                nextRelayRefresh = DateTimeOffset.UtcNow.AddSeconds(15);
+                _ = RefreshRelayRowAsync();
+            }
             var memberDetail = state.MemberInfo;
             MemberInfo.Text = memberPhase switch
             {
@@ -1282,6 +1291,26 @@ public partial class LinkWindow : UserControl
     private void MemberFiles_Click(object sender, RoutedEventArgs e)
     {
         new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
+    }
+
+    private async Task RefreshRelayRowAsync()
+    {
+        var english = RelayNodesWindow.DefaultEnglish;
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new LinkRequest("relayNodes"));
+            if (!reply.Ok || !RelayNodes.IsEnabled) return;
+            var route = RelayNodesWindow.Connected(reply.Data);
+            var title = english ? "Current connection" : "当前连接";
+            var waiting = english ? "Waiting for the computer" : "等待电脑连接";
+            RelayNodes.Content = title + " · " + (route == null ? waiting : RelayNodesWindow.NodeLabel(route, english));
+        }
+        catch (Exception error) when (IsUnavailable(error)) { }
+    }
+
+    private void RelayNodes_Click(object sender, RoutedEventArgs e)
+    {
+        new RelayNodesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private async void RelayDirect_Click(object sender, RoutedEventArgs e)

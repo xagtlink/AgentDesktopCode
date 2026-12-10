@@ -300,6 +300,8 @@
                             </StackPanel>
                             <Button x:Name="MemberFiles" Content="跨设备文件" Click="MemberFiles_Click"
                                     IsEnabled="False" Margin="0,8,0,0"/>
+                            <Button x:Name="RelayNodes" Content="中继节点与测速" Click="RelayNodes_Click"
+                                    Margin="0,8,0,0"/>
                             <Button x:Name="RelayDirect" Content="优化远程直连" Click="RelayDirect_Click"
                                     Margin="0,8,0,0"
                                     ToolTip="为中继节点写入直连路由，绕过系统代理/TUN；换了中继 VPS 后再点一次即可"/>

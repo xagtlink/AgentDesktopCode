@@ -137,6 +137,46 @@ class ConnectorStream {
   }
 }
 
+export async function measureRelayLatency(endpoint: string): Promise<number | null> {
+  let socket: WebSocket | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'wss:' || url.username || url.password || url.search || url.hash) return null;
+    socket = new WebSocket(`wss://${url.host}/relay/v1/sessions`, protocol.PROTOCOL);
+    const relay = socket;
+    return await new Promise<number | null>((resolve) => {
+      const samples: number[] = [];
+      let began = 0;
+      const ping = () => {
+        began = performance.now();
+        relay.send(protocol.encode({ type: 'PING', pingId: String(samples.length) }));
+      };
+      timeout = setTimeout(() => resolve(null), 5_000);
+      relay.addEventListener('open', ping, { once: true });
+      relay.addEventListener('error', () => resolve(null), { once: true });
+      relay.addEventListener('close', () => resolve(null), { once: true });
+      relay.addEventListener('message', (event) => {
+        try {
+          if (typeof event.data !== 'string') { resolve(null); return; }
+          const frame = protocol.validateFrame(protocol.decode(event.data));
+          if (frame.type !== 'PONG' || frame.pingId !== String(samples.length)) { resolve(null); return; }
+          samples.push(performance.now() - began);
+          if (samples.length === 3) resolve(Math.round(samples.sort((a, b) => a - b)[1]));
+          else ping();
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+  } catch {
+    return null;
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+    socket?.close();
+  }
+}
+
 export interface PacConnectorConfig {
   nodeUrl: string;
   ticket: string;
@@ -147,6 +187,7 @@ export interface PacConnectorConfig {
   /** AUTH_OK wait bound — the python side relied on the websockets
    *  library's keepalive pings, which Node's undici socket lacks. */
   authTimeoutMs?: number;
+  onAuthenticated?: () => void;
 }
 
 export class PacConnector {
@@ -204,6 +245,7 @@ export class PacConnector {
         throw new Error(`connector auth failed: ${String(frame.type)}`);
       }
       this.authOk = frame;
+      this.cfg.onAuthenticated?.();
       await this.loop(ws);
     } finally {
       this.watchdogStop.stopped = true;
@@ -487,7 +529,9 @@ export class PacConnector {
 export interface MaintainOptions {
   target: ConnectorTarget;
   serviceId: () => string;
-  ticketProvider: () => Promise<{ ticket: string; endpoint: string }>;
+  ticketProvider: () => Promise<{ ticket: string; endpoint: string; nodeId?: string }>;
+  onAuthenticated?: (nodeId?: string) => void;
+  onDisconnected?: () => void;
   stop: AbortSignal;
   /** Test seams. */
   connect?: RelaySocketFactory;
@@ -528,6 +572,7 @@ export async function maintainConnector(opts: MaintainOptions): Promise<void> {
     const started = (opts.now ?? Date.now)();
     try {
       const ticket = await opts.ticketProvider();
+      if (opts.stop.aborted) return;
       const endpoint = new URL(ticket.endpoint);
       if ((endpoint.protocol !== 'https:' && endpoint.protocol !== 'wss:')
           || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
@@ -537,6 +582,7 @@ export async function maintainConnector(opts: MaintainOptions): Promise<void> {
       connector = new PacConnector({
         target: opts.target, serviceId: opts.serviceId(),
         ticket: ticket.ticket, nodeUrl: url,
+        onAuthenticated: () => opts.onAuthenticated?.(ticket.nodeId),
         ...(opts.connect !== undefined ? { connect: opts.connect } : {}),
       });
       const abort = () => connector?.stop();
@@ -545,6 +591,7 @@ export async function maintainConnector(opts: MaintainOptions): Promise<void> {
         await connector.run();
       } finally {
         opts.stop.removeEventListener('abort', abort);
+        opts.onDisconnected?.();
       }
     } catch (error) {
       if (opts.stop.aborted) return;
