@@ -433,6 +433,47 @@ export async function handleOwnerRoute(
       } finally { finish?.(); }
     }
 
+    // Session-sync owner surface (PAC-003): status, cloud blob list, pin,
+    // key-request approval seam and fetch-for-import.
+    if (ctx.sessionSync && path.startsWith(`${ROOT}/session-sync`)) {
+      const sync = ctx.sessionSync;
+      if (path === `${ROOT}/session-sync` && method === 'GET') {
+        return { status: 200, body: sync.status() };
+      }
+      if (path === `${ROOT}/session-sync/blobs` && method === 'GET') {
+        return { status: 200, body: { blobs: await sync.listBlobs() } };
+      }
+      if (path === `${ROOT}/session-sync/flush` && method === 'POST') {
+        return { status: 200, body: await sync.flush() };
+      }
+      if (path === `${ROOT}/session-sync/key-requests` && method === 'GET') {
+        return { status: 200, body: { requests: await sync.pendingKeyRequests() } };
+      }
+      const sub = path.slice(ROOT.length);
+      let m = sub.match(/^\/session-sync\/key-requests\/([^/]+)\/grant$/);
+      if (m && method === 'POST') {
+        const out = await sync.grantKeyRequest(decodeURIComponent(m[1]));
+        if (out === undefined) fail('OPERATION_NOT_ALLOWED', 403);
+        return { status: 200, body: out };
+      }
+      if ((m = sub.match(/^\/session-sync\/blobs\/([^/]+)\/pin$/)) && method === 'POST') {
+        const body = jsonBody(req);
+        if (typeof body.pinned !== 'boolean') fail('INVALID_REQUEST', 400);
+        await sync.setPinned(decodeURIComponent(m[1]), body.pinned);
+        return { status: 200, body: { ok: true } };
+      }
+      if ((m = sub.match(/^\/session-sync\/blobs\/([^/]+)$/)) && method === 'GET') {
+        const out = await sync.download(decodeURIComponent(m[1]));
+        if (out === undefined) fail('NOT_FOUND', 404);
+        return { status: 200, body: out };
+      }
+      if ((m = sub.match(/^\/session-sync\/blobs\/([^/]+)$/)) && method === 'DELETE') {
+        await sync.remove(decodeURIComponent(m[1]));
+        return { status: 200, body: { ok: true } };
+      }
+      fail('NOT_FOUND', 404);
+    }
+
     if (ctx.cloudLaunchGrant && path === `${ROOT}/cloud-launch-grant` && (method === 'GET' || method === 'PUT')) {
       const finished = method === 'PUT' ? ctx.updatePreparation?.admit() : undefined;
       try {
