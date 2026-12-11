@@ -728,10 +728,31 @@ internal sealed class LinkHost : IDisposable
             {
                 MemberState = MemberStateName(account.Phase),
                 MemberSignedIn = account.SignedIn,
-                MemberInfo = account.UserCode ?? account.Detail ?? status.MemberInfo,
+                MemberInfo = account.UserCode ?? account.Detail
+                    ?? (!account.PackagePresent ? "此安装不包含会员连接组件" : null),
                 MemberQr = account.Qr,
                 MemberEmailPending = account.EmailPending,
+                MemberAvailable = account.PackagePresent,
+                MemberWorking = account.Working,
+                MemberId = account.MemberId,
+                MemberResendAt = account.ResendAt,
             }, LinkProtocol.Json));
+        }
+        if (request.Operation == "memberAccount")
+        {
+            var account = connector.GetSnapshot();
+            if (!status.Ready || !account.SignedIn || account.MemberId is null) return new(false, "MEMBER_LOGIN_REQUIRED");
+            var profile = await OwnerAsync(HttpMethod.Get, "member-session/account", null, cancellation);
+            if (profile?["memberId"]?.GetValue<string>() != account.MemberId ||
+                connector.GetSnapshot().MemberId != account.MemberId) return new(false, "MEMBER_ACCOUNT_CHANGED");
+            return new(true, Data: new JsonObject
+            {
+                ["memberId"] = account.MemberId,
+                ["username"] = profile?["username"]?.DeepClone(),
+                ["email"] = profile?["email"]?.DeepClone(),
+                ["planTitle"] = profile?["planTitle"]?.DeepClone(),
+                ["periodEnd"] = profile?["periodEnd"]?.DeepClone(),
+            });
         }
         if (request.Operation == "localUsage")
         {
@@ -1181,7 +1202,7 @@ internal sealed class LinkHost : IDisposable
                     if (!connector.PackagePresent) return new(false, "此安装不包含会员连接组件");
                     if (request.Args?["email"]?.GetValue<string>() is not { Length: > 0 } email || email.Length > 160)
                         return new(false, "请输入正确的邮箱地址");
-                    connector.RequestEmailLogin(email);
+                    if (!connector.RequestEmailLogin(email)) return new(false, "操作太频繁，请稍后再试");
                     var emailLogin = connector.GetSnapshot();
                     return new(true, Data: JsonSerializer.SerializeToNode(new
                     {

@@ -15,7 +15,8 @@ internal sealed class ConnectorSupervisor : IDisposable
 
     internal sealed record Snapshot(Phase Phase, string? Detail, RelayRoute? Route,
         string? UserCode, string? Qr, bool PackagePresent, bool SignedIn = false,
-        bool EmailPending = false);
+        bool EmailPending = false, bool Working = false, string? MemberId = null,
+        DateTimeOffset? ResendAt = null);
 
     private readonly string memberOrigin;
     private readonly Func<HttpMethod, string, object?, CancellationToken, Task<JsonNode?>> owner;
@@ -33,9 +34,11 @@ internal sealed class ConnectorSupervisor : IDisposable
     private bool wantLogout;
     private string? wantEmail;
     private bool emailPending;
+    private DateTimeOffset? resendAt;
     private string? pendingConfirm;
     private bool packagePresent;
     private bool signedIn;
+    private string? memberId;
     private Task? loop;
     private bool disposed;
 
@@ -54,7 +57,7 @@ internal sealed class ConnectorSupervisor : IDisposable
 
     internal bool LoginPending
     {
-        get { lock (gate) return wantLink || linkId is not null || wantLogout || MemberCredentials.LogoutPending; }
+        get { lock (gate) return wantLink || wantEmail is not null || linkId is not null || wantLogout || MemberCredentials.LogoutPending; }
     }
 
     internal Task RunAsync(CancellationToken cancellation) =>
@@ -72,10 +75,11 @@ internal sealed class ConnectorSupervisor : IDisposable
         Kick();
     }
 
-    internal void RequestEmailLogin(string email)
+    internal bool RequestEmailLogin(string email)
     {
         lock (gate)
         {
+            if (emailPending && resendAt > DateTimeOffset.UtcNow) return false;
             wantEmail = email;
             wantLink = false;
             linkId = null;
@@ -83,10 +87,11 @@ internal sealed class ConnectorSupervisor : IDisposable
             pendingConfirm = null;
             userCode = null;
             qr = null;
-            if (phase == Phase.Failed) phase = Phase.Off;
+            phase = Phase.Off;
             detail = null;
         }
         Kick();
+        return true;
     }
 
     internal void RequestEmailConfirm(string code)
@@ -95,6 +100,7 @@ internal sealed class ConnectorSupervisor : IDisposable
         {
             if (!emailPending) return;
             pendingConfirm = code;
+            detail = null;
         }
         Kick();
     }
@@ -131,6 +137,8 @@ internal sealed class ConnectorSupervisor : IDisposable
             pendingConfirm = null;
             phase = Phase.Off;
             route = null;
+            signedIn = false;
+            memberId = null;
             userCode = null;
             qr = null;
             detail = null;
@@ -143,8 +151,10 @@ internal sealed class ConnectorSupervisor : IDisposable
         lock (gate)
         {
             if (MemberCredentials.LogoutPending || wantLogout)
-                return new(Phase.Off, null, null, null, null, packagePresent);
-            return new(phase, detail, route, userCode, qr, packagePresent, signedIn, emailPending);
+                return new(Phase.Off, null, null, null, null, packagePresent, Working: true);
+            var working = wantEmail is not null || wantLink && linkId is null || pendingConfirm is not null;
+            return new(phase, detail, route, userCode, qr, packagePresent, signedIn, emailPending, working, memberId,
+                emailPending ? resendAt : null);
         }
     }
 
@@ -207,6 +217,8 @@ internal sealed class ConnectorSupervisor : IDisposable
                     userCode = null;
                     qr = null;
                     detail = null;
+                    signedIn = false;
+                    memberId = null;
                 }
             }
             return;
@@ -221,6 +233,7 @@ internal sealed class ConnectorSupervisor : IDisposable
             packagePresent = true;
             var memberState = body["state"]?.GetValue<string>();
             signedIn = memberState == "signed_in";
+            memberId = signedIn ? body["memberId"]?.GetValue<string>() : null;
             if (memberState == "signed_in")
             {
                 wantLink = false;
@@ -252,7 +265,13 @@ internal sealed class ConnectorSupervisor : IDisposable
                 route = null;
                 if (wantEmail is not null) needEmail = true;
                 else if (wantLink) needLogin = true;
-                else { phase = Phase.Off; userCode = null; qr = null; detail = null; }
+                else
+                {
+                    if (phase != Phase.Off) detail = memberState == "expired" ? "会员登录已过期，请重新登录" : null;
+                    phase = Phase.Off;
+                    userCode = null;
+                    qr = null;
+                }
             }
             link = linkId;
         }
@@ -265,17 +284,26 @@ internal sealed class ConnectorSupervisor : IDisposable
                 begin = await owner(HttpMethod.Post, "member-session/login",
                     new { origin = memberOrigin }, cancellation);
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException
+                || error is OperationCanceledException && !cancellation.IsCancellationRequested)
             {
-                lock (gate) detail = "会员登录暂不可用";
-                return;
+                begin = null;
             }
             if (begin is not JsonObject device
                 || device["id"]?.GetValue<string>() is not { Length: > 0 } id
                 || device["verificationUrl"]?.GetValue<string>() is not { Length: > 0 } url
                 || device["userCode"]?.GetValue<string>() is not { Length: > 0 } code
                 || !Uri.TryCreate(url, UriKind.Absolute, out var target)
-                || target.Scheme != "https") return;
+                || target.Scheme != "https")
+            {
+                lock (gate)
+                {
+                    if (!wantLink) return;
+                    wantLink = false;
+                    detail = "会员登录暂不可用";
+                }
+                return;
+            }
             // qrToken is optional (older centers omit it). When present the
             // desktop renders a Control-scannable claim code bound to the
             // verified verification origin — never an unvalidated host.
@@ -305,22 +333,36 @@ internal sealed class ConnectorSupervisor : IDisposable
                 begin = await owner(HttpMethod.Post, "member-session/email-code",
                     new { origin = memberOrigin, email, lang = System.Globalization.CultureInfo.CurrentCulture.Name }, cancellation);
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException
+                || error is OperationCanceledException && !cancellation.IsCancellationRequested)
             {
                 lock (gate)
                 {
-                    wantEmail = null;
-                    detail = EmailErrorText(error) ?? "验证码发送失败，请稍后重试";
+                    if (wantEmail == email)
+                    {
+                        wantEmail = null;
+                        detail = EmailErrorText(error) ?? "验证码发送失败，请稍后重试";
+                    }
                 }
                 return;
             }
-            if (begin is not JsonObject grant || grant["id"]?.GetValue<string>() is not { Length: > 0 } emailId) return;
+            if (begin is not JsonObject grant || grant["id"]?.GetValue<string>() is not { Length: > 0 } emailId)
+            {
+                lock (gate)
+                {
+                    if (wantEmail != email) return;
+                    wantEmail = null;
+                    detail = "验证码发送失败，请稍后重试";
+                }
+                return;
+            }
             lock (gate)
             {
-                if (wantEmail is null || linkId is not null || disposed) return;
+                if (wantEmail != email || linkId is not null || disposed) return;
                 wantEmail = null;
                 linkId = emailId;
                 emailPending = true;
+                resendAt = DateTimeOffset.UtcNow.AddSeconds(grant["resendAfter"]?.GetValue<int>() ?? 0);
                 userCode = null;
                 qr = null;
                 phase = Phase.Linking;
@@ -347,7 +389,8 @@ internal sealed class ConnectorSupervisor : IDisposable
                 confirmed = await owner(HttpMethod.Post, "member-session/email-confirm",
                     new { id = link, code = confirmCode }, cancellation);
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException
+                || error is OperationCanceledException && !cancellation.IsCancellationRequested)
             {
                 lock (gate)
                 {

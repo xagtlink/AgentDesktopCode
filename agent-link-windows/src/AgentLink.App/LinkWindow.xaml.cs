@@ -6,9 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using QRCoder;
 
 namespace AgentLink;
 
@@ -20,10 +18,6 @@ public partial class LinkWindow : UserControl
     private bool working;
     private bool agentProbing;
     private int statusMisses;
-    private DateTimeOffset nextRelayRefresh;
-    private string memberPhase = "NONE";
-    private string? memberQr;
-    private string? memberQrDismissed;
     private Action<bool>? closePreference;
 
 
@@ -31,11 +25,11 @@ public partial class LinkWindow : UserControl
     {
         InitializeComponent();
         ApplyTheme();
-        RelayNodes.Content = RelayNodesWindow.DefaultEnglish ? "Relay nodes & latency" : "中继节点与测速";
+        InitializeMembership();
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) refresh.Start();
-            else { refresh.Stop(); ClearInvite(); }
+            else refresh.Stop();
         };
         refresh.Tick += async (_, _) => await RefreshAsync();
         Autostart.Content = Ui.AutostartLabel;
@@ -126,46 +120,7 @@ public partial class LinkWindow : UserControl
             PairingApproval.IsEnabled = state.Ready;
             PairingApproval.IsChecked = !state.PairingApprovalRequired;
             Invite.IsEnabled = state.Ready && state.Enabled;
-            memberPhase = state.MemberState ?? "NONE";
-            MemberFiles.IsEnabled = memberPhase == "LINKED";
-            RelayNodes.IsEnabled = state.Ready && state.MemberSignedIn;
-            if (!RelayNodes.IsEnabled) RelayNodes.Content = RelayNodesWindow.DefaultEnglish ? "Current connection" : "当前连接";
-            else if (DateTimeOffset.UtcNow >= nextRelayRefresh)
-            {
-                nextRelayRefresh = DateTimeOffset.UtcNow.AddSeconds(15);
-                _ = RefreshRelayRowAsync();
-            }
-            var memberDetail = state.MemberInfo;
-            MemberInfo.Text = memberPhase switch
-            {
-                "LINKED" => "会员连接可用",
-                "LINKING" => memberDetail is { Length: > 0 } code ? $"在 Control 的账号页输入 {code}" : "在 Control 中连接账号",
-                "CONNECTING" => "会员连接中",
-                "ERROR" => memberDetail ?? "会员连接需要处理",
-                _ => memberDetail ?? "未登录",
-            };
-            MemberButton.Content = memberPhase switch
-            {
-                "LINKED" => "退出登录",
-                "LINKING" => "取消",
-                "ERROR" => "重试",
-                _ => "登录会员",
-            };
-            MemberButton.IsEnabled = state.Ready && memberPhase is not "CONNECTING";
-            var emailPending = state.MemberEmailPending;
-            MemberEmailPanel.Visibility = memberPhase is "LINKED" or "CONNECTING"
-                || memberPhase == "LINKING" && !emailPending ? Visibility.Collapsed : Visibility.Visible;
-            MemberEmailRow.Visibility = emailPending ? Visibility.Collapsed : Visibility.Visible;
-            MemberCodeRow.Visibility = emailPending ? Visibility.Visible : Visibility.Collapsed;
-            if (emailPending && memberPhase == "LINKING") MemberInfo.Text = "验证码已发送至邮箱";
-            if (memberPhase == "LINKING" && state.MemberQr is { Length: > 0 } qr)
-            {
-                // The dismissed signature keeps a manual close sticky for
-                // this request only — a fresh login mints a new qrToken.
-                if (qr != memberQrDismissed) ShowMemberQr(qr, state.MemberInfo);
-            }
-            else if (memberQr is not null) ClearInvite();
-            if (state.Ready && !state.Enabled) ClearInvite();
+            UpdateMembership(state);
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = state.Ready;
             if (!state.Ready) return;
@@ -193,8 +148,7 @@ public partial class LinkWindow : UserControl
         PhoneEnabled.IsEnabled = false;
         PairingApproval.IsEnabled = false;
         Invite.IsEnabled = false;
-        MemberButton.IsEnabled = false;
-        MemberFiles.IsEnabled = false;
+        RenderMembership();
         AgentList.IsEnabled = false;
         DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = false;
     }
@@ -1232,106 +1186,6 @@ public partial class LinkWindow : UserControl
 
     private void Invite_Click(object sender, RoutedEventArgs e) => ConnectRequested?.Invoke();
 
-    private async void MemberButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (working) return;
-        var operation = memberPhase switch
-        {
-            "LINKED" => "memberLogout",
-            "LINKING" => "memberCancel",
-            _ => "memberLogin",
-        };
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new(operation));
-            if (!reply.Ok) MemberInfo.Text = reply.Error ?? "操作失败";
-        }
-        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
-        await RefreshAsync();
-    }
-
-    private async void MemberEmailSend_Click(object sender, RoutedEventArgs e)
-    {
-        if (working) return;
-        var email = MemberEmail.Text.Trim();
-        if (email.Length is 0 or > 160 || !email.Contains('@'))
-        {
-            MemberInfo.Text = "请输入正确的邮箱地址";
-            return;
-        }
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new LinkRequest("memberEmailCode",
-                Args: new JsonObject { ["email"] = email }));
-            if (!reply.Ok) MemberInfo.Text = reply.Error ?? "验证码发送失败";
-        }
-        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
-        await RefreshAsync();
-    }
-
-    private async void MemberCodeConfirm_Click(object sender, RoutedEventArgs e)
-    {
-        if (working) return;
-        var code = MemberCode.Text.Trim();
-        if (code.Length != 6 || code.Any(c => c is < '0' or > '9'))
-        {
-            MemberInfo.Text = "请输入 6 位验证码";
-            return;
-        }
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new LinkRequest("memberEmailConfirm",
-                Args: new JsonObject { ["code"] = code }));
-            if (!reply.Ok) MemberInfo.Text = reply.Error ?? "验证失败";
-        }
-        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
-        await RefreshAsync();
-    }
-
-    private void MemberFiles_Click(object sender, RoutedEventArgs e)
-    {
-        new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
-    }
-
-    private async Task RefreshRelayRowAsync()
-    {
-        var english = RelayNodesWindow.DefaultEnglish;
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new LinkRequest("relayNodes"));
-            if (!reply.Ok || !RelayNodes.IsEnabled) return;
-            var route = RelayNodesWindow.Connected(reply.Data);
-            var title = english ? "Current connection" : "当前连接";
-            var waiting = english ? "Waiting for the computer" : "等待电脑连接";
-            RelayNodes.Content = title + " · " + (route == null ? waiting : RelayNodesWindow.NodeLabel(route, english));
-        }
-        catch (Exception error) when (IsUnavailable(error)) { }
-    }
-
-    private void RelayNodes_Click(object sender, RoutedEventArgs e)
-    {
-        new RelayNodesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
-    }
-
-    private async void RelayDirect_Click(object sender, RoutedEventArgs e)
-    {
-        if (working) return;
-        MemberInfo.Text = "正在写入直连路由…";
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(new LinkRequest("relayDirectFix"));
-            if (reply.Ok)
-            {
-                var routed = reply.Data?["routed"] as JsonArray;
-                var ips = routed is null ? "" : "（" + string.Join("、", routed.Select(n => n?.GetValue<string>())) + "）";
-                MemberInfo.Text = "直连路由已生效" + ips;
-            }
-            else MemberInfo.Text = reply.Error ?? "直连路由写入失败";
-        }
-        catch (Exception error) when (IsUnavailable(error)) { MemberInfo.Text = "后台暂不可用。"; }
-        await RefreshAsync();
-    }
-
     private async void ConnectionSwitch_Click(object sender, RoutedEventArgs e)
     {
         if (working) return;
@@ -1359,45 +1213,6 @@ public partial class LinkWindow : UserControl
         await RefreshAsync();
     }
 
-    private void QrClose_Click(object sender, RoutedEventArgs e)
-    {
-        if (memberQr is not null) memberQrDismissed = memberQr;
-        ClearInvite();
-    }
-
-    private void ShowMemberQr(string uri, string? code)
-    {
-        if (memberQr == uri && QrOverlay.Visibility == Visibility.Visible) return;
-        memberQr = uri;
-        Qr.Source = RenderQr(uri);
-        QrHelp.Text = code is { Length: > 0 }
-            ? $"用 Control 扫码，或在账号页输入 {code}。"
-            : "用 Control 扫码。";
-        QrOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void ClearInvite()
-    {
-        memberQr = null;
-        Qr.Source = null;
-        QrOverlay.Visibility = Visibility.Collapsed;
-    }
-
-    private static BitmapImage RenderQr(string payload)
-    {
-        using var generator = new QRCodeGenerator();
-        using var data = generator.CreateQrCode(payload, QRCodeGenerator.ECCLevel.L);
-        using var renderer = new PngByteQRCode(data);
-        using var png = new MemoryStream(renderer.GetGraphic(6));
-        var bitmap = new BitmapImage();
-        bitmap.BeginInit();
-        bitmap.CacheOption = BitmapCacheOption.OnLoad;
-        bitmap.StreamSource = png;
-        bitmap.EndInit();
-        bitmap.Freeze();
-        return bitmap;
-    }
-
     private static DependencyProperty ShapeFill => System.Windows.Shapes.Shape.FillProperty;
 
     private void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
@@ -1407,6 +1222,7 @@ public partial class LinkWindow : UserControl
         if (!ReferenceEquals(e.Source, Tabs) || PageHeading is null) return;
         PageHeading.Text = Tabs.SelectedIndex switch { 0 => Ui.TabPhones, 1 => Ui.TabAgents, 2 => Ui.PageLabel("启动与后台"), _ => Ui.TabMember };
         PhoneEnabled.Visibility = ConnectionStatus.Visibility = Tabs.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Address.Visibility = Tabs.SelectedItem == Member ? Visibility.Collapsed : Visibility.Visible;
         if (IsVisible) await RefreshAsync();
     }
 

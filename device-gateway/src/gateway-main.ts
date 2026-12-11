@@ -1036,8 +1036,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       approvals.pending().items.length > 0);
   }
 
-  const cloudOrigin = (env('DEVICE_GATEWAY_CLOUD_ORIGIN')
-    ?? env('DEVICE_GATEWAY_WINDOWS_CLOUD_ORIGIN'))?.replace(/\/$/, '');
+  const windowsCloudOrigin = env('DEVICE_GATEWAY_WINDOWS_CLOUD_ORIGIN');
+  const cloudOrigin = (env('DEVICE_GATEWAY_CLOUD_ORIGIN') ?? windowsCloudOrigin)?.replace(/\/$/, '');
   const cloudRecoveryOnly = env('DEVICE_GATEWAY_CLOUD_RECOVERY_ONLY') === '1';
   const clusterSession = env('DEVICE_GATEWAY_CLOUD_SESSION')
     ?? env('DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION');
@@ -1095,6 +1095,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (member !== undefined) ctx.member = member;
   if (member && localPi) ctx.localPiModel = localPiModel(member, opts.ownerClientToken);
   if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
+  if (member && process.platform === 'win32' && windowsCloudOrigin) ctx.windowsMemberAccount = true;
   if (memberRelay !== undefined) ctx.memberRelay = memberRelay;
   const memberCluster = (member !== undefined || (clusterSession && cloudOrigin)) && !cloudRecoveryOnly
     ? new MemberCluster(member !== undefined ? () => member.current() : clusterSession!,

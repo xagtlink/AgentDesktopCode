@@ -1524,6 +1524,21 @@ describe('owner gate', () => {
 });
 
 describe('owner routes', () => {
+  it('exposes member account details to the Windows owner without enabling GUI credential access', async () => {
+    const ctx = fakeCtx();
+    const account = { memberId: 'member-1', email: 'owner@example.test', planTitle: 'Standard' };
+    ctx.member = { accountDetails: async () => account } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    const path = '/api/v2/personal-access/member-session';
+    expect((await handleOwnerRoute(ctx, ownerReq('GET', `${path}/account`), creds)).status).toBe(404);
+
+    ctx.windowsMemberAccount = true;
+    const result = await handleOwnerRoute(ctx, ownerReq('GET', `${path}/account`), creds);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual(account);
+    expect((await handleOwnerRoute(ctx, ownerReq('GET', `${path}/account`, { clientSessionHeader: undefined }), creds)).status).toBe(401);
+    expect((await handleOwnerRoute(ctx, ownerReq('GET', `${path}/access`), creds)).status).toBe(404);
+  });
+
   it.each(['zh-Hant-TW', 'en-GB', 'fr-FR'])('forwards the Mac email locale %s', async (lang) => {
     const ctx = fakeCtx();
     const email = 'owner@example.test';

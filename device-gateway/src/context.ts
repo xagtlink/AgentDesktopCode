@@ -530,6 +530,7 @@ export interface GatewayContext {
   member?: import('./member-enrollment.js').MemberEnrollment;
   localPiModel?: ReturnType<typeof import('./hosted-pi-model.js').localPiModel>;
   guiMemberAccess?: boolean;
+  windowsMemberAccount?: boolean;
   /** Built-in PAC relay connector runtime (spec §10.1) — replaces the
    *  external daily_relay connector process. */
   memberRelay?: import('./member-relay.js').MemberRelay;

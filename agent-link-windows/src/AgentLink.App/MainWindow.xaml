@@ -301,7 +301,6 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel x:Name="HeaderBrand" Orientation="Horizontal" VerticalAlignment="Center" Margin="19,0,0,0">
-                    <Image x:Name="HeaderBrandMark" Source="{StaticResource BrandMark}" Width="27" Height="27" Margin="0,0,9,0"/>
                     <TextBlock x:Name="ShellHeading" Text="xagt link" VerticalAlignment="Center" FontSize="17" FontWeight="SemiBold"/>
                 </StackPanel>
                 <DockPanel Grid.Column="1" Margin="17,8,18,8">

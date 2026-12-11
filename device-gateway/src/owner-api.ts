@@ -365,7 +365,7 @@ export async function handleOwnerRoute(
       }
     }
 
-    if (ctx.guiMemberAccess && ctx.member && path === `${ROOT}/member-session/account` && method === 'GET') {
+    if ((ctx.guiMemberAccess || ctx.windowsMemberAccount) && ctx.member && path === `${ROOT}/member-session/account` && method === 'GET') {
       return { status: 200, body: await ctx.member.accountDetails() };
     }
     if (ctx.memberRelay && path === `${ROOT}/relay-nodes`) {

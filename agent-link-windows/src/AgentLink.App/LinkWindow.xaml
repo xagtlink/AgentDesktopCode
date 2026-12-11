@@ -1,6 +1,7 @@
 <UserControl x:Class="AgentLink.LinkWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:AgentLink"
         Background="{DynamicResource LinkSurface}" FontSize="13"
         FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" Foreground="{DynamicResource LinkText}">
     <UserControl.Resources>
@@ -25,12 +26,13 @@
             <Setter Property="Padding" Value="11,6"/>
             <Setter Property="MinHeight" Value="34"/>
             <Setter Property="Background" Value="{DynamicResource LinkSubtle}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="ButtonFace" CornerRadius="7" Background="{TemplateBinding Background}"
-                                BorderBrush="Transparent" BorderThickness="1">
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                               RecognizesAccessKey="True"/>
@@ -41,6 +43,9 @@
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="ButtonFace" Property="Opacity" Value=".72"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ButtonFace" Property="BorderBrush" Value="{DynamicResource LinkAccent}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="ButtonFace" Property="Opacity" Value=".45"/>
@@ -270,69 +275,129 @@
                     </ScrollViewer>
                 </TabItem>
                 <TabItem x:Name="Member" Header="会员信息">
-                    <StackPanel>
-                            <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,12,0,0">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" x:Name="MemberButton" Content="登录会员"
-                                            Click="MemberButton_Click" MinHeight="30" Padding="12,3"
-                                            VerticalAlignment="Center"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="会员账号" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="MemberInfo" Text="未登录" Style="{StaticResource SecondaryText}"/>
+                    <TabItem.Resources>
+                        <Style x:Key="MemberCard" TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+                            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+                            <Setter Property="BorderThickness" Value="1"/>
+                            <Setter Property="CornerRadius" Value="10"/>
+                            <Setter Property="Padding" Value="20"/>
+                        </Style>
+                        <Style x:Key="MemberSecondaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                            <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+                            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+                            <Setter Property="MinHeight" Value="38"/>
+                        </Style>
+                        <Style x:Key="MemberField" TargetType="TextBox">
+                            <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                            <Setter Property="CaretBrush" Value="{DynamicResource LinkText}"/>
+                            <Setter Property="Background" Value="{DynamicResource LinkSurface}"/>
+                            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+                            <Setter Property="BorderThickness" Value="1"/>
+                            <Setter Property="VerticalContentAlignment" Value="Center"/>
+                            <Setter Property="MinHeight" Value="38"/>
+                            <Setter Property="Padding" Value="9,4"/>
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource LinkAccent}"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TabItem.Resources>
+                    <ScrollViewer x:Name="MemberScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Width="{Binding ViewportWidth, ElementName=MemberScroll}" MaxWidth="550"
+                                    HorizontalAlignment="Left" Margin="0,3,0,10">
+                            <Border Style="{StaticResource MemberCard}">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button x:Name="MemberLogout" DockPanel.Dock="Right" Click="MemberLogout_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Visibility="Collapsed"
+                                                Margin="14,0,0,0" VerticalAlignment="Top"/>
+                                        <StackPanel>
+                                            <TextBlock x:Name="MemberHeading" FontSize="18" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="MemberInfo" Style="{StaticResource SecondaryText}" Margin="0,5,0,0"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <StackPanel x:Name="MemberEmailRow" Visibility="Collapsed" Margin="0,17,0,0">
+                                        <Label x:Name="MemberEmailLabel" Target="{Binding ElementName=MemberEmail}"
+                                               Foreground="{DynamicResource LinkText}" Padding="0,0,0,6" FontWeight="SemiBold"/>
+                                        <DockPanel>
+                                            <Button x:Name="MemberEmailSend" DockPanel.Dock="Right" Click="MemberEmailSend_Click"
+                                                    Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"/>
+                                            <TextBox x:Name="MemberEmail" Style="{StaticResource MemberField}" MaxLength="160"
+                                                     MinWidth="245" KeyDown="MemberEmail_KeyDown"/>
+                                        </DockPanel>
+                                        <Button x:Name="MemberQrStart" Click="MemberQrStart_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
                                     </StackPanel>
-                                </DockPanel>
+                                    <StackPanel x:Name="MemberCodeRow" Visibility="Collapsed" Margin="0,17,0,0">
+                                        <Label x:Name="MemberCodeLabel" Target="{Binding ElementName=MemberCode}"
+                                               Foreground="{DynamicResource LinkText}" Padding="0,0,0,6" FontWeight="SemiBold"/>
+                                        <DockPanel>
+                                            <Button x:Name="MemberCodeConfirm" DockPanel.Dock="Right" Click="MemberCodeConfirm_Click"
+                                                    Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"/>
+                                            <TextBox x:Name="MemberCode" Style="{StaticResource MemberField}" MaxLength="6"
+                                                     MinWidth="190" InputScope="Number" KeyDown="MemberCode_KeyDown"/>
+                                        </DockPanel>
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <Button x:Name="MemberChangeEmail" Click="MemberCancel_Click"
+                                                    Style="{StaticResource MemberSecondaryButton}" Margin="0,0,8,0"/>
+                                            <Button x:Name="MemberResend" Click="MemberEmailSend_Click"
+                                                    Style="{StaticResource MemberSecondaryButton}"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                    <StackPanel x:Name="MemberQrRow" Visibility="Collapsed" Margin="0,15,0,0">
+                                        <Border x:Name="MemberQrFrame" Background="White" CornerRadius="8" Padding="8"
+                                                HorizontalAlignment="Left">
+                                            <local:PairingQr x:Name="MemberQrImage" Width="168" Height="168"/>
+                                        </Border>
+                                        <TextBlock x:Name="MemberUserCode" FontFamily="Consolas" FontSize="22" FontWeight="SemiBold"
+                                                   Margin="0,10,0,0"/>
+                                        <Button x:Name="MemberQrCancel" Click="MemberCancel_Click" Margin="0,12,0,0"
+                                                Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="MemberFeedback" Style="{StaticResource SecondaryText}" Visibility="Collapsed"
+                                               Foreground="{DynamicResource LinkWarn}"
+                                               Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                    <StackPanel x:Name="MemberProfile" Visibility="Collapsed" Margin="0,16,0,0">
+                                        <Border BorderBrush="{DynamicResource LinkLine}" BorderThickness="0,1,0,0" Padding="0,13,0,0">
+                                            <StackPanel>
+                                                <TextBlock x:Name="MemberIdentity" FontSize="17" FontWeight="SemiBold"
+                                                           TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="MemberProfileEmail" Style="{StaticResource SecondaryText}" Margin="0,3,0,0"/>
+                                                <TextBlock x:Name="MemberPlan" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                                                <TextBlock x:Name="MemberExpiry" Style="{StaticResource SecondaryText}" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="MemberProfileFeedback" Style="{StaticResource SecondaryText}"
+                                               Visibility="Collapsed" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button x:Name="MemberRefreshProfile" Click="MemberRefreshProfile_Click" Visibility="Collapsed"
+                                            Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                                </StackPanel>
                             </Border>
-                            <StackPanel x:Name="MemberEmailPanel" Visibility="Collapsed" Margin="0,8,0,0">
-                                <DockPanel x:Name="MemberEmailRow">
-                                    <Button DockPanel.Dock="Right" x:Name="MemberEmailSend" Content="发送验证码"
-                                            Click="MemberEmailSend_Click" MinHeight="30" Padding="12,3"
-                                            VerticalAlignment="Center"/>
-                                    <TextBox x:Name="MemberEmail" VerticalAlignment="Center"
-                                             ToolTip="会员账号邮箱" AutomationProperties.Name="会员账号邮箱"/>
-                                </DockPanel>
-                                <DockPanel x:Name="MemberCodeRow" Visibility="Collapsed" Margin="0,6,0,0">
-                                    <Button DockPanel.Dock="Right" x:Name="MemberCodeConfirm" Content="确认登录"
-                                            Click="MemberCodeConfirm_Click" MinHeight="30" Padding="12,3"
-                                            VerticalAlignment="Center"/>
-                                    <TextBox x:Name="MemberCode" VerticalAlignment="Center" MaxLength="6"
-                                             ToolTip="邮箱收到的 6 位验证码" AutomationProperties.Name="邮箱验证码"/>
-                                </DockPanel>
-                            </StackPanel>
-                            <Button x:Name="MemberFiles" Content="跨设备文件" Click="MemberFiles_Click"
-                                    IsEnabled="False" Margin="0,8,0,0"/>
-                            <Button x:Name="RelayNodes" Content="中继节点与测速" Click="RelayNodes_Click"
-                                    Margin="0,8,0,0"/>
-                            <Button x:Name="RelayDirect" Content="优化远程直连" Click="RelayDirect_Click"
-                                    Margin="0,8,0,0"
-                                    ToolTip="为中继节点写入直连路由，绕过系统代理/TUN；换了中继 VPS 后再点一次即可"/>
-                    </StackPanel>
+                            <Border x:Name="MemberTools" Style="{StaticResource MemberCard}" Margin="0,12,0,0" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock x:Name="MemberToolsHeading" FontSize="16" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="MemberRelayInfo" Style="{StaticResource SecondaryText}" Margin="0,5,0,0"/>
+                                    <WrapPanel Margin="0,6,0,0">
+                                        <Button x:Name="MemberFiles" Click="MemberFiles_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Margin="0,6,8,0"/>
+                                        <Button x:Name="RelayNodes" Click="RelayNodes_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Margin="0,6,8,0"/>
+                                        <Button x:Name="RelayDirect" Click="RelayDirect_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Margin="0,6,0,0"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="MemberRelayFeedback" Style="{StaticResource SecondaryText}"
+                                               Visibility="Collapsed" Margin="0,9,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
                 </TabItem>
             </TabControl>
             </DockPanel>
-            <Border x:Name="QrOverlay" Visibility="Collapsed" CornerRadius="9"
-                    Background="{DynamicResource LinkSurface}">
-                <Border.Effect>
-                    <DropShadowEffect Color="#000000" Opacity=".18" ShadowDepth="0" BlurRadius="12"/>
-                </Border.Effect>
-                <Grid>
-                    <Button x:Name="QrClose" Content="✕" Click="QrClose_Click" FontSize="13"
-                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0"
-                            Padding="8,2" MinHeight="26" Background="Transparent"
-                            AutomationProperties.Name="关闭二维码"/>
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock Text="扫码配对手机" FontWeight="SemiBold" FontSize="14"
-                                   HorizontalAlignment="Center"/>
-                        <Border Background="White" CornerRadius="8" Padding="6" Margin="0,10,0,0">
-                            <Image x:Name="Qr" Width="312" Height="312"
-                                   RenderOptions.BitmapScalingMode="HighQuality"
-                                   AutomationProperties.Name="手机配对二维码"/>
-                        </Border>
-                        <TextBlock x:Name="QrHelp" Style="{StaticResource SecondaryText}" FontSize="11"
-                                   Margin="0,8,0,0" HorizontalAlignment="Center" TextWrapping="Wrap"
-                                   MaxWidth="230" TextAlignment="Center"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
         </Grid>
     </Border>
 </UserControl>

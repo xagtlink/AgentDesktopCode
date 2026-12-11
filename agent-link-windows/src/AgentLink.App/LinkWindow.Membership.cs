@@ -1,0 +1,351 @@
+using System.Globalization;
+using System.Net.Mail;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using static AgentLink.Ui;
+
+namespace AgentLink;
+
+public partial class LinkWindow
+{
+    private LinkStatus? memberStatus;
+    private string? memberAction;
+    private string? memberActionError;
+    private string? shownMemberQr;
+    private bool memberProfileRequested;
+    private bool memberProfileLoading;
+    private int memberProfileVersion;
+    private DateTimeOffset nextRelayRefresh;
+
+    private bool MemberIsSignedIn => memberStatus is { MemberSignedIn: true } or { MemberState: "LINKED" };
+    private bool MemberHostReady => statusMisses < 3 && memberStatus is { Ready: true };
+    private bool MemberCanAct => MemberHostReady && memberStatus?.MemberAvailable != false
+        && memberStatus?.MemberWorking != true && memberAction is null;
+
+    private void InitializeMembership()
+    {
+        MemberEmailLabel.Content = T("会员邮箱", "Member email");
+        MemberCodeLabel.Content = T("6 位验证码", "6-digit code");
+        MemberEmailSend.Content = T("发送验证码", "Send code");
+        MemberCodeConfirm.Content = T("确认登录", "Sign in");
+        MemberChangeEmail.Content = T("更换邮箱", "Change email");
+        MemberQrStart.Content = T("用 Control 扫码登录", "Sign in with Control");
+        MemberQrCancel.Content = T("返回邮箱登录", "Back to email sign-in");
+        MemberLogout.Content = T("退出登录…", "Sign out…");
+        MemberRefreshProfile.Content = T("刷新账号资料", "Refresh account details");
+        MemberToolsHeading.Text = T("跨设备连接", "Cross-device connections");
+        MemberFiles.Content = T("跨设备文件", "Cross-device files");
+        RelayNodes.Content = T("中继节点与测速", "Relay nodes & latency");
+        RelayDirect.Content = T("优化远程直连", "Optimize relay routing");
+        RelayDirect.ToolTip = T("为当前中继节点写入直连路由", "Add direct routes for the current relay nodes.");
+        AutomationProperties.SetName(MemberQrImage, T("会员登录二维码", "Member sign-in QR code"));
+        RenderMembership();
+    }
+
+    private void UpdateMembership(LinkStatus status)
+    {
+        var wasSignedIn = MemberIsSignedIn;
+        var oldId = memberStatus?.MemberId;
+        var focusCode = status.MemberEmailPending && memberStatus?.MemberEmailPending != true;
+        memberStatus = status;
+        if (MemberIsSignedIn != wasSignedIn || status.MemberId != oldId)
+        {
+            memberProfileVersion++;
+            memberProfileRequested = memberProfileLoading = false;
+            MemberProfile.Visibility = MemberRefreshProfile.Visibility = Visibility.Collapsed;
+            MemberIdentity.Text = MemberProfileEmail.Text = MemberPlan.Text = MemberExpiry.Text = "";
+            SetMemberMessage(MemberProfileFeedback, null);
+            SetMemberMessage(MemberRelayFeedback, null);
+            MemberRelayInfo.Tag = null;
+            nextRelayRefresh = default;
+            if (MemberIsSignedIn || wasSignedIn)
+            {
+                memberActionError = null;
+                MemberEmail.Clear();
+                MemberCode.Clear();
+            }
+        }
+        if (Tabs.SelectedItem != Member || !IsVisible) return;
+        RenderMembership();
+        if (focusCode)
+            Dispatcher.BeginInvoke(() => { if (MemberCode.IsVisible && MemberCode.IsEnabled) MemberCode.Focus(); });
+        if (MemberIsSignedIn && MemberHostReady && !memberProfileRequested && !memberProfileLoading && memberAction is null)
+            _ = RefreshMemberProfileAsync();
+        else if (MemberCanAct && !memberProfileLoading && status.MemberState == "LINKED" && DateTimeOffset.UtcNow >= nextRelayRefresh)
+        {
+            nextRelayRefresh = DateTimeOffset.UtcNow.AddSeconds(15);
+            _ = RefreshMemberRelayAsync(status.MemberId);
+        }
+    }
+
+    private void RenderMembership()
+    {
+        var signedIn = MemberIsSignedIn;
+        var phase = memberStatus?.MemberState;
+        var emailPending = !signedIn && memberStatus?.MemberEmailPending == true;
+        var qrPending = !signedIn && phase == "LINKING" && !emailPending;
+        var canAct = MemberCanAct;
+        var memberAvailable = memberStatus?.MemberAvailable != false;
+        var backendBusy = memberAction is not null || memberStatus?.MemberWorking == true;
+        MemberHeading.Text = signedIn ? T("会员账号", "Member account")
+            : emailPending ? T("验证邮箱", "Verify your email")
+            : qrPending ? T("用 Control 登录", "Sign in with Control")
+            : T("登录会员", "Member sign-in");
+        var email = MemberEmail.Text.Trim();
+        MemberInfo.Text = !MemberHostReady ? T("正在连接本机后台…", "Connecting to the local service…")
+            : signedIn ? T("已登录", "Signed in")
+            : !memberAvailable ? T("此安装不包含会员连接组件。", "This installation does not include member connectivity.")
+            : backendBusy ? memberAction switch
+            {
+                "memberEmailCode" => T("正在发送验证码…", "Sending the code…"),
+                "memberEmailConfirm" => T("正在验证…", "Verifying…"),
+                "memberLogin" => T("正在申请登录二维码…", "Requesting the sign-in code…"),
+                _ => T("正在处理登录请求…", "Processing the sign-in request…"),
+            }
+            : emailPending && email.Length > 0 ? T($"验证码已发送至 {email}。", $"A code was sent to {email}.")
+            : emailPending ? T("请输入发到会员邮箱的验证码。", "Enter the code sent to your member email.")
+            : qrPending && memberStatus?.MemberQr is not null
+                ? T("用手机上的 Control 扫码，也可以在 Control 的账号页输入下方代码。",
+                    "Scan with Control on your phone, or enter the code in Control’s account page.")
+            : qrPending ? T("在手机 Control 的账号页输入下方代码。", "Enter the code below in Control’s account page.")
+            : T("登录后可在 Control 查看这台电脑，并与同账号设备传输文件。",
+                "Sign in to find this PC in Control and transfer files between devices on the same account.");
+
+        MemberEmailRow.Visibility = VisibilityOf(!signedIn && memberAvailable && !emailPending && !qrPending);
+        MemberCodeRow.Visibility = VisibilityOf(emailPending);
+        MemberQrRow.Visibility = VisibilityOf(qrPending);
+        MemberResend.Visibility = VisibilityOf(email.Length > 0);
+        var resendWait = Math.Ceiling((memberStatus?.MemberResendAt - DateTimeOffset.UtcNow)?.TotalSeconds ?? 0);
+        MemberResend.IsEnabled = resendWait <= 0;
+        MemberResend.Content = resendWait > 0 ? T($"重新发送（{resendWait} 秒）", $"Resend in {resendWait}s")
+            : T("重新发送", "Resend code");
+        MemberLogout.Visibility = MemberTools.Visibility = VisibilityOf(signedIn);
+        MemberEmailRow.IsEnabled = MemberCodeRow.IsEnabled = MemberQrRow.IsEnabled = MemberLogout.IsEnabled = canAct;
+        MemberRefreshProfile.IsEnabled = canAct;
+        MemberFiles.IsEnabled = MemberHostReady && phase == "LINKED" && !backendBusy;
+        RelayNodes.IsEnabled = RelayDirect.IsEnabled = canAct;
+        if (phase != "LINKED" || !MemberHostReady)
+        {
+            MemberRelayInfo.Text = !MemberHostReady ? T("本机后台暂不可用。", "The local service is unavailable.")
+                : phase == "ERROR" ? T("远程中继暂不可用。", "The remote relay is unavailable.")
+                : T("正在连接远程中继…", "Connecting to the remote relay…");
+        }
+        else if (nextRelayRefresh == default || MemberRelayInfo.Tag is not string node)
+            MemberRelayInfo.Text = T("远程中继已连接。", "Remote relay connected.");
+        else
+            MemberRelayInfo.Text = T($"远程中继已连接 · {node}", $"Remote relay connected · {node}");
+        if (!signedIn || phase != "LINKED") MemberRelayInfo.Tag = null;
+
+        var qr = qrPending ? memberStatus?.MemberQr : null;
+        if (qr != shownMemberQr)
+        {
+            shownMemberQr = qr;
+            MemberQrImage.SetContent(qr);
+        }
+        MemberQrFrame.Visibility = VisibilityOf(qr is not null);
+        MemberUserCode.Text = qrPending ? memberStatus?.MemberInfo ?? "" : "";
+        var hostError = !signedIn && memberAvailable && !backendBusy && !qrPending ? memberStatus?.MemberInfo : null;
+        SetMemberMessage(MemberFeedback, memberActionError ?? (hostError is null ? null : MemberError(hostError)));
+    }
+
+    private async Task RefreshMemberProfileAsync()
+    {
+        if (memberProfileLoading) return;
+        memberProfileRequested = memberProfileLoading = true;
+        var version = ++memberProfileVersion;
+        var id = memberStatus?.MemberId;
+        MemberRefreshProfile.Visibility = Visibility.Collapsed;
+        SetMemberMessage(MemberProfileFeedback, T("正在读取账号资料…", "Loading account details…"));
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new("memberAccount"));
+            if (version != memberProfileVersion) return;
+            if (!reply.Ok || id is null || Text(reply.Data, "memberId") != id)
+            {
+                ShowMemberProfileUnavailable();
+                return;
+            }
+            var email = Text(reply.Data, "email");
+            var username = Text(reply.Data, "username");
+            var plan = Text(reply.Data, "planTitle");
+            var name = string.IsNullOrWhiteSpace(username) ? email : username;
+            MemberIdentity.Text = name ?? "";
+            MemberIdentity.Visibility = VisibilityOf(!string.IsNullOrWhiteSpace(name));
+            MemberProfileEmail.Text = email ?? "";
+            MemberProfileEmail.Visibility = VisibilityOf(!string.IsNullOrWhiteSpace(email) && !string.Equals(name, email, StringComparison.OrdinalIgnoreCase));
+            MemberPlan.Text = string.IsNullOrWhiteSpace(plan) ? "" : T($"会员套餐 · {plan}", $"Membership plan · {plan}");
+            MemberPlan.Visibility = VisibilityOf(MemberPlan.Text.Length > 0);
+            var expiry = DateTimeOffset.TryParse(Text(reply.Data, "periodEnd"), CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var end) ? end.ToLocalTime().ToString("d", CultureInfo.CurrentCulture) : null;
+            MemberExpiry.Text = expiry is null ? "" : T($"会员有效期至 {expiry}", $"Membership valid until {expiry}");
+            MemberExpiry.Visibility = VisibilityOf(expiry is not null);
+            MemberProfile.Visibility = VisibilityOf(MemberIdentity.Text.Length > 0 || MemberPlan.Text.Length > 0 || expiry is not null);
+            SetMemberMessage(MemberProfileFeedback, null);
+        }
+        catch (Exception error) when (IsUnavailable(error) || error is InvalidOperationException)
+        {
+            if (version == memberProfileVersion) ShowMemberProfileUnavailable();
+        }
+        finally
+        {
+            if (version == memberProfileVersion)
+            {
+                memberProfileLoading = false;
+                MemberRefreshProfile.Visibility = VisibilityOf(MemberIsSignedIn);
+                RenderMembership();
+            }
+        }
+    }
+
+    private void ShowMemberProfileUnavailable() => SetMemberMessage(MemberProfileFeedback,
+        T("暂时无法读取账号资料，请刷新后重试。", "Account details are temporarily unavailable. Refresh to try again."));
+
+    private async void MemberRefreshProfile_Click(object sender, RoutedEventArgs e) => await RefreshMemberProfileAsync();
+
+    private async void MemberEmailSend_Click(object sender, RoutedEventArgs e) => await SendMemberEmailAsync();
+    private async void MemberCodeConfirm_Click(object sender, RoutedEventArgs e) => await ConfirmMemberEmailAsync();
+    private async void MemberQrStart_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("memberLogin"));
+    private async void MemberCancel_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("memberCancel"));
+
+    private async void MemberEmail_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SendMemberEmailAsync();
+    }
+
+    private async void MemberCode_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await ConfirmMemberEmailAsync();
+    }
+
+    private async Task SendMemberEmailAsync()
+    {
+        var email = MemberEmail.Text.Trim();
+        if (!MailAddress.TryCreate(email, out var address) || email != address.Address || !address.Host.Contains('.'))
+        {
+            SetMemberActionError(T("请输入正确的会员邮箱。", "Enter a valid member email address."));
+            MemberEmail.Focus();
+            return;
+        }
+        MemberCode.Clear();
+        await RunMemberActionAsync(new("memberEmailCode", Args: new JsonObject { ["email"] = email }));
+    }
+
+    private async Task ConfirmMemberEmailAsync()
+    {
+        var code = MemberCode.Text.Trim();
+        if (code.Length != 6 || code.Any(c => c is < '0' or > '9'))
+        {
+            SetMemberActionError(T("请输入 6 位数字验证码。", "Enter the 6-digit code."));
+            MemberCode.Focus();
+            return;
+        }
+        await RunMemberActionAsync(new("memberEmailConfirm", Args: new JsonObject { ["code"] = code }));
+    }
+
+    private async void MemberLogout_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(Window.GetWindow(this), T("确定要在这台电脑退出会员账号吗？", "Sign out of the member account on this PC?"),
+            T("退出登录", "Sign out"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+            await RunMemberActionAsync(new("memberLogout"));
+    }
+
+    private async Task RunMemberActionAsync(LinkRequest request)
+    {
+        if (!MemberCanAct) return;
+        memberAction = request.Operation;
+        memberActionError = null;
+        var relay = request.Operation == "relayDirectFix";
+        if (relay) SetMemberMessage(MemberRelayFeedback, T("正在写入直连路由…", "Applying direct routes…"));
+        RenderMembership();
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(request);
+            if (relay)
+            {
+                SetMemberMessage(MemberRelayFeedback, reply.Ok ? T("直连路由已生效。", "Direct routes applied.")
+                    : MemberError(reply.Error));
+                nextRelayRefresh = default;
+            }
+            else if (!reply.Ok) memberActionError = MemberError(reply.Error);
+            await RefreshAsync();
+        }
+        catch (Exception error) when (IsUnavailable(error))
+        {
+            var message = T("后台暂不可用，请稍后重试。", "The local service is unavailable. Try again shortly.");
+            if (relay) SetMemberMessage(MemberRelayFeedback, message);
+            else memberActionError = message;
+        }
+        finally
+        {
+            memberAction = null;
+            RenderMembership();
+            if (MemberCode.IsVisible && MemberCode.IsEnabled) MemberCode.Focus();
+            else if (request.Operation == "memberCancel" && MemberEmail.IsVisible && MemberEmail.IsEnabled) MemberEmail.Focus();
+        }
+    }
+
+    private void SetMemberActionError(string message)
+    {
+        memberActionError = message;
+        SetMemberMessage(MemberFeedback, message);
+    }
+
+    private static string MemberError(string? message) => message switch
+    {
+        "会员登录暂不可用" => T(message, "Member sign-in is temporarily unavailable."),
+        "会员授权未完成或已过期" => T(message, "Authorization expired or was not approved. Sign in again."),
+        "会员登录已过期，请重新登录" => T(message, "Your sign-in has expired. Sign in again."),
+        "该邮箱未注册会员" => T(message, "This email is not registered to a member account."),
+        "账号已被停用" => T(message, "This account has been disabled."),
+        "需开通会员后才能连接" => T(message, "An active membership is required."),
+        "设备数量已达上限" => T(message, "The account has reached its device limit."),
+        "操作太频繁，请稍后再试" => T(message, "Too many attempts. Try again shortly."),
+        "验证码已过期，请重新发送" => T(message, "This code has expired. Request a new one."),
+        "验证码错误或已过期" => T(message, "This code is incorrect or has expired."),
+        "验证码发送失败，请稍后重试" => T(message, "The code could not be sent. Try again shortly."),
+        "验证未完成，请重试" => T(message, "Verification did not finish. Try again."),
+        _ => !En && !string.IsNullOrWhiteSpace(message) ? message : T("操作未完成，请重试。", "The request did not finish. Try again."),
+    };
+
+    private void MemberFiles_Click(object sender, RoutedEventArgs e) =>
+        new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
+
+    private void RelayNodes_Click(object sender, RoutedEventArgs e)
+    {
+        new RelayNodesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
+        nextRelayRefresh = default;
+    }
+
+    private async void RelayDirect_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("relayDirectFix"));
+
+    private async Task RefreshMemberRelayAsync(string? id)
+    {
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new("relayNodes"));
+            if (Tabs.SelectedItem == Member && MemberIsSignedIn && memberStatus?.MemberId == id &&
+                memberStatus?.MemberState == "LINKED" && reply.Ok)
+            {
+                var route = RelayNodesWindow.Connected(reply.Data);
+                MemberRelayInfo.Tag = route is null ? null : RelayNodesWindow.NodeLabel(route, En);
+                RenderMembership();
+            }
+        }
+        catch (Exception error) when (IsUnavailable(error)) { }
+    }
+
+    private static Visibility VisibilityOf(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private static void SetMemberMessage(TextBlock target, string? message)
+    {
+        target.Text = message ?? "";
+        target.Visibility = VisibilityOf(target.Text.Length > 0);
+    }
+}
