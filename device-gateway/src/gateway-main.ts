@@ -98,6 +98,7 @@ import { bindingFor } from './bindings.js';
 import { acsHandoff } from './phone-api.js';
 import { AgentSessionAccess, type AgentUpstream } from './agent-sessions.js';
 import { ChildMessagesAccess } from './child-messages.js';
+import { SessionSync } from './session-sync.js';
 import { WorkHandoffAccess } from './work-handoffs.js';
 import { CliSupervisor } from './cli-supervisor.js';
 import { CommercialAccess } from './commercial.js';
@@ -1093,6 +1094,52 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     })
     : undefined;
   if (member !== undefined) ctx.member = member;
+  // Encrypted session-blob mirror (PAC-003): ACS-side sessions visible to
+  // paired devices are serialized into a sealed envelope and PUT as one
+  // blob per session — changed sessions only, 60s flush.
+  if (member !== undefined && acs !== undefined) {
+    const syncDevice = { id: 'session-sync-owner',
+      label: 'Session sync owner' } as Device;
+    ctx.sessionSync = new SessionSync({
+      member, file: join(opts.dataDir, 'session-sync.json'),
+      sessionsSource: async () => {
+        const sids = new Set<string>();
+        for (const d of store.list<Device>('device')) {
+          for (const sid of (d.sessions ?? [])) sids.add(sid);
+        }
+        const out: { id: string; stamp: string }[] = [];
+        for (const sid of sids) {
+          try {
+            const sum = await acs.callJson(syncDevice, 'GET',
+              `/api/v2/sessions/${sid}/summary`, undefined, undefined) as JsonObject;
+            out.push({ id: sid, stamp: JSON.stringify(sum ?? {}) });
+          } catch { /* session gone upstream → it just stops syncing */ }
+        }
+        return out;
+      },
+      envelopeBuilder: async (sid) => {
+        const summary = await acs.callJson(syncDevice, 'GET',
+          `/api/v2/sessions/${sid}/summary`, undefined, undefined) as JsonObject;
+        const messages: JsonObject[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < 50; page++) {
+          const p = await acs.callJson(syncDevice, 'GET',
+            `/api/v2/sessions/${sid}/messages?limit=200`
+            + (cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`),
+            undefined, undefined) as JsonObject;
+          const items = Array.isArray(p?.items) ? p.items : [];
+          for (const item of items.reverse()) messages.unshift(item as JsonObject);
+          if (p?.hasOlder !== true || typeof p?.beforeCursor !== 'string') break;
+          cursor = p.beforeCursor;
+          if (page === 49) throw new Error('session exceeds export bound');
+        }
+        return { schemaVersion: 1, sessionId: sid, exportedAt: new Date().toISOString(),
+          sourceDevice: host.id, sessionTitle: summary?.title ?? null,
+          sessionMeta: summary ?? null, messages };
+      },
+    });
+    ctx.sessionSync.start();
+  }
   if (member && localPi) ctx.localPiModel = localPiModel(member, opts.ownerClientToken);
   if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
   if (member && process.platform === 'win32' && windowsCloudOrigin) ctx.windowsMemberAccount = true;

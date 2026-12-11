@@ -528,6 +528,8 @@ export interface GatewayContext {
     resolve(proposalId: string, approve: boolean): Promise<JsonObject>;
   };
   member?: import('./member-enrollment.js').MemberEnrollment;
+  /** Encrypted session-blob mirror (PAC-003) — undefined without member+ACS. */
+  sessionSync?: import('./session-sync.js').SessionSync;
   localPiModel?: ReturnType<typeof import('./hosted-pi-model.js').localPiModel>;
   guiMemberAccess?: boolean;
   windowsMemberAccount?: boolean;
