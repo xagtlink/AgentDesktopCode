@@ -31,6 +31,17 @@ function owned(value, registered) {
   return value === registered || /\/(?:\.agent-gateway|device-gateway|Contents\/Resources)\/hooks\/agent_pre_tool\.(py|mjs)\b/.test(value);
 }
 
+// The global hook registry is shared across installations. Never adopt a
+// Beta command during migration or remove it when editing the standard app.
+const betaResource = /\/xagt link Beta\.app\/Contents\/Resources\/|\/Steercrew\/Agent Link Beta\/hooks\//i;
+function betaRegistration(data, rec) {
+  const peer = value => typeof value === 'string' && betaResource.test(value)
+    && /\/hooks\/agent_pre_tool\.(py|mjs)\b/.test(value);
+  return peer(rec?.command) || Object.values(data.hooks ?? {}).some(groups =>
+    Array.isArray(groups) && groups.some(group => Array.isArray(group?.hooks)
+      && group.hooks.some(item => peer(item?.command))));
+}
+
 function readObject(path, migrating = false) {
   let bytes;
   try { bytes = readFileSync(path, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return {}; throw err; }
@@ -105,6 +116,7 @@ function migrate() {
       // With no recorded intent, inspect only files that reference a Link hook.
       if (!rec && (!existsSync(file) || !owned(readFileSync(file, 'utf8')))) continue;
       const data = readObject(file, true);
+      if (betaRegistration(data, rec)) continue;
       const remove = rec && (rec.enabled === false || ['protocol', 'off'].includes(rec.channel));
       const action = remove ? 'remove' : rec?.enabled ? 'install' : 'migrate';
       const changed = editSettings(agent, data, rec?.command, action);
@@ -118,7 +130,7 @@ function migrate() {
   }
   for (const agent of ['claude-desktop', 'codex-desktop']) {
     const rec = intents[agent];
-    if (rec?.enabled && owned(rec.command, rec.command) && rec.command !== command(agent)) {
+    if (rec?.enabled && !betaRegistration({}, rec) && owned(rec.command, rec.command) && rec.command !== command(agent)) {
       stage();
       intents[agent] = { ...rec, command: command(agent) };
       save(intentFile, intents);
@@ -135,6 +147,14 @@ function run(args) {
   const agents = values.agents?.split(',').map(s => s.trim()) ?? Object.keys(settings).filter(a => existsSync(dirname(join(home, settings[a]))));
   if (!agents.every(a => Object.hasOwn(settings, a))) throw new Error('Unknown agent');
   if (!['hook','protocol','off'].includes(values.channel)) throw new Error('Unknown hook channel');
+  // Preflight under the same installer lock, before staging files or writing
+  // the shared approval pointer. A mixed registration needs manual review.
+  const intents = readObject(intentFile);
+  for (const agent of agents) {
+    if (betaRegistration(readObject(join(home, settings[agent]), true), intents[agent])) {
+      throw new Error('Hook registration is managed by xagt link Beta');
+    }
+  }
   const install = !values.uninstall && values.channel === 'hook';
   if (install) {
     const port = Number(values.port);
@@ -144,7 +164,6 @@ function run(args) {
     stage();
     save(join(root, 'hooks.json'), { port, tokenFile: resolve(values['token-file']) });
   }
-  const intents = readObject(intentFile);
   for (const agent of agents) {
     const path = join(home, settings[agent]);
     const data = readObject(path);
@@ -156,6 +175,9 @@ function run(args) {
 }
 
 try {
+  if (betaResource.test(script) || betaResource.test(process.execPath)) {
+    throw new Error('Global hook registration is read-only in xagt link Beta');
+  }
   const args = process.argv.slice(2);
   if (process.platform === 'darwin' && args[0] !== '--locked') {
     mkdirSync(root, { recursive: true, mode: 0o700 });
