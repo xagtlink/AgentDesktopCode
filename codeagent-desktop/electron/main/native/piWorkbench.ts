@@ -1,10 +1,8 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import {desktopHost} from './piHost';
-import type {PiActivity} from '../../shared/piWorkbench';
+import type {PiActivity,PiOptions,PiSelection} from '../../shared/piWorkbench';
 import {randomUUID} from 'node:crypto';
-import {readFile, rm} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import { NativeTaskEventClient } from '../transport/nativeTaskEvents';
 import type { PiAction, PiPush } from '../../shared/piWorkbench';
 import type { LinkOperations } from '../link/operations';
@@ -64,16 +62,50 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null, ops:LinkOpera
     if(choice.canceled||!choice.filePaths.length)return null;
     return json('desktop-projects',{path:choice.filePaths[0]});
   });
-  handle('create',async(project,text,key)=>{
+  async function options(projectId:string):Promise<PiOptions>{
+    const identity=await json('identity');
+    if(store && identity.storeId!==store)throw Error('STORE_IDENTITY_CHANGED');
+    store=id(identity.storeId);
+    const pre=await json('task-preflights',{projectId,engineId:'sage-pi'});
+    const cc=pre.ccSwitch?.version===1?pre.ccSwitch:undefined;
+    const models:PiOptions['models']=[];
+    const safe=(v:unknown)=>typeof v==='string' && /^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,159}$/.test(v);
+    if(cc?.state==='ready' && Array.isArray(pre.models))for(const m of pre.models.slice(0,1024)){
+      if(m?.source!=='cc-switch'||!safe(m.providerName)||!safe(m.upstreamId)||!safe(m.providerRef)||
+         !/^cc-[a-f0-9]{24}$/.test(m.modelRef))continue;
+      models.push({providerName:m.providerName,providerRef:m.providerRef,modelRef:m.modelRef,upstreamId:m.upstreamId,
+        efforts:Array.isArray(m.efforts)?m.efforts.filter((v:string)=>['off','minimal','low','medium','high','xhigh'].includes(v)):[]});
+    }
+    return {storeId:store,optionsRevision:id(pre.optionsRevision),source:['member','environment','custom'].includes(pre.models?.[0]?.source)?pre.models[0].source:'unknown',
+      state:['ready','empty','unavailable','disabled'].includes(cc?.state)?cc.state:'legacy',
+      reason:['source','missing','empty','cli-only','no-models','unsupported','read'].includes(cc?.reason)?cc.reason:'',models};
+  }
+  handle('model-options',project=>options(id(project)));
+  handle('create',async(project,text,key,selection?:PiSelection)=>{
     if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('请输入 16 KiB 以内的任务说明');
     const projectId=id(project),requestKey=id(key);
+    if(selection!==undefined){
+      if(!selection||typeof selection!=='object'||Object.keys(selection).some(k=>!['storeId','optionsRevision','modelRef','effort'].includes(k))
+        ||!/^cc-[a-f0-9]{24}$/.test(id(selection.modelRef))||!id(selection.optionsRevision)
+        ||(selection.effort!==undefined&&!id(selection.effort)))throw Error('INVALID_REQUEST');
+      if(id(selection.storeId)!==store)throw Error('STORE_IDENTITY_CHANGED');
+    }
     // Recover the original creation even if HEAD changed after a lost response.
     try{const prior=await json('task-requests/'+requestKey);
-      if(prior.request.projectId!==projectId||prior.request.instruction!==text)throw Error('IDEMPOTENCY_CONFLICT');
+      if(prior.request.projectId!==projectId||prior.request.instruction!==text||
+        prior.request.model!==selection?.modelRef||prior.request.effort!==selection?.effort||
+        (selection&&prior.request.optionsRevision!==selection.optionsRevision))throw Error('IDEMPOTENCY_CONFLICT');
       return {taskId:prior.taskId};
     }catch(e){if(!(e instanceof Error)||!e.message.includes('REQUEST_NOT_FOUND'))throw e;}
-    const preflight=await json('task-preflights',{projectId,engineId:'sage-pi'});
-    const op=await json('tasks',{projectId,engineId:'sage-pi',requestKey,instruction:text,optionsRevision:preflight.optionsRevision});
+    const preflight=await options(projectId);
+    if(selection){
+      if(preflight.state==='legacy')throw Error('PI_REJECTED CC_UNSUPPORTED');
+      if(preflight.optionsRevision!==selection.optionsRevision)throw Error('PI_REJECTED PREFLIGHT_CHANGED');
+      const model=preflight.models.find(m=>m.modelRef===selection.modelRef);
+      if(!model)throw Error('PI_REJECTED MODEL_REF_UNKNOWN');
+      if(selection.effort&&!model.efforts.includes(selection.effort))throw Error('PI_REJECTED MODEL_EFFORT_UNSUPPORTED');
+    }
+    const op=await json('tasks',{projectId,engineId:'sage-pi',requestKey,instruction:text,optionsRevision:selection?.optionsRevision??preflight.optionsRevision,model:selection?.modelRef,effort:selection?.effort});
     return {taskId:op.taskId};
   });
   handle('list',async(cursor)=>{
@@ -106,17 +138,18 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null, ops:LinkOpera
   handle('model-preset-save',value=>ops.piModelPresetSave(value));
   handle('model-preset-delete',value=>ops.piModelPresetDelete(value));
   handle('model-select',async(choice)=>{
-    await ops.piModelSelect(choice);
-    // The spawned desktop pi holds its model in process env — retire it so the
-    // next connect() respawns with the newly selected binding.
+    if(argument('--pi-url')||process.env.SAGE_PI_URL)throw Error('请在外部 Pi 实例管理默认来源。');
+    const operationId=randomUUID();
+    const lease=await json('update-reservation',{operationId});
+    if(lease.state!=='held')throw Error('当前 Pi 仍有运行中或未释放的任务，请结束后再切换。');
     try{
-      const state=process.env.SAGE_PI_DESKTOP_STATE||join(homedir(),'.sage-pi','desktop');
-      const card=JSON.parse(await readFile(join(state,'endpoint.json'),'utf8'));
-      if(typeof card.pid==='number'&&Number.isInteger(card.pid)&&card.pid>0)try{process.kill(card.pid);}catch{/* already gone */}
-      await rm(join(state,'endpoint.json'),{force:true});
-    }catch{/* No running desktop pi to retire. */}
-    host.invalidate();
-    return true;
+      if((await json('identity')).desktopVersion!==1)throw Error('请先升级桌面 Pi 运行时。');
+      await ops.piModelSelect(choice);
+      await json('desktop-retire',{operationId});
+      host.invalidate();
+      await delay(300);
+      return true;
+    }catch(e){await json('update-reservation/release',{operationId}).catch(()=>{});throw e;}
   });
   handle('snapshot',(task)=>json('tasks/'+id(task)+'/workbench-view'));
   const client=randomUUID();

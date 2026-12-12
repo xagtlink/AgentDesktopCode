@@ -12,7 +12,14 @@ export interface BrowserLocation {execution?:'local'|'aio';environmentId?:string
 export interface SurfaceInfo extends BrowserLocation {kind:SurfaceKind;session:string;epoch:string;owner:'human'|'pi';mine:boolean;title:string;allowInput:boolean}
 export interface SurfaceObservation extends SurfaceInfo {observation?:string;url?:string;text?:string;elements?:{id:string;role:string;label:string;actionable?:boolean}[]}
 export interface SurfaceAction {kind:SurfaceKind;action:'open'|'close'|'observe'|'click'|'fill'|'point'|'take'|'give';execution?:'local'|'aio';previewDir?:string;session?:string;epoch?:string;observation?:string;url?:string;target?:WindowTarget;allowInput?:boolean;turn:string;element?:string;text?:string;x?:number;y?:number}
+export interface PiSelection {storeId:string;optionsRevision:string;modelRef:string;effort?:string}
+export interface PiOptions {
+  storeId:string; optionsRevision:string; state:string; reason:string; source:string;
+  models:Array<{providerRef:string;providerName:string;modelRef:string;upstreamId:string;efforts:string[]}>;
+}
 export interface PiView extends PiGuard {
+  binding?:{source:string;providerName?:string;modelRef:string;configuredModel:string;actualModel?:string;actualEffort?:string;state:string};
+  heldTurns?:Array<{requestKey:string;text:string}>;
   recentTools?:PiActivity[];canStop?:boolean;queuedTurns?:{requestKey:string;text:string}[];
   supportsSurfaces?:boolean;
   taskId:string; storeId:string; projectId:string; segmentId:string; goal:string; state:string; model:string; reason?:string;
@@ -39,7 +46,8 @@ export interface PiApi {
   frames(task:string,session:string|null):Promise<void>;
   onFrame(cb:(frame:{task:string;session:string;jpeg?:string;closed?:boolean})=>void):()=>void;
   selectProject():Promise<PiProject|null>;
-  createTask(project:string,text:string,request:string):Promise<{taskId:string}>;
+  modelOptions(project:string):Promise<PiOptions>;
+  createTask(project:string,text:string,request:string,selection?:PiSelection):Promise<{taskId:string}>;
   onDirectory(callback:()=>void):()=>void;
   list(cursor?:string):Promise<{storeId:string;selected?:string;items:PiTaskSummary[];pending?:PiTaskSummary[];nextCursor?:string|null}>;
   snapshot(taskId:string):Promise<PiView>;
