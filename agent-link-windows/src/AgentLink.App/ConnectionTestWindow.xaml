@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Background="{DynamicResource LinkSurface}" Foreground="{DynamicResource LinkText}"
         FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" FontSize="14"
-        Width="812" Height="676" MinWidth="720" MinHeight="440"
+        Width="856" Height="808" MinWidth="720" MinHeight="440"
         WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
     <Window.Resources>
         <Style x:Key="Card" TargetType="Border">
@@ -87,6 +87,17 @@
                     <StackPanel x:Name="Rows"/>
                 </Border>
                 <TextBlock x:Name="Legend" Style="{StaticResource Hint}" Margin="2,8,2,0"/>
+                <Border Style="{StaticResource Card}" Padding="15,11" Margin="0,12,0,0">
+                    <DockPanel>
+                        <Button x:Name="Optimize" DockPanel.Dock="Right" IsEnabled="False" Click="Optimize_Click"
+                                Margin="14,0,0,0" VerticalAlignment="Center"/>
+                        <StackPanel>
+                            <TextBlock x:Name="VergeTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="VergeNote" Style="{StaticResource Hint}" Margin="0,5,0,0"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
                 <Border Background="{DynamicResource LinkResumeSurface}" BorderBrush="{DynamicResource LinkResumeStroke}"
                         BorderThickness="1" CornerRadius="10" Padding="15,11" Margin="0,14,0,0">
                     <StackPanel>

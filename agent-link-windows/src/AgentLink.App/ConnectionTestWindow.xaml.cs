@@ -11,11 +11,14 @@ internal partial class ConnectionTestWindow : Window
     private CancellationTokenSource? running;
     private string? report;
     private string? last;
+    private DirectPlan? plan;
+    private bool changing;
     internal static string Label => T("连接测试", "Connection test");
 
     internal ConnectionTestWindow()
     {
         InitializeComponent();
+        MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 30);
         LinkTheme.Apply(Resources);
         Title = Label + " · Beta";
         Heading.Text = Label;
@@ -24,10 +27,11 @@ internal partial class ConnectionTestWindow : Window
         RelayTitle.Text = T("电脑到中继节点", "PC to relay");
         Legend.Text = T("建连包含 DNS、TCP、TLS 和 WebSocket 握手。往返取三次 PING 的中位数，越低越好。",
             "Setup includes DNS, TCP, TLS and the WebSocket upgrade. RTT is the median of three pings. Lower is better.");
-        Note.Text = T("仅测试本机，不代表手机全程延迟。不会切换节点或修改路由。",
-            "This tests the PC only, not the full phone path. No routes or nodes are changed.");
+        Note.Text = T("仅测电脑到节点的延迟。测速不改配置，优化前可预览规则。",
+            "PC to relay only. Tests are read-only. Review the rules before applying.");
         Copy.Content = T("复制结果", "Copy results");
         Closed += (_, _) => running?.Cancel();
+        Closing += (_, e) => e.Cancel = changing;
         Loaded += async (_, _) => await RunAsync();
     }
 
@@ -39,17 +43,23 @@ internal partial class ConnectionTestWindow : Window
 
     private async Task RunAsync()
     {
+        if (changing || running != null) return;
         using var source = new CancellationTokenSource();
         var token = source.Token;
         running = source;
         report = null;
         Copy.IsEnabled = false;
+        Optimize.IsEnabled = false;
+        Optimize.Content = T("查看优化", "Review");
+        plan = null;
+        VergeTitle.Text = T("Clash Verge · 检查中", "Checking Clash Verge");
+        VergeNote.Text = T("比较直连与默认路径，检查当前配置。", "Comparing direct and default routes against the active profile.");
         Run.Content = T("取消测试", "Cancel");
         Progress.Text = T("正在检查本机和 Beta 节点…", "Checking this PC and Beta nodes…");
         Lan.Text = Tail.Text = Service.Text = "…";
         EnvironmentNote.Text = T("正在检查 VPN / TUN、系统代理和手机监听端口…",
             "Checking VPN / TUN, system proxy and the phone listener…");
-        Summary.Text = T("正在比较两条网络路径", "Comparing network paths");
+        Summary.Text = T("正在比较三条网络路径", "Comparing three network paths");
         Advice.Text = T("默认网络可能经过 VPN。系统代理仅供对照。", "The default path may use a VPN. The proxy is a comparison only.");
         Previous.Text = last;
         Previous.Visibility = last == null ? Visibility.Collapsed : Visibility.Visible;
@@ -59,8 +69,8 @@ internal partial class ConnectionTestWindow : Window
         {
             var localTask = Task.Run(() => LocalConnection.ReadAsync(token), token);
             var readyTask = Task.Run(() => ReadyAsync(token), token);
-            var probes = (from site in Enum.GetValues<Site>() from proxy in new[] { false, true }
-                          select Task.Run(() => MeasureAsync(site, proxy, token), token)).ToList();
+            var probes = (from site in Enum.GetValues<Site>() from path in Enum.GetValues<Route>()
+                          select Task.Run(() => MeasureAsync(site, path, token), token)).ToList();
             var local = await localTask;
             token.ThrowIfCancellationRequested();
             ShowLocal(local);
@@ -71,13 +81,15 @@ internal partial class ConnectionTestWindow : Window
                 results.Add(await completed);
                 token.ThrowIfCancellationRequested();
                 DrawRows(results);
-                Progress.Text = T($"正在检查中继路径 · {results.Count}/4", $"Checking relay paths · {results.Count}/4");
+                Progress.Text = T($"正在检查中继路径 · {results.Count}/6", $"Checking relay paths · {results.Count}/6");
             }
             var ready = await readyTask;
+            plan = await Task.Run(() => VergeOptimizer.PreviewAsync(results, token), token);
             token.ThrowIfCancellationRequested();
             Service.Text = ready ? T("服务就绪", "Ready") : T("未确认就绪", "Not ready or unreachable");
             Service.SetResourceReference(ForegroundProperty, ready ? "LinkReady" : "LinkWarn");
             Complete(results, ready, local);
+            ShowPlan(results);
         }
         catch (OperationCanceledException) { Incomplete(T("已取消测试", "Test cancelled")); }
         catch (Exception)
@@ -100,6 +112,8 @@ internal partial class ConnectionTestWindow : Window
         Advice.Text = T("本轮不参与比较。", "This run is excluded from comparisons.");
         EnvironmentNote.Text = "";
         Lan.Text = Tail.Text = Service.Text = "—";
+        VergeTitle.Text = "Clash Verge";
+        VergeNote.Text = reason;
         DrawRows([], stopped: true);
     }
 
@@ -121,12 +135,17 @@ internal partial class ConnectionTestWindow : Window
     }
 
     private static string Region(Site site) => site == Site.HongKong ? T("香港", "Hong Kong") : T("德国", "Germany");
-    private static string PathName(bool proxy, bool tunnel) => proxy ? T("系统代理", "System proxy") :
-        tunnel ? T("默认 · 隧道", "Default · tunnel") : T("默认网络", "Default");
+    private static string PathName(Route path, bool tunnel) => path switch
+    {
+        Route.Proxy => T("系统代理", "System proxy"),
+        Route.Physical => T("物理网卡直连", "Physical NIC"),
+        _ => tunnel ? T("默认 · TUN", "Default · TUN") : T("默认网络", "Default")
+    };
     private static string Ms(int? ms) => ms is int value ? $"{value} ms" : "—";
     private static string ErrorText(Failure error) => error switch
     {
         Failure.NoProxy => T("无适用代理", "No proxy"),
+        Failure.NoAdapter => T("网卡不明确", "No unique NIC"),
         Failure.Dns => T("DNS 失败", "DNS failed"),
         Failure.Tcp => T("TCP 失败", "TCP failed"),
         Failure.Tls => T("TLS 失败", "TLS failed"),
@@ -141,22 +160,22 @@ internal partial class ConnectionTestWindow : Window
         Rows.Children.Clear();
         AddRow([T("节点", "Node"), T("路径", "Path"), T("建连", "Setup"), T("往返采样 (ms)", "Samples (ms)"), T("中位数", "Median")], true);
         foreach (var site in Enum.GetValues<Site>())
-        foreach (var proxy in new[] { false, true })
+        foreach (var path in Enum.GetValues<Route>())
         {
-            var result = results.Find(r => r.Site == site && r.Proxy == proxy);
+            var result = results.Find(r => r.Site == site && r.Path == path);
             var label = result == null ? (stopped ? "—" : "…") :
                 result.Median.HasValue ? Ms(result.Median) : ErrorText(result.Error);
             var values = result?.Samples is { Length: > 0 } samples ? string.Join("  /  ", samples) : "—";
             var style = result == null || result.Error == Failure.NoProxy ? "LinkSecondary" :
                 result.Error == Failure.None ? "LinkReady" : "LinkWarn";
-            AddRow([$"{Region(site)} · {Endpoint(site).Port}", PathName(proxy, result?.Tunnel == true), Ms(result?.ConnectMs), values, label], false, style);
+            AddRow([$"{Region(site)} · {Endpoint(site).Port}", PathName(path, result?.Tunnel == true), Ms(result?.ConnectMs), values, label], false, style);
             ((Border)Rows.Children[^1]).ToolTip = Endpoint(site).ToString();
         }
     }
 
     private void AddRow(string[] cells, bool header, string color = "LinkSecondary")
     {
-        var grid = new Grid { Margin = new Thickness(16, 8, 10, 8) };
+        var grid = new Grid { Margin = new Thickness(16, 6, 10, 6) };
         foreach (var weight in new[] { 1.05, 1.35, 1.05, 2.0, 1.1 })
             grid.ColumnDefinitions.Add(new() { Width = new GridLength(weight, GridUnitType.Star) });
         for (int i = 0; i < cells.Length; i++)
@@ -177,8 +196,8 @@ internal partial class ConnectionTestWindow : Window
         var now = DateTime.Now;
         Progress.Text = T($"测试完成 · {now:HH:mm:ss}", $"Completed · {now:HH:mm:ss}");
         var best = Preferred(results);
-        var defaults = results.Where(r => !r.Proxy).OrderBy(r => r.Site).ToList();
-        var quickestProxy = results.Where(r => r.Proxy && r.Median != null).OrderBy(r => r.Median).FirstOrDefault();
+        var defaults = results.Where(r => r.Path == Route.Default).OrderBy(r => r.Site).ToList();
+        var quickestProxy = results.Where(r => r.Path == Route.Proxy && r.Median != null).OrderBy(r => r.Median).FirstOrDefault();
         var close = defaults[0].Median is int hk && defaults[1].Median is int de && Similar(hk, de);
         Summary.Text = best == null ? T("默认网络未能完成中继测试", "No default path completed the relay test") :
             close ? T("默认网络下两地延迟接近，建议保留当前节点", "Similar latency on the default paths. Keep the current node.")
@@ -194,19 +213,83 @@ internal partial class ConnectionTestWindow : Window
         if (quickestProxy?.Median is int proxyMs && (best?.Median is not int bestMs || (proxyMs < bestMs && !Similar(proxyMs, bestMs))))
             tips.Add(T($"系统代理下{Region(quickestProxy.Site)}为 {Ms(quickestProxy.Median)}，不会自动启用。",
                 $"Proxy to {Region(quickestProxy.Site)} measured {Ms(quickestProxy.Median)}. It is not enabled automatically."));
-        if (defaults.Any(r => r.Tunnel) || local.Tunnel)
+        if (plan is not { Sites.Length: > 0 } && (defaults.Any(r => r.Tunnel) || local.Tunnel))
             tips.Add(T("可切换 VPN 线路后重测，比较默认网络的结果。", "Retry with another VPN route and compare the default paths."));
         if (defaults.Any(r => r.Error != Failure.None))
             tips.Add(T("检查网络是否允许香港 9443 和德国 443 的 WSS 连接。", "Check WSS access to port 9443 in Hong Kong and 443 in Germany."));
         Advice.Text = string.Join(" ", tips);
-        var formatted = results.OrderBy(r => r.Site).ThenBy(r => r.Proxy).Select(r =>
-            $"{Region(r.Site)} {Endpoint(r.Site).Authority} · {PathName(r.Proxy,r.Tunnel)} · {Ms(r.ConnectMs)} · [{string.Join(", ",r.Samples ?? [])}] · " +
+        var formatted = results.OrderBy(r => r.Site).ThenBy(r => r.Path).Select(r =>
+            $"{Region(r.Site)} {Endpoint(r.Site).Authority} · {PathName(r.Path,r.Tunnel)} · {Ms(r.ConnectMs)} · [{string.Join(", ",r.Samples ?? [])}] · " +
             (r.Median.HasValue ? Ms(r.Median) : ErrorText(r.Error)));
         report = string.Join(Environment.NewLine, new[] { $"Beta · {now:yyyy-MM-dd HH:mm:ss}", $"{LanTitle.Text} {Lan.Text} · Tailscale {Tail.Text} · {ApiTitle.Text} {Service.Text}",
             EnvironmentNote.Text, T("节点 · 路径 · 建连 · 采样 (ms) · 中位数", "Node · Route · Setup · Samples (ms) · Median") }
             .Concat(formatted).Append(Summary.Text).Append(Advice.Text));
         last = T($"上次默认网络 · {now:HH:mm:ss}  ", $"Previous default paths · {now:HH:mm:ss}  ") +
             string.Join("     ", defaults.Select(r => $"{Region(r.Site)} {Ms(r.Median)}"));
+    }
+
+    private void ShowPlan(List<Result> results)
+    {
+        VergeTitle.Text = "Clash Verge";
+        if (plan == null)
+        {
+            VergeNote.Text = T("未确认可安全修改的规则配置。请检查 Clash Verge 规则模式、本地控制器和当前订阅。",
+                "No verified profile. Check Clash Verge rule mode, the local controller and the active subscription.");
+            return;
+        }
+        if (plan.Sites.Length == 0)
+        {
+            VergeNote.Text = T("没有测到明显更快的直连路径，建议保留原配置。",
+                "No clear improvement from direct access. Keep the current profile.");
+            return;
+        }
+        var names = string.Join(" / ", plan.Sites.Select(Region));
+        VergeTitle.Text += " · " + (plan.Active ? T("直连规则已生效", "DIRECT rules active") :
+            plan.Restore ? T("可恢复原规则", "Restore available") : T("建议直连", "Direct recommended")) + " · " + names;
+        Optimize.Content = plan.Restore ? T("恢复原配置…", "Restore…") : T("预览并优化…", "Review & apply…");
+        Optimize.IsEnabled = true;
+        int? After(Site site) => plan.Active
+            ? results.Single(r => r.Site == site && r.Path == Route.Default).Median : plan.Physical[(int)site];
+        var comparison = string.Join("     ", plan.Sites.Select(s =>
+            $"{Region(s)} {Ms(plan.Before[(int)s])} → {Ms(After(s))}"));
+        VergeNote.Text = (plan.Active ? T("优化前 → 当前", "Before → now") :
+            T("默认与物理直连对比", "Default vs direct")) + "    " + comparison;
+        if (plan.Active && results.Any(r => r.Tunnel))
+            VergeNote.Text += T("。流量进入 TUN 后按域名直连。", ". TUN routes these domains DIRECT.");
+        report += Environment.NewLine + VergeTitle.Text + Environment.NewLine + VergeNote.Text + Environment.NewLine + plan.Preview;
+    }
+
+    private async void Optimize_Click(object sender, RoutedEventArgs e)
+    {
+        if (plan is not { Sites.Length: > 0 } selected || changing || running != null) return;
+        var title = selected.Restore ? T("恢复 Clash Verge 规则", "Restore Clash Verge rules") :
+            T("为 Beta 域名启用直连", "Use DIRECT for Beta domains");
+        var action = selected.Restore
+            ? T("移除以下规则并恢复当前订阅原有的规则扩展。", "Remove these rules and restore the original profile rules.")
+            : T("备份当前订阅的规则扩展，再将以下规则加到最前面。验证失败时会尝试恢复。", "Back up the profile rules and prepend these entries. A failed check triggers a rollback attempt.");
+        var scope = T("匹配所有应用对上述域名的访问。德国域名也用于 Beta 登录。将重载 Clash 配置，现有连接可能需要重连。不会更换代理节点或写入 Windows 路由。",
+            "Applies to these domains in all apps. Germany also hosts Beta sign-in. Clash will reload. Existing connections may need to reconnect. Proxy selection and Windows routes are left alone.");
+        if (MessageBox.Show(this, action + "\n\n" + selected.Preview + "\n\n" + scope, title,
+            MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        changing = true;
+        Optimize.IsEnabled = Run.IsEnabled = Copy.IsEnabled = false;
+        Progress.Text = T("正在更新并核对 Clash 规则，请稍候…", "Updating and checking Clash rules…");
+        DirectOutcome outcome;
+        try { outcome = await Task.Run(() => VergeOptimizer.ChangeAsync(selected)); }
+        catch (Exception) { outcome = DirectOutcome.Changed; }
+        finally { changing = false; Run.IsEnabled = true; }
+        if (outcome is not (DirectOutcome.Applied or DirectOutcome.Restored))
+        {
+            var error = outcome switch
+            {
+                DirectOutcome.RecoveryRequired => T("未能确认恢复结果。已保留备份，请检查 Clash Verge 当前规则。",
+                    "Recovery could not be confirmed. The backup was kept. Check the active rules in Clash Verge."),
+                DirectOutcome.RolledBack => T("本次验证失败，已撤销本次更改。", "Verification failed. This change was rolled back."),
+                _ => T("配置有变动或当前无法更新，请重新检查。", "The profile changed or could not be updated. Review it again.")
+            };
+            MessageBox.Show(this, error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        await RunAsync();
     }
 
     private void Copy_Click(object sender, RoutedEventArgs e)
