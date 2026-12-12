@@ -28,6 +28,10 @@ For a Windows Host launched with a configured local ACS, set `DEVICE_GATEWAY_ACS
 
 ## Windows connection test
 
+[Windows VPN 分流与连接测试指南（中文）](docs/vpn-routing.zh-CN.md)
+
+**VPN 规则** lists six clients. Verge and Party can apply a verified plan after confirmation. FlClash, Clash Nyanpasu and v2rayN use a profile script, merge YAML and routing JSON respectively. Hiddify requires an existing routing JSON export because importing a new list replaces saved rules. Link creates a new file and keeps the source intact. Import and enable the new rules in the client, then use **返回并重测**. Detection alone never changes a profile.
+
 Open **连接手机 → 连接测试** or **会员信息 → 连接测试**. Both entries work while signed out. Opening the dialog starts a read-only check against the public **Beta** endpoints even in a standard build. It does not sign in, assign a relay, edit the VPN, or add persistent routes. The member-only **中继节点与测速** window continues to show the signed-in account's eligible nodes.
 
 The test checks the local phone listener, Tailscale client status and the German Beta readiness endpoint. It opens separate WebSockets to Hong Kong and Germany over the default route, a physical IPv4 interface and the system HTTPS proxy when available. It uses the `service-relay-1` session probe with three matched PING/PONG messages per socket. The setup time and the median round trip are separate. A default socket can enter a TUN interface and still leave via a DIRECT rule. The proxy measurement follows the proxy's own rules.
