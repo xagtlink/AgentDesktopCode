@@ -83,3 +83,10 @@ dfe953708bb35e40806a0f9b936ff76c0fe15bc2:control-plane-web/verification/personal
 # Windows notification configuration file locator in the historical ntfy commit.
 # This hit contains a path only. New occurrences remain subject to internal-paths.
 b9506e9e10d780fc63c4c76f43b39eae990bddbc:agent-link-windows/src/AgentLink.Host/Program.cs:internal-paths:217
+
+# Reviewed Windows environment script locators in the Pi launcher.
+# The matches identify the loader path, not the contents of the script.
+1400734b53b9a96896240591ebfdcc9e93917b00:codeagent-desktop/electron/main/native/piHost.ts:internal-paths:16
+1400734b53b9a96896240591ebfdcc9e93917b00:codeagent-desktop/electron/main/native/piHost.ts:internal-paths:18
+a6e2ba8a4db46fab9d8f7ba6cd53392486d0b527:codeagent-desktop/electron/main/native/piHost.ts:internal-paths:18
+e0dfb86b2ee1b3b1138eeb0ae0c2cf7fc6b65207:codeagent-desktop/electron/main/native/piHost.ts:internal-paths:18
