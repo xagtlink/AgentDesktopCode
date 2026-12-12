@@ -26,10 +26,18 @@ for(const folder of [dir,codex,claude,state])mkdirSync(folder,{recursive:true});
 const link=process.env.CC_TEST_LINK;
 const engines=['claude','codex'];
 const changeModel=process.argv.includes('--switch-model');
+const isolation=process.argv.includes('--isolation');
 const parallel=process.argv.includes('--parallel');
 const {promise:hold,resolve:release}=Promise.withResolvers();
 const policy=process.argv.includes('--policy');
 const agents=engines.map(engine=>({engine,key:engine+'-local',...(policy?{provider:engine==='codex'?'cc':'official'}:{}),executable:process.env['CC_TEST_'+engine.toUpperCase()],project:repo,enabled:true,skipPermissions:false}));
+if(isolation){
+  assert.ok(parallel);
+  const project=join(run,'other','repository');
+  mkdirSync(project,{recursive:true});git(project,'init','-q');
+  git(project,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','fixture');
+  agents.push({...agents.find(a=>a.engine==='codex'),key:'codex-peer',project});
+}
 for(const a of agents)assert.ok(existsSync(a.executable));
 const hostExe=join(link,'AgentLink.Host.exe');assert.ok(existsSync(hostExe));
 writeFileSync(join(state,'agents.json'),JSON.stringify({agents}));
@@ -69,6 +77,7 @@ for(const target of ['A','B']){
     const body=JSON.parse(text);const content=JSON.stringify(body);
     const hit={target,engine,model:body.model,auth:req.headers.authorization==='Bearer '+secret||req.headers['x-api-key']===secret,
       marked:content.includes(marker),correct:content.includes(marker+target)&&!content.includes(marker+(target==='A'?'B':'A'))};
+    if(isolation)hit.images=(content.match(/"type":"input_image"/g)??[]).length;
     hits.push(hit);console.log('request',JSON.stringify(hit));if(parallel&&hit.marked)await hold;
     response(res,engine,target,body.model);
   });
@@ -208,6 +217,13 @@ async function exerciseParallel(){
   const common={backendStoreId:info.backendStoreId,hostRouteRevision:info.hostRouteRevision,accessMode:'workspace',model:'shared-model'};
   const a={...common,text:marker+'A pinned',requestKey:'desktop-'+randomUUID(),workbenchProvider:{ref,revision}};
   const b={...common,text:marker+'B follow',requestKey:'desktop-'+randomUUID(),workbenchProvider:{ref:'follow',revision:info.ccSwitch.revision}};
+  if(isolation){
+    const path=join(run,'fixture.png');
+    writeFileSync(path,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQMHAAAAEEAJGibWOuAAAAAElFTkSuQmCC','base64'));
+    const item=await call('Attach',{path});
+    assert.ok(item.ok,item.error);
+    a.materials=[{materialRef:item.data.materialRef,sha256:item.data.sha256}];
+  }
   // Close a real named pipe after writing the frame and before reading the receipt.
   const {createConnection}=await import('node:net');
   const name='\\\\.\\pipe\\Steercrew.AgentLink.'+await pipe.identity();
@@ -228,12 +244,34 @@ async function exerciseParallel(){
   switchTo('A');
   release();
   await delay(2000);
+  if(isolation){
+    const peer=(operation,args)=>pipe.call({id:'codex-peer',operation:'agentWorkbench'+operation,args});
+    const remote=(await peer('Capabilities')).data;
+    assert.notEqual(remote.backendStoreId,info.backendStoreId);
+    assert.equal((await peer('ProviderReceipt',{backendStoreId:a.backendStoreId,requestKey:a.requestKey})).error,'STORE_IDENTITY_CHANGED');
+    const other=remote.ccSwitch.providers.find(p=>p.name==='A');
+    const next={...common,text:a.text,requestKey:'desktop-'+randomUUID(),backendStoreId:remote.backendStoreId,
+      hostRouteRevision:remote.hostRouteRevision,workbenchProvider:{ref:other.ref,revision:other.revision}};
+    const rejected=await peer('ProviderCompose',{...next,materials:a.materials,requestKey:'desktop-'+randomUUID()});
+    assert.ok(!rejected.ok,'foreign attachment accepted');
+    console.log('foreign attachment',rejected.error);
+    const third=await peer('ProviderCompose',next);
+    assert.ok(third.ok,third.error);
+    await expect.poll(()=>hits.filter(h=>h.marked).length,{timeout:50000}).toBe(3);
+    assert.equal(hits.filter(h=>h.images===1&&h.target==='A').length,1);
+    assert.equal(hits.reduce((n,h)=>n+h.images,0),1);
+    const list=async key=>(await pipe.call({id:key,operation:'agentSessionList'})).data.items.map(item=>item.taskId);
+    await expect.poll(()=>list('codex-peer'),{timeout:15000}).toContain(third.data.taskId);
+    assert.ok(!(await list(id)).includes(third.data.taskId));
+    assert.ok(!(await list('codex-peer')).includes(task));
+    console.log('ISOLATED_PASS same project name and prompt, two stores, image received once');
+  }
   const changed=await call('ProviderCompose',{...b,requestKey:'desktop-'+randomUUID()});
   assert.ok(!changed.ok, 'stale follow accepted');console.log('stale follow',changed.error);
   db.prepare('DELETE FROM providers WHERE app_type=? AND id=?').run('codex','A');
   const denied=await call('ProviderCompose',{...a,requestKey:'desktop-'+randomUUID()});
   assert.ok(!denied.ok,'missing pin accepted');console.log('deleted provider',denied.error);
-  assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target).sort(),['A','B']);
+  assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target).sort(),isolation?['A','A','B']:['A','B']);
   assert.ok(hits.every(h=>h.auth&&h.correct&&h.model==='shared-model'));
   console.log('PARALLEL_PASS fixed A + follow B, closed pipe recovered once, old selections blocked');
 }
@@ -269,11 +307,19 @@ async function exercisePolicy(){
     assert.equal((await caps(engine)).routeMode,'aggregate');
     assert.equal((await call(engine,'ProviderCompose',{...args,requestKey:randomUUID()})).error,'MODEL_OVERRIDE_REQUIRES_IDLE');
     attach();
-    servers[0].closeAllConnections();servers[0].close();
+    const port=servers[0].address().port;
+    servers[0].closeAllConnections();await new Promise(done=>servers[0].close(done));
     assert.equal((await call(engine,'ProviderCompose',{...args,requestKey:randomUUID()})).error,'CC_ROUTE_UNAVAILABLE');
     assert.equal(hits.length,1);
+    await new Promise(done=>servers[0].listen(port,'127.0.0.1',done));
+    const current=await caps(engine);
+    const retry=await call(engine,'ProviderCompose',{...args,requestKey:'desktop-'+randomUUID(),hostRouteRevision:current.hostRouteRevision,
+      workbenchProvider:{ref:'follow',revision:current.ccSwitch.revision}});
+    assert.ok(retry.ok,retry.error);
+    await expect.poll(()=>hits.length,{timeout:40000}).toBe(2);
+    assert.ok(hits.every(h=>h.auth&&h.correct&&h.target==='A'));
   }
-  console.log('POLICY_PASS proxy official aggregate disconnected replay conflict store-guard');
+  console.log('POLICY_PASS reconnected proxy official aggregate disconnected replay conflict store-guard');
 }
 async function launch(){
   child=spawn(exe,[...(process.env.SAGE_CODE_TEST_EXECUTABLE?[]:[desktop]),'--agent-link','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],{cwd:dirname(exe),env,windowsHide:false,stdio:['ignore','ignore','pipe']});
@@ -388,7 +434,14 @@ try{
     const ui=await page.evaluate(()=>JSON.stringify([localStorage,document.body.innerText]));
     for(const key of secrets){
       assert.ok(!ui.includes(key));
-      for(const a of agents)assert.ok(!readFileSync(join(state,'agents',a.key,'ledger.json')).includes(key));
+      if(isolation){
+  assert.ok(parallel);
+  const project=join(run,'other','repository');
+  mkdirSync(project,{recursive:true});git(project,'init','-q');
+  git(project,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','fixture');
+  agents.push({...agents.find(a=>a.engine==='codex'),key:'codex-peer',project});
+}
+for(const a of agents)assert.ok(!readFileSync(join(state,'agents',a.key,'ledger.json')).includes(key));
     }
     assert.ok(!process.env.CC_TEST_ENGINE,'partial engine diagnostic');
     console.log('LINK_PASS',JSON.stringify({version:JSON.parse(readFileSync(join(desktop,'package.json'))).version,changeModel,reopened:2,rotationsRejected:2,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,skipped:0,requests:business.length}));
