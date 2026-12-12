@@ -104,7 +104,8 @@ internal static class ConnectionProbe
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { return Done(Failure.Timeout); }
         catch (Exception e) when (e is IOException or SocketException or WebSocketException or
             HttpRequestException or AuthenticationException or JsonException or InvalidDataException or
-            InvalidOperationException or ArgumentException or NotSupportedException or YamlDotNet.Core.YamlException or KeyNotFoundException)
+            InvalidOperationException or ArgumentException or NotSupportedException or YamlDotNet.Core.YamlException or KeyNotFoundException or
+            UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
         {
             cancel.ThrowIfCancellationRequested();
             return Done(path == Route.Physical && e.GetBaseException() is InvalidOperationException

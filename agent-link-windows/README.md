@@ -36,15 +36,20 @@ The physical comparison uses Windows [IP_UNICAST_IF](https://learn.microsoft.com
 
 Use **重新测试** after changing networks to compare the previous default medians. Differences up to 10 ms or 10% of the smaller median, whichever is larger, count as similar. Test the same computer from Control to verify the phone path. A local listener alone cannot establish phone reachability.
 
-### Optional Clash Verge Rev optimization
+### Optional Clash Verge Rev and Clash Party optimization
 
 **预览并优化** offers [exact DOMAIN rules](https://wiki.metacubex.one/config/rules/) only for Beta destinations with a complete direct sample and a clear improvement or an unavailable default path. Hong Kong uses `stg-relay-hk.steercrew.com`. Germany uses `stg-api.steercrew.com`, shared with Beta sign-in. These rules apply to all apps contacting those hosts. Check the preview before confirming. Reloading Clash can reconnect existing sessions.
 
-On a compatible Windows profile, Link checks rule mode and compares the live rules with the generated configuration. It backs up the active profile's unshared rules extension under the Link state directory, adds the selected entries to its prepend list and the runtime rules, then requests a [local reload](https://wiki.metacubex.one/api/). It checks the result and repeats the relay and API probes. A failed check triggers a rollback attempt. Proxy selectors, Windows route tables and subscription sources are left alone.
+Run only one supported client in Rule mode during a test. Link checks the running client in the Windows session, the active profile, the live TUN setting and the loaded rules. With TUN on, Link compares default tunnel traffic and direct measurements. With TUN off, it compares system proxy results only when both hosts use this client’s loopback HTTP or mixed port. Changes in this mode affect traffic through that proxy. If the client or configuration cannot be verified, the test stays read-only.
 
-Use **恢复原配置** from the same Link edition and profile to remove the managed entries. If the active profile, extension or controller state conflicts with the preview, Link stops instead of overwriting it. Keep the backup if recovery cannot be confirmed. Profiles with unsupported formats, shared overlays or a non-loopback controller can still use the available read-only tests.
+- **Clash Verge Rev** uses the local loopback controller and the active subscription’s unshared rules extension. Backups from 0.1.34 remain available.
+- **Clash Party 2.0** uses its [per-session named pipe](https://github.com/mihomo-party-org/clash-party/blob/v2.0.0/src/main/core/manager.ts) and [per-profile rule file](https://github.com/mihomo-party-org/clash-party/blob/v2.0.0/src/main/core/factory.ts). The client may use a shared work directory or a separate one per subscription. If no rules file existed, restoring removes the file created by Link.
 
-Run `dotnet run --project agent-link-windows/tests/AgentLink.Network.Smoke` for offline checks, including apply, rollback and restoration using a temporary profile. Add `-- --live` for a read-only preview and live probes. No member credentials are required.
+**预览并优化** shows the exact rules before confirmation. Link backs up only the rules extension, with separate storage per client. It adds the selected entries to the extension and live configuration, requests a [local reload](https://wiki.metacubex.one/api/) and rechecks the affected path and Beta API. A failed check triggers a rollback attempt. Link leaves the proxy selection, Windows route table, subscription source and TUN switch alone.
+
+Use **恢复原配置** with the same Link edition, client and profile. A changed profile, edited overlay or conflicting controller state stops the operation. Keep the backup if recovery cannot be confirmed.
+
+Run `dotnet run --project agent-link-windows/tests/AgentLink.Network.Smoke` for offline checks, including apply, rollback and restoration using temporary profiles for both clients. Add `-- --live` for a read-only preview and live probes. No member credentials are required.
 
 ## Local scheduled tasks
 

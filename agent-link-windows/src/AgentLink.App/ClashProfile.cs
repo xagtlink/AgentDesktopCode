@@ -6,9 +6,9 @@ using static AgentLink.ConnectionProbe;
 
 namespace AgentLink;
 
-// Only accept the active, unshared Clash Verge Rev rules overlay. Do not
+// Only edit the active, unshared profile-specific rules overlay. Do not
 // serialize a subscription or round-trip its comments and provider settings.
-internal static class VergeProfile
+internal static class ClashProfile
 {
     internal const string Folder = "io.github.clash-verge-rev.clash-verge-rev";
     internal static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Folder);
@@ -105,6 +105,29 @@ internal static class VergeProfile
         if (!info.Exists || info.Length > 8 * 1024 * 1024 || info.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
             info.Directory!.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
         return Utf8.GetString(File.ReadAllBytes(file));
+    }
+
+    // Party does not create its per-profile rule file until the first edit.
+    // A null original means undo must remove only the file created by Link.
+    internal static void ReplaceOptional(string path, string? expected, string? contents)
+    {
+        if (expected == contents) return;
+        if (contents == null)
+        {
+            if (Read(path) != expected) throw new IOException();
+            File.Delete(path);
+        }
+        else if (expected == null)
+        {
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temp, Utf8.GetBytes(contents));
+                File.Move(temp, path, overwrite: false);
+            }
+            finally { File.Delete(temp); }
+        }
+        else Replace(path, expected, contents);
     }
 
     internal static void Replace(string path, string expected, string contents)

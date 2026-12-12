@@ -52,8 +52,8 @@ internal partial class ConnectionTestWindow : Window
         Optimize.IsEnabled = false;
         Optimize.Content = T("查看优化", "Review");
         plan = null;
-        VergeTitle.Text = T("Clash Verge · 检查中", "Checking Clash Verge");
-        VergeNote.Text = T("比较直连与默认路径，检查当前配置。", "Comparing direct and default routes against the active profile.");
+        ClientTitle.Text = T("正在识别 Clash 客户端…", "Checking Clash client…");
+        ClientNote.Text = T("比较直连与默认路径，检查当前配置。", "Comparing direct and default routes against the active profile.");
         Run.Content = T("取消测试", "Cancel");
         Progress.Text = T("正在检查本机和 Beta 节点…", "Checking this PC and Beta nodes…");
         Lan.Text = Tail.Text = Service.Text = "…";
@@ -84,7 +84,7 @@ internal partial class ConnectionTestWindow : Window
                 Progress.Text = T($"正在检查中继路径 · {results.Count}/6", $"Checking relay paths · {results.Count}/6");
             }
             var ready = await readyTask;
-            plan = await Task.Run(() => VergeOptimizer.PreviewAsync(results, token), token);
+            plan = await Task.Run(() => ClashOptimizer.PreviewAsync(results, token), token);
             token.ThrowIfCancellationRequested();
             Service.Text = ready ? T("服务就绪", "Ready") : T("未确认就绪", "Not ready or unreachable");
             Service.SetResourceReference(ForegroundProperty, ready ? "LinkReady" : "LinkWarn");
@@ -112,8 +112,8 @@ internal partial class ConnectionTestWindow : Window
         Advice.Text = T("本轮不参与比较。", "This run is excluded from comparisons.");
         EnvironmentNote.Text = "";
         Lan.Text = Tail.Text = Service.Text = "—";
-        VergeTitle.Text = "Clash Verge";
-        VergeNote.Text = reason;
+        ClientTitle.Text = "Clash Verge / Clash Party";
+        ClientNote.Text = reason;
         DrawRows([], stopped: true);
     }
 
@@ -213,7 +213,7 @@ internal partial class ConnectionTestWindow : Window
         if (quickestProxy?.Median is int proxyMs && (best?.Median is not int bestMs || (proxyMs < bestMs && !Similar(proxyMs, bestMs))))
             tips.Add(T($"系统代理下{Region(quickestProxy.Site)}为 {Ms(quickestProxy.Median)}，不会自动启用。",
                 $"Proxy to {Region(quickestProxy.Site)} measured {Ms(quickestProxy.Median)}. It is not enabled automatically."));
-        if (plan is not { Sites.Length: > 0 } && (defaults.Any(r => r.Tunnel) || local.Tunnel))
+        if (plan == null && (defaults.Any(r => r.Tunnel) || local.Tunnel))
             tips.Add(T("可切换 VPN 线路后重测，比较默认网络的结果。", "Retry with another VPN route and compare the default paths."));
         if (defaults.Any(r => r.Error != Failure.None))
             tips.Add(T("检查网络是否允许香港 9443 和德国 443 的 WSS 连接。", "Check WSS access to port 9443 in Hong Kong and 443 in Germany."));
@@ -230,52 +230,63 @@ internal partial class ConnectionTestWindow : Window
 
     private void ShowPlan(List<Result> results)
     {
-        VergeTitle.Text = "Clash Verge";
+        ClientTitle.Text = "Clash Verge / Clash Party";
         if (plan == null)
         {
-            VergeNote.Text = T("未确认可安全修改的规则配置。请检查 Clash Verge 规则模式、本地控制器和当前订阅。",
-                "No verified profile. Check Clash Verge rule mode, the local controller and the active subscription.");
+            ClientNote.Text = T("请只运行一款客户端并使用规则模式。未核对当前配置时仅测速。",
+                "Run one client in Rule mode. Without a verified profile, only measurements are available.");
             return;
         }
+        ClientTitle.Text = plan.Client.Name + (plan.Tun ? T(" · TUN 已开启", " · TUN on") : T(" · TUN 已关闭", " · TUN off"));
         if (plan.Sites.Length == 0)
         {
-            VergeNote.Text = T("没有测到明显更快的直连路径，建议保留原配置。",
-                "No clear improvement from direct access. Keep the current profile.");
+            ClientNote.Text = !plan.Tun
+                ? T("默认连接按系统路由发送。未发现需要优化的本机代理路径。",
+                    "The default connection follows Windows routing. No local proxy improvement was found.")
+                : T("没有测到明显更快的直连路径，建议保留原配置。",
+                    "No clear improvement from direct access. Keep the current profile.");
             return;
         }
         var names = string.Join(" / ", plan.Sites.Select(Region));
-        VergeTitle.Text += " · " + (plan.Active ? T("直连规则已生效", "DIRECT rules active") :
+        ClientTitle.Text += " · " + (plan.Active ? T("直连规则已生效", "DIRECT rules active") :
             plan.Restore ? T("可恢复原规则", "Restore available") : T("建议直连", "Direct recommended")) + " · " + names;
         Optimize.Content = plan.Restore ? T("恢复原配置…", "Restore…") : T("预览并优化…", "Review & apply…");
         Optimize.IsEnabled = true;
         int? After(Site site) => plan.Active
-            ? results.Single(r => r.Site == site && r.Path == Route.Default).Median : plan.Physical[(int)site];
+            ? results.Single(r => r.Site == site && r.Path == plan.Path).Median : plan.Physical[(int)site];
         var comparison = string.Join("     ", plan.Sites.Select(s =>
             $"{Region(s)} {Ms(plan.Before[(int)s])} → {Ms(After(s))}"));
-        VergeNote.Text = (plan.Active ? T("优化前 → 当前", "Before → now") :
-            T("默认与物理直连对比", "Default vs direct")) + "    " + comparison;
-        if (plan.Active && results.Any(r => r.Tunnel))
-            VergeNote.Text += T("。流量进入 TUN 后按域名直连。", ". TUN routes these domains DIRECT.");
-        report += Environment.NewLine + VergeTitle.Text + Environment.NewLine + VergeNote.Text + Environment.NewLine + plan.Preview;
+        var proxy = plan.Path == Route.Proxy;
+        ClientNote.Text = (plan.Active
+            ? proxy ? T("代理优化前 → 当前", "Proxy before → now") : T("优化前 → 当前", "Before → now")
+            : proxy ? T("系统代理与物理直连对比", "System proxy vs direct") : T("默认与物理直连对比", "Default vs direct"))
+            + "    " + comparison;
+        if (!plan.Tun)
+            ClientNote.Text += T("。仅影响经过该代理的流量。", ". Only traffic through this proxy is affected.");
+        else if (plan.Active && results.Any(r => r.Tunnel))
+            ClientNote.Text += T("。流量进入 TUN 后按域名直连。", ". TUN routes these domains DIRECT.");
+        report += Environment.NewLine + ClientTitle.Text + Environment.NewLine + ClientNote.Text + Environment.NewLine + plan.Preview;
     }
 
     private async void Optimize_Click(object sender, RoutedEventArgs e)
     {
         if (plan is not { Sites.Length: > 0 } selected || changing || running != null) return;
-        var title = selected.Restore ? T("恢复 Clash Verge 规则", "Restore Clash Verge rules") :
-            T("为 Beta 域名启用直连", "Use DIRECT for Beta domains");
+        var title = selected.Client.Name + (selected.Restore
+            ? T(" · 恢复原配置", " · Restore rules") : T(" · 为 Beta 域名启用直连", " · Use DIRECT for Beta domains"));
         var action = selected.Restore
             ? T("移除以下规则并恢复当前订阅原有的规则扩展。", "Remove these rules and restore the original profile rules.")
             : T("备份当前订阅的规则扩展，再将以下规则加到最前面。验证失败时会尝试恢复。", "Back up the profile rules and prepend these entries. A failed check triggers a rollback attempt.");
         var scope = T("匹配所有应用对上述域名的访问。德国域名也用于 Beta 登录。将重载 Clash 配置，现有连接可能需要重连。不会更换代理节点或写入 Windows 路由。",
             "Applies to these domains in all apps. Germany also hosts Beta sign-in. Clash will reload. Existing connections may need to reconnect. Proxy selection and Windows routes are left alone.");
+        if (!selected.Tun) scope += T(" TUN 已关闭，此操作只影响经过该代理的流量。",
+            " TUN is off. Only traffic sent through this proxy is affected.");
         if (MessageBox.Show(this, action + "\n\n" + selected.Preview + "\n\n" + scope, title,
             MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         changing = true;
         Optimize.IsEnabled = Run.IsEnabled = Copy.IsEnabled = false;
         Progress.Text = T("正在更新并核对 Clash 规则，请稍候…", "Updating and checking Clash rules…");
         DirectOutcome outcome;
-        try { outcome = await Task.Run(() => VergeOptimizer.ChangeAsync(selected)); }
+        try { outcome = await Task.Run(() => ClashOptimizer.ChangeAsync(selected)); }
         catch (Exception) { outcome = DirectOutcome.Changed; }
         finally { changing = false; Run.IsEnabled = true; }
         if (outcome is not (DirectOutcome.Applied or DirectOutcome.Restored))

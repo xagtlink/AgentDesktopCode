@@ -6,28 +6,46 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using static AgentLink.ConnectionProbe;
-using static AgentLink.VergeProfile;
+using static AgentLink.ClashProfile;
 
 namespace AgentLink;
 
-internal sealed class VergeController : IDisposable
+internal sealed class ClashController : IDisposable
 {
     private readonly HttpClient http;
     private readonly string runtimePath;
-    internal VergeController(string directory)
+    private readonly ClashClient client;
+    internal bool Tun { get; private set; }
+    internal bool HandlesProxy { get; private set; }
+    internal ClashController(ClashClient client)
     {
-        runtimePath = Path.Combine(directory, "clash-verge.yaml");
-        var config = Map(Read(Path.Combine(directory, "config.yaml")));
-        var address = Scalar(config, "external-controller");
-        if (address == null || !IPEndPoint.TryParse(address, out var ep) || !ep.Address.Equals(IPAddress.Loopback) || ep.Port == 0)
-            throw new InvalidDataException();
-        http = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+        this.client = client;
+        runtimePath = client.Paths().Runtime;
+        var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+        Uri address;
+        string? key = null;
+        if (client.Kind == ClashKind.Party)
         {
-            BaseAddress = new Uri($"http://{ep}/"), Timeout = TimeSpan.FromSeconds(5),
+            // Party 2.0 gives its core a per-session pipe, even with the HTTP
+            // controller disabled. No TCP fallback or controller secret.
+            handler.ConnectCallback = (_, token) => client.ConnectPartyAsync(token);
+            address = new Uri("http://localhost/");
+        }
+        else
+        {
+            var config = Map(Read(Path.Combine(client.DirectoryPath, "config.yaml")));
+            var endpoint = Scalar(config, "external-controller");
+            if (endpoint == null || !IPEndPoint.TryParse(endpoint, out var ep) ||
+                !ep.Address.Equals(IPAddress.Loopback) || ep.Port == 0) throw new InvalidDataException();
+            address = new Uri($"http://{ep}/");
+            key = Scalar(config, "secret");
+        }
+        http = new HttpClient(handler)
+        {
+            BaseAddress = address, Timeout = TimeSpan.FromSeconds(5),
             MaxResponseContentBufferSize = 8 * 1024 * 1024
         };
-        if (Scalar(config, "secret") is { Length: > 0 } key)
-            http.DefaultRequestHeaders.Authorization = new("Bearer", key);
+        if (!string.IsNullOrEmpty(key)) http.DefaultRequestHeaders.Authorization = new("Bearer", key);
     }
 
     private async Task<JsonElement> Get(string route, CancellationToken token)
@@ -41,11 +59,21 @@ internal sealed class VergeController : IDisposable
         var config = Map(runtime);
         var live = await Get("configs", token);
         if (live.GetProperty("mode").GetString() != "rule" || Scalar(config, "mode") != "rule" ||
-            Scalar(config, "external-controller") != http.BaseAddress!.Authority)
+            (client.Kind == ClashKind.Verge && Scalar(config, "external-controller") != http.BaseAddress!.Authority))
             throw new InvalidDataException();
+        Tun = live.GetProperty("tun").GetProperty("enable").GetBoolean();
+        var fileTun = config.Children.TryGetValue("tun", out var t) && t is YamlDotNet.RepresentationModel.YamlMappingNode tun
+            ? Scalar(tun, "enable") : null;
+        if (!bool.TryParse(fileTun ?? "false", out var expected) || expected != Tun) throw new InvalidDataException();
+        HandlesProxy = !Tun && Enum.GetValues<Site>().All(s =>
+            MatchesProxy(ProxyFor(Endpoint(s), HttpClient.DefaultProxy), live));
         var rules = (await Get("rules", token)).GetProperty("rules");
         if (!SameRules(Values(config, "rules"), rules)) throw new InvalidDataException();
     }
+
+    internal static bool MatchesProxy(Uri? address, JsonElement live) =>
+        address is { IsLoopback: true, Scheme: "http" } && new[] { "mixed-port", "port" }.Any(k =>
+            live.TryGetProperty(k, out var value) && value.TryGetInt32(out int port) && port == address.Port);
 
     internal static bool SameRules(string[] file, JsonElement live)
     {
@@ -68,7 +96,8 @@ internal sealed class VergeController : IDisposable
     // or configuration body. No controller reset, global mode change or proxy selection.
     internal async Task ReloadAsync(string runtime, CancellationToken token)
     {
-        if (Read(runtimePath) != runtime) throw new IOException();
+        if (ClashClient.Running() != client || runtimePath != client.Paths().Runtime ||
+            Read(runtimePath) != runtime) throw new IOException();
         using var result = await http.PutAsJsonAsync("configs?force=false", new { path = runtimePath }, token);
         result.EnsureSuccessStatusCode();
         await CheckAsync(runtime, token);
@@ -112,10 +141,11 @@ internal static class PhysicalPath
         var index = adapter.GetIPv4Properties().Index;
         var endpoint = Endpoint(site);
         var ip = (await Dns.GetHostAddressesAsync(endpoint.Host, AddressFamily.InterNetwork, token))
-            .FirstOrDefault(VergeController.PublicIp);
+            .FirstOrDefault(ClashController.PublicIp);
         if (ip == null)
         {
-            using var controller = new VergeController(Root);
+            var client = ClashClient.Running() ?? throw new InvalidOperationException();
+            using var controller = new ClashController(client);
             ip = await controller.RealAddressAsync(site, token);
         }
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

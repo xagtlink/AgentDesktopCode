@@ -14,15 +14,15 @@ if (args is ["--live"])
 {
     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     var ready = ReadyAsync(limit.Token);
-    if (Directory.Exists(VergeProfile.Root))
+    if (ClashClient.Running() is { } client)
     {
         try
         {
-            using var controller = new VergeController(VergeProfile.Root);
-            await controller.CheckAsync(VergeProfile.Read(Path.Combine(VergeProfile.Root, "clash-verge.yaml")), limit.Token);
-            Console.WriteLine("Clash Verge local controller matches the current rule set.");
+            using var controller = new ClashController(client);
+            await controller.CheckAsync(ClashProfile.Read(client.Paths().Runtime), limit.Token);
+            Console.WriteLine($"{client.Name} live rules matched. TUN={controller.Tun}, local proxy path={controller.HandlesProxy}");
         }
-        catch (Exception e) { Console.WriteLine("Verge check unavailable: " + e.GetType().Name); }
+        catch (Exception e) { Console.WriteLine("Controller check unavailable: " + e.GetType().Name); }
     }
     Console.WriteLine(await LocalConnection.ReadAsync(limit.Token));
     var results = await Task.WhenAll(from site in Enum.GetValues<Site>() from path in Enum.GetValues<Route>()
@@ -30,7 +30,7 @@ if (args is ["--live"])
     foreach (var r in results)
         Console.WriteLine($"{r.Site} path={r.Path} tunnel={r.Tunnel} {r.Error} handshake={r.ConnectMs} ms samples=[{string.Join(",",r.Samples!)}] median={r.Median}");
     Console.WriteLine($"API ready={await ready} best default={Preferred(results)?.Site}");
-    var plan = await VergeOptimizer.PreviewAsync(results, limit.Token);
+    var plan = await ClashOptimizer.PreviewAsync(results, limit.Token);
     Console.WriteLine(plan == null ? "No compatible profile." :
         $"Would restore={plan.Restore} active={plan.Active} rules={plan.Preview}");
     return;
@@ -51,17 +51,18 @@ Check(Classify(new System.Security.Authentication.AuthenticationException()) == 
 Check(ProxyFor(Endpoint(Site.Germany), new WebProxy()) == null);
 Check(ProxyFor(Endpoint(Site.HongKong), new WebProxy("http://127.0.0.1:8080"))?.Port == 8080);
 await CheckVerge(hk, de);
+await CheckParty(hk, de);
 foreach (string mode in new[] { "ok", "wrong-id", "wrong-type", "large", "timeout" })
     await Exchange(mode);
 Console.WriteLine("PASS: endpoints, median, proxy selection, errors, fragmented replies, invalid messages, cancellation.");
 
 static async Task CheckVerge(Result hk, Result de)
 {
-    Check(!VergeController.PublicIp(IPAddress.Parse("198.18.1.1")));
-    Check(!VergeController.PublicIp(IPAddress.Loopback));
-    Check(!VergeController.PublicIp(IPAddress.Parse("100.64.0.1")));
-    Check(VergeOptimizer.Recommend([400, 199], [40, 204]).SequenceEqual([Site.HongKong]));
-    Check(VergeOptimizer.Recommend([400, 199], [null, 199]).Length == 0);
+    Check(!ClashController.PublicIp(IPAddress.Parse("198.18.1.1")));
+    Check(!ClashController.PublicIp(IPAddress.Loopback));
+    Check(!ClashController.PublicIp(IPAddress.Parse("100.64.0.1")));
+    Check(ClashOptimizer.Recommend([400, 199], [40, 204]).SequenceEqual([Site.HongKong]));
+    Check(ClashOptimizer.Recommend([400, 199], [null, 199]).Length == 0);
     var test = Directory.CreateTempSubdirectory("link-verge-");
     try
     {
@@ -76,15 +77,19 @@ static async Task CheckVerge(Result hk, Result de)
         File.WriteAllText(Path.Combine(dir, "profiles.yaml"), selected);
         File.WriteAllText(file, original);
         File.WriteAllText(gate, runtime);
-        var prior = new[] { hk, de, hk with { Path = Route.Physical, Samples = [35,40,38] },
+        var prior = new[] { hk with { Tunnel = true }, de with { Tunnel = true }, hk with { Path = Route.Physical, Samples = [35,40,38] },
             de with { Path = Route.Physical, Samples = [125,120,126] } };
-        DirectPlan Plan() => VergeOptimizer.Inspect(dir, store, prior);
-        Task<DirectOutcome> Change(DirectPlan plan, bool success = true) => VergeOptimizer.ChangeAsync(
-            dir, store, plan, (_, _) => Task.CompletedTask, (text, _) => {
+        DirectPlan Plan() => ClashOptimizer.Inspect(new(ClashKind.Verge, dir), store, prior);
+        Task<DirectOutcome> Change(DirectPlan plan, bool success = true) => ClashOptimizer.ChangeAsync(
+            store, plan, (_, _) => Task.CompletedTask, (text, _) => {
                 Check(File.ReadAllText(gate) == text);
                 return Task.CompletedTask;
             }, _ => Task.FromResult(success));
         var plan = Plan();
+        Check(!ClashOptimizer.Inspect(new(ClashKind.Verge, dir), store, prior, false).Sites.Any());
+        var proxy = prior.Select(x => x.Path == Route.Default ? x with { Path = Route.Proxy } : x);
+        Check(ClashOptimizer.Inspect(new(ClashKind.Verge, dir), store, proxy, false, true)
+            is { Sites.Length: 2, Path: Route.Proxy });
         Check(!plan.Restore && plan.Sites.Length == 2);
         File.AppendAllText(gate, "# later\n");
         Check(await Change(plan) == DirectOutcome.Changed);
@@ -100,9 +105,80 @@ static async Task CheckVerge(Result hk, Result de)
         Check(File.ReadAllText(file).Contains("  - DOMAIN,example.test,DIRECT"));
         File.AppendAllText(file, "# manual edit\n");
         try { Plan(); throw new Exception("edited overlay accepted"); } catch (InvalidDataException) { }
-        try { VergeProfile.Active(selected.Replace("abc.yaml", "../abc.yaml")); throw new Exception("path accepted"); }
+        try { ClashProfile.Active(selected.Replace("abc.yaml", "../abc.yaml")); throw new Exception("path accepted"); }
         catch (InvalidDataException) { }
         Console.WriteLine("PASS: direct selection, non-public IP rejection, stale preview, preservation, rollback, undo and profile guards.");
+    }
+    finally { test.Delete(true); }
+}
+
+static async Task CheckParty(Result hk, Result de)
+{
+    Check(ClashClient.PartyPipe(@"MihomoParty\mihomo-admin-User-Test-42", [42]));
+    Check(ClashClient.PartyPipe(@"MihomoParty\mihomo-user-用户-42", [42]));
+    Check(!ClashClient.PartyPipe(@"MihomoParty\mihomo-admin-User-42", [12]));
+    Check(!ClashClient.PartyPipe(@"MihomoParty\mihomo-admin-a\other-42", [42]));
+    var cfg = JsonSerializer.SerializeToElement(new Dictionary<string,int>{{"mixed-port",7890},{"port",7891}});
+    Check(ClashController.MatchesProxy(new Uri("http://127.0.0.1:7890"), cfg));
+    Check(!ClashController.MatchesProxy(new Uri("http://localhost:8899"), cfg));
+    Check(!ClashController.MatchesProxy(new Uri("http://example.test:7890"), cfg));
+    var test = Directory.CreateTempSubdirectory("link-party-");
+    try
+    {
+        var dir = test.FullName;
+        var client = new ClashClient(ClashKind.Party, dir);
+        Check(client.BackupDirectory != new ClashClient(ClashKind.Verge, dir).BackupDirectory);
+        var store = Path.Combine(dir, "state");
+        var current = Path.Combine(dir, "profile.yaml");
+        var options = Path.Combine(dir, "config.yaml");
+        var file = Path.Combine(dir, "rules", "abc.yaml");
+        var runtime = "mode: rule\nrules:\n  - DOMAIN,example.test,DIRECT\n  - MATCH,other\n";
+        var gate = Path.Combine(dir, "work", "config.yaml");
+        Directory.CreateDirectory(Path.Combine(dir, "work", "abc"));
+        Directory.CreateDirectory(Path.Combine(dir, "rules"));
+        File.WriteAllText(options, "diffWorkDir: false\n");
+        const string selected = "current: abc\nitems:\n  - id: abc\n  - id: def\n";
+        File.WriteAllText(current, selected);
+        File.WriteAllText(gate, runtime);
+        var prior = new[] { hk with { Tunnel = true }, de with { Tunnel = true }, hk with { Path = Route.Physical, Samples = [40, 41, 42] },
+            de with { Path = Route.Physical, Samples = [90, 91, 92] },
+            hk with { Path = Route.Proxy, Samples = [350, 370, 360] } };
+        DirectPlan Plan(bool tun = true, bool proxy = false) =>
+            ClashOptimizer.Inspect(client, store, prior, tun, proxy);
+        Task<DirectOutcome> Change(DirectPlan plan, bool pass = true) =>
+            ClashOptimizer.ChangeAsync(store, plan, (_, _) => Task.CompletedTask,
+                (text, _) => { Check(File.ReadAllText(gate) == text); return Task.CompletedTask; },
+                _ => Task.FromResult(pass));
+        Check(Plan(false).Sites.Length == 0 && !File.Exists(file));
+        Check(ClashOptimizer.Inspect(client, store, prior.Select(r => r with { Tunnel = false })).Sites.Length == 0);
+        Check(Plan(false,true) is { Path: Route.Proxy, Sites: [Site.HongKong] });
+        var plan = Plan();
+        Check(plan.Client == client && plan.Sites.Length == 2 && !File.Exists(file));
+        File.WriteAllText(current, selected.Replace("current: abc", "current: def"));
+        Check(await Change(plan) == DirectOutcome.Changed && !File.Exists(file));
+        File.WriteAllText(current, selected);
+        Check(await Change(plan,false) == DirectOutcome.RolledBack);
+        Check(!File.Exists(file) && File.ReadAllText(gate) == runtime);
+        Check(await Change(plan) == DirectOutcome.Applied && Plan().Active);
+        var rules = ClashProfile.Values(ClashProfile.Map(File.ReadAllText(file)), "prepend");
+        Check(rules.SequenceEqual(plan.Sites.Select(ClashProfile.Rule)));
+        Check(await Change(Plan(false)) == DirectOutcome.Restored && !File.Exists(file));
+        Check(File.ReadAllText(gate) == runtime);
+        var overlay = "# own rules\nappend:\n  - MATCH,other\ndelete: []\n";
+        File.WriteAllText(file, overlay);
+        Check(await Change(Plan(false, true)) == DirectOutcome.Applied);
+        Check(Plan(false,true) is { Active: true, Path: Route.Proxy });
+        Check(await Change(Plan(false,true)) == DirectOutcome.Restored && File.ReadAllText(file) == overlay);
+        File.WriteAllText(options, "diffWorkDir: true\n");
+        gate = Path.Combine(dir, "work", "abc", "config.yaml");
+        File.WriteAllText(gate, runtime);
+        Check(client.Paths().Runtime == gate);
+        Check(await Change(Plan()) == DirectOutcome.Applied);
+        File.AppendAllText(file, "# manual edit\n");
+        try { Plan(); throw new Exception("manual changes accepted"); } catch (InvalidDataException) { }
+        File.WriteAllText(current, selected.Replace("abc","../bad"));
+        try { Plan(); throw new Exception("unsafe path accepted"); } catch (InvalidDataException) { }
+        Console.WriteLine("PASS: Party IPC, isolated backups, TUN on/off, proxy ownership, first rule, undo, rollback and profile changes.");
     }
     finally { test.Delete(true); }
 }

@@ -92,8 +92,8 @@
                         <Button x:Name="Optimize" DockPanel.Dock="Right" IsEnabled="False" Click="Optimize_Click"
                                 Margin="14,0,0,0" VerticalAlignment="Center"/>
                         <StackPanel>
-                            <TextBlock x:Name="VergeTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="VergeNote" Style="{StaticResource Hint}" Margin="0,5,0,0"
+                            <TextBlock x:Name="ClientTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="ClientNote" Style="{StaticResource Hint}" Margin="0,5,0,0"
                                        AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
                     </DockPanel>

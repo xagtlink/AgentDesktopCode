@@ -4,7 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
-    <Compile Include="../../src/AgentLink.App/Verge*.cs" Link="%(Filename)%(Extension)"/>
+    <Compile Include="../../src/AgentLink.App/Clash*.cs" Link="%(Filename)%(Extension)"/>
     <ProjectReference Include="../../src/AgentLink.Contracts/AgentLink.Contracts.csproj"/>
     <Compile Include="../../src/AgentLink.App/ConnectionProbe.cs" Link="ConnectionProbe.cs"/>
     <Compile Include="../../src/AgentLink.App/LocalConnection.cs" Link="LocalConnection.cs"/>
