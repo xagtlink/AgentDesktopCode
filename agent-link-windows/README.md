@@ -30,11 +30,21 @@ For a Windows Host launched with a configured local ACS, set `DEVICE_GATEWAY_ACS
 
 Open **连接手机 → 连接测试** or **会员信息 → 连接测试**. Both entries work while signed out. Opening the dialog starts a read-only check against the public **Beta** endpoints even in a standard build. It does not sign in, assign a relay, edit the VPN, or add persistent routes. The member-only **中继节点与测速** window continues to show the signed-in account's eligible nodes.
 
-The test checks the local phone listener, Tailscale client status and the German Beta readiness endpoint. It opens separate WebSockets to Hong Kong and Germany via the OS default route and, when configured for that host, the system HTTPS proxy. It uses the `service-relay-1` session probe with three matched PING/PONG messages per socket. The setup time and the median round trip are separate. A default socket can traverse a VPN tunnel. The proxy column is for comparison only.
+The test checks the local phone listener, Tailscale client status and the German Beta readiness endpoint. It opens separate WebSockets to Hong Kong and Germany over the default route, a physical IPv4 interface and the system HTTPS proxy when available. It uses the `service-relay-1` session probe with three matched PING/PONG messages per socket. The setup time and the median round trip are separate. A default socket can enter a TUN interface and still leave via a DIRECT rule. The proxy measurement follows the proxy's own rules.
+
+The physical comparison uses Windows [IP_UNICAST_IF](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options) only on the test socket. It requires one eligible Ethernet or Wi-Fi interface. If system DNS returns a synthetic address, the probe asks the loopback Mihomo controller for a public IPv4 address. The original hostname still determines SNI and certificate validation.
 
 Use **重新测试** after changing networks to compare the previous default medians. Differences up to 10 ms or 10% of the smaller median, whichever is larger, count as similar. Test the same computer from Control to verify the phone path. A local listener alone cannot establish phone reachability.
 
-Run `dotnet run --project agent-link-windows/tests/AgentLink.Network.Smoke` for offline checks. Add `-- --live` for a local status check and live probes to both Beta relays and the service. No account credentials are required.
+### Optional Clash Verge Rev optimization
+
+**预览并优化** offers [exact DOMAIN rules](https://wiki.metacubex.one/config/rules/) only for Beta destinations with a complete direct sample and a clear improvement or an unavailable default path. Hong Kong uses `stg-relay-hk.steercrew.com`. Germany uses `stg-api.steercrew.com`, shared with Beta sign-in. These rules apply to all apps contacting those hosts. Check the preview before confirming. Reloading Clash can reconnect existing sessions.
+
+On a compatible Windows profile, Link checks rule mode and compares the live rules with the generated configuration. It backs up the active profile's unshared rules extension under the Link state directory, adds the selected entries to its prepend list and the runtime rules, then requests a [local reload](https://wiki.metacubex.one/api/). It checks the result and repeats the relay and API probes. A failed check triggers a rollback attempt. Proxy selectors, Windows route tables and subscription sources are left alone.
+
+Use **恢复原配置** from the same Link edition and profile to remove the managed entries. If the active profile, extension or controller state conflicts with the preview, Link stops instead of overwriting it. Keep the backup if recovery cannot be confirmed. Profiles with unsupported formats, shared overlays or a non-loopback controller can still use the available read-only tests.
+
+Run `dotnet run --project agent-link-windows/tests/AgentLink.Network.Smoke` for offline checks, including apply, rollback and restoration using a temporary profile. Add `-- --live` for a read-only preview and live probes. No member credentials are required.
 
 ## Local scheduled tasks
 

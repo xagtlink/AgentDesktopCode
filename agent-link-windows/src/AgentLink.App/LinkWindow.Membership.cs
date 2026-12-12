@@ -36,6 +36,8 @@ public partial class LinkWindow
         MemberQrCancel.Content = T("返回邮箱登录", "Back to email sign-in");
         MemberLogout.Content = T("退出登录…", "Sign out…");
         MemberNetwork.Content = ConnectionTestWindow.Label;
+        // Beta routes are managed by domain in Connection Test, not by static IP.
+        if (Ui.Name.EndsWith(" Beta", StringComparison.Ordinal)) RelayDirect.Visibility = Visibility.Collapsed;
         MemberRefreshProfile.Content = T("刷新账号资料", "Refresh account details");
         MemberToolsHeading.Text = T("跨设备连接", "Cross-device connections");
         MemberFiles.Content = T("跨设备文件", "Cross-device files");

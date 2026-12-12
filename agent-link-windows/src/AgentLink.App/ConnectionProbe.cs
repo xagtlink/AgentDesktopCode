@@ -15,8 +15,9 @@ namespace AgentLink;
 internal static class ConnectionProbe
 {
     internal enum Site { HongKong, Germany }
-    internal enum Failure { None, Dns, Tcp, Tls, Timeout, Upgrade, Protocol, Network, NoProxy }
-    internal record Result(Site Site, bool Proxy, Failure Error, int? ConnectMs = null,
+    internal enum Route { Default, Physical, Proxy }
+    internal enum Failure { None, Dns, Tcp, Tls, Timeout, Upgrade, Protocol, Network, NoProxy, NoAdapter }
+    internal record Result(Site Site, Route Path, Failure Error, int? ConnectMs = null,
         int[]? Samples = null, bool Tunnel = false)
     {
         internal int? Median => Samples is { Length: 3 } && Error == Failure.None
@@ -32,7 +33,7 @@ internal static class ConnectionProbe
     };
 
     internal static Result? Preferred(IEnumerable<Result> results) =>
-        results.Where(r => !r.Proxy && r.Median.HasValue)
+        results.Where(r => r.Path == Route.Default && r.Median.HasValue)
             .OrderBy(r => r.Median).ThenBy(r => r.ConnectMs).FirstOrDefault();
 
     // Avoid steering a user to another region based on a few milliseconds of jitter.
@@ -49,8 +50,9 @@ internal static class ConnectionProbe
         return selected is null || selected == https || selected.UserInfo.Length != 0 ? null : selected;
     }
 
-    internal static async Task<Result> MeasureAsync(Site site, bool viaProxy, CancellationToken cancel)
+    internal static async Task<Result> MeasureAsync(Site site, Route path, CancellationToken cancel)
     {
+        var viaProxy = path == Route.Proxy;
         var target = Endpoint(site);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         limit.CancelAfter(TimeSpan.FromSeconds(8));
@@ -58,7 +60,7 @@ internal static class ConnectionProbe
         int? connect = null;
         bool tunnel = false;
         var values = new List<int>(3);
-        Result Done(Failure error) => new(site, viaProxy, error, connect, values.ToArray(), tunnel);
+        Result Done(Failure error) => new(site, path, error, connect, values.ToArray(), tunnel);
         try
         {
             var proxy = viaProxy ? ProxyFor(target, HttpClient.DefaultProxy) : null;
@@ -70,7 +72,9 @@ internal static class ConnectionProbe
             };
             // Report a TUN only when the socket's source belongs to one.
             // Disabling an HTTP proxy does not bypass the OS routing table.
-            if (!viaProxy)
+            if (path == Route.Physical)
+                handler.ConnectCallback = (_, token) => new ValueTask<Stream>(PhysicalPath.ConnectAsync(site, token));
+            else if (!viaProxy)
             {
                 var tunnels = TunnelAddresses();
                 handler.ConnectCallback = async (ctx, ct) =>
@@ -100,10 +104,11 @@ internal static class ConnectionProbe
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { return Done(Failure.Timeout); }
         catch (Exception e) when (e is IOException or SocketException or WebSocketException or
             HttpRequestException or AuthenticationException or JsonException or InvalidDataException or
-            InvalidOperationException or ArgumentException or NotSupportedException)
+            InvalidOperationException or ArgumentException or NotSupportedException or YamlDotNet.Core.YamlException or KeyNotFoundException)
         {
             cancel.ThrowIfCancellationRequested();
-            return Done(Classify(e));
+            return Done(path == Route.Physical && e.GetBaseException() is InvalidOperationException
+                ? Failure.NoAdapter : Classify(e));
         }
     }
 
