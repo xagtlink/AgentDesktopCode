@@ -196,7 +196,16 @@ const rate = (ctx: GatewayContext, req: HttpRequest): void => {
  */
 const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
   if (ctx.localTasks === undefined) fail('LOCAL_SOURCE_NOT_CONFIGURED', 409);
-  const catalog = await ctx.localTasks.ownerCatalog();
+  let catalog: JsonObject;
+  try {
+    catalog = await ctx.localTasks.ownerCatalog();
+  } catch (error) {
+    // A fresh Link installation has no registered workers. Authenticated
+    // phones can read connection state, but cannot launch or control tasks.
+    if (!(error instanceof GatewayError) || error.code !== 'LOCAL_SOURCE_UNAVAILABLE'
+      || error.httpStatus !== 503) throw error;
+    return { resources: [], launchScopes: [], actions: ['OBSERVE'] };
+  }
   const launches: LaunchScope[] = [];
   const seen = new Set<string>();
   const catalogs = [catalog,

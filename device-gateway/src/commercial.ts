@@ -41,6 +41,12 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     if (req.method === 'POST' && /^\/personal\/v1\/workgroups\/[a-f0-9]{64}\/messages$/.test(req.path)) return false;
     if (new RegExp(`^/personal/v1/local-tasks/${id}/(?:task-preflights|tasks|history/questions(?:/${id})?|tasks/${id}/(?:messages|commands|questions(?:/${id})?))$`).test(req.path)
         || new RegExp(`^/personal/v1/approvals/${id}/decision$`).test(req.path)) return false;
+    // Local CLI input cards share the task's relay entitlement. LocalTaskAccess
+    // still checks APPROVE, task scope, generation and the pending request.
+    if (req.method === 'POST'
+        && new RegExp(`^/personal/v1/local-tasks/${id}/tasks/${id}/input-requests/${id}/responses$`).test(req.path)) {
+      return false;
+    }
     // Task-bound material uploads ride the free lane like task messages —
     // PUT chunks and DELETE remove are the same upload session's verbs.
     if (['POST', 'PUT', 'DELETE'].includes(req.method)

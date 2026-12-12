@@ -59,7 +59,7 @@ async function member() {
     return;
   }
   const login = await owner('POST', path + '/login', { origin: values.origin });
-  console.log(`Enter ${login.userCode} in Control → Account → Connect computer.`);
+  console.log(`Open ${login.verificationUrl} in a browser and approve this computer (code ${login.userCode}).`);
   let retryAfterMs = login.retryAfterMs;
   while (Date.now() < login.expiresAt) {
     await delay(Math.max(100, retryAfterMs));

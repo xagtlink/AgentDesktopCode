@@ -115,8 +115,15 @@ macOS Agent Link app uses:
 
 ## Member cloud task authorization
 
-From an installed package, run `sh install.sh member login`, open the
-account page in Control and enter the printed device code. The command waits for authorization and the user service keeps
+From an installed package, run `sh install.sh member login`, open
+[Connect computer](https://api.steercrew.com/member/device) in a browser
+and enter the printed device code. For a staging build, use
+`sh install.sh member login --origin https://stg-api.steercrew.com` and
+[the staging page](https://stg-api.steercrew.com/member/device). Verify that
+the expected computer and control permissions appear before approving.
+The installer supplies a loopback relay port unless one is configured or
+membership is disabled. Sessions approved before the relay port was enabled
+need a new sign-in to request that consent. The command waits for authorization and the user service keeps
 the private session and refreshes its access token. `member status` shows
 the local sign-in state. `member logout` signs out locally and requests
 revocation of this device if the member service is reachable. These commands

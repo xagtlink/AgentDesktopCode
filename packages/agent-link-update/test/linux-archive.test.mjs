@@ -44,3 +44,17 @@ test('rejects absolute names, parent components, nonfiles and duplicate names', 
     await assert.rejects(extractLinuxArchive(archive, dest), /unsupported or duplicate entry/);
   }
 });
+
+test('accepts shared and engine adapter modules without admitting other adapter files', async t => {
+  const paths = ['adapters/context-usage.mjs', 'adapters/codex-desktop/adapter.mjs',
+    'adapters/terminal/session.mjs'];
+  const { archive, dest } = await fixture(t, paths.map(name => ({ name, type: 'file' })));
+  await extractLinuxArchive(archive, dest);
+  for (const name of paths) assert.equal(await readFile(join(dest, name), 'utf8'), 'fixture');
+  for (const name of ['adapters/terminal/windows-pty.cjs', 'adapters/terminal/package.json',
+    'adapters/terminal/package-lock.json', 'adapters/.hidden.mjs', 'adapters/../x.mjs',
+    'adapters/nested/sub/adapter.mjs']) {
+    const bad = await fixture(t, [{ name, type: 'file' }]);
+    await assert.rejects(extractLinuxArchive(bad.archive, bad.dest), /unsupported or duplicate entry/);
+  }
+});

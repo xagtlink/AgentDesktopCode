@@ -109,7 +109,7 @@ it('ACKs a retransmitted seq DUPLICATE, fails a conflicting one', async () => {
   await running;
 });
 
-it('fails digest mismatch, over-declared bodies, unknown streams and a third stream', async () => {
+it('fails digest mismatch, over-declared bodies, and unknown streams', async () => {
   const sock = new FakeSocket();
   const { running } = await start(sock, stubTarget({}));
   // bodyDigest declared but the bytes hash differently
@@ -129,16 +129,46 @@ it('fails digest mismatch, over-declared bodies, unknown streams and a third str
   await until(() => sock.frames().some(f => f.type === 'ACK'
     && f.receiveStatus === 'REJECTED'), 'rejected ack');
 
-  sock.feed(open({ streamId: '3', declaredTotalLength: '5' }));
-  sock.feed(open({ streamId: '4', declaredTotalLength: '5' }));
-  sock.feed(open({ streamId: '5', declaredTotalLength: '5' }));
-  await until(() => sock.frames().filter(f => f.type === 'ERROR').length >= 3, 'stream cap');
-  // A full box is capacity exhaustion, not an oversized frame — the
-  // codes must stay distinct so the client shows 繁忙, not 过大.
-  expect(sock.frames().filter(f => f.type === 'ERROR')[2])
-    .toMatchObject({ code: 'RELAY_CAPACITY_EXHAUSTED', streamId: '5' });
   sock.close();
   await running;
+});
+
+it('allows two streams per phone for two phones and rejects a fifth until END', async () => {
+  const sock = new FakeSocket();
+  const { running } = await start(sock, stubTarget({}));
+  try {
+    for (let id = 1; id <= 5; id++) {
+      sock.feed(open({ streamId: String(id), requestKey: 'phone-' + id, declaredTotalLength: '1' }));
+    }
+    await until(() => sock.frames().some(f => f.streamId === '5'), 'connector cap');
+    expect(sock.frames().filter(f => f.type === 'WINDOW').map(f => f.streamId))
+      .toEqual(['1', '2', '3', '4']);
+    expect(sock.frames().find(f => f.streamId === '5'))
+      .toMatchObject({ type: 'ERROR', code: 'RELAY_CAPACITY_EXHAUSTED' });
+    sock.feed(grant('4', 1024));
+    sock.feed(data('4', 1, Buffer.from('x')));
+    await until(() => sock.frames().some(f => f.type === 'END' && f.streamId === '4'), 'fourth END');
+    sock.feed(open({ streamId: '6', declaredTotalLength: '1' }));
+    await until(() => sock.frames().some(f => f.streamId === '6'), 'released stream');
+    expect(sock.frames().find(f => f.streamId === '6')).toMatchObject({ type: 'WINDOW' });
+  } finally { sock.close(); await running; }
+});
+
+it('retains the two-envelope byte budget and releases it on peer loss', async () => {
+  const sock = new FakeSocket();
+  const { running } = await start(sock, stubTarget({}));
+  try {
+    for (const id of ['1', '2']) {
+      sock.feed(open({ streamId: id, declaredTotalLength: String(20 * 1024 * 1024) }));
+    }
+    sock.feed(open({ streamId: '3', declaredTotalLength: '1' }));
+    sock.feed({ type: 'ERROR', streamId: '1', code: 'RELAY_PEER_GONE', retryable: true });
+    sock.feed(open({ streamId: '4', declaredTotalLength: '1' }));
+    await until(() => sock.frames().some(f => f.streamId === '4'), 'released byte budget');
+    expect(sock.frames().find(f => f.streamId === '3'))
+      .toMatchObject({ type: 'ERROR', code: 'RELAY_CAPACITY_EXHAUSTED' });
+    expect(sock.frames().find(f => f.streamId === '4')).toMatchObject({ type: 'WINDOW' });
+  } finally { sock.close(); await running; }
 });
 
 it('admits 20 MiB envelopes but rejects an extra byte before opening a stream', async () => {
