@@ -28,6 +28,7 @@ public partial class PhoneConnectionPage : UserControl
     {
         this.navigate = navigate;
         InitializeComponent();
+        TestConnection.Content = ConnectionTestWindow.Label;
         DownloadQr.SetContent(DownloadUrl);
         IsVisibleChanged += (_, _) =>
         {
@@ -258,6 +259,9 @@ public partial class PhoneConnectionPage : UserControl
         try { Process.Start(new ProcessStartInfo(DownloadUrl) { UseShellExecute = true }); }
         catch (Win32Exception) { Notice.Text = "无法打开浏览器，请用手机系统相机扫描下载码。"; }
     }
+
+    private void TestConnection_Click(object sender, RoutedEventArgs e) =>
+        new ConnectionTestWindow { Owner = Window.GetWindow(this) }.ShowDialog();
 
     private void Phones_Click(object sender, RoutedEventArgs e) => navigate("手机列表");
     private void Member_Click(object sender, RoutedEventArgs e) => navigate("会员信息");

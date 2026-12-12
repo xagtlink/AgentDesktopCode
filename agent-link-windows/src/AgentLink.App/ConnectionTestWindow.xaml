@@ -1,0 +1,106 @@
+<Window x:Class="AgentLink.ConnectionTestWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="{DynamicResource LinkSurface}" Foreground="{DynamicResource LinkText}"
+        FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" FontSize="14"
+        Width="812" Height="676" MinWidth="720" MinHeight="440"
+        WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+            <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+            <Setter Property="Padding" Value="16,8"/>
+            <Setter Property="MinWidth" Value="96"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.83"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.67"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.55"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="24,18,24,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,14">
+            <Button x:Name="Run" DockPanel.Dock="Right" Click="Run_Click" VerticalAlignment="Center"
+                    Background="{DynamicResource LinkLibraryAccent}" BorderBrush="{DynamicResource LinkLibraryAccent}"
+                    Foreground="{DynamicResource LinkOnLibraryAccent}" FontWeight="SemiBold"/>
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold"/>
+                    <Border Background="{DynamicResource LinkSelection}" CornerRadius="5" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="Beta" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource LinkLibraryAccent}"/>
+                    </Border>
+                </StackPanel>
+                <TextBlock x:Name="Progress" Style="{StaticResource Hint}" Margin="0,5,12,0" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,5,0">
+                <Border Style="{StaticResource Card}" Padding="16,12">
+                    <StackPanel>
+                        <UniformGrid Columns="3">
+                            <StackPanel Margin="0,0,6,0">
+                                <TextBlock x:Name="LanTitle" Style="{StaticResource Hint}"/>
+                                <TextBlock x:Name="Lan" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,6,0">
+                                <TextBlock Text="Tailscale" Style="{StaticResource Hint}"/>
+                                <TextBlock x:Name="Tail" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock x:Name="ApiTitle" Style="{StaticResource Hint}"/>
+                                <TextBlock x:Name="Service" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock x:Name="EnvironmentNote" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="RelayTitle" FontWeight="SemiBold" FontSize="16" Margin="0,17,0,9"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel x:Name="Rows"/>
+                </Border>
+                <TextBlock x:Name="Legend" Style="{StaticResource Hint}" Margin="2,8,2,0"/>
+                <Border Background="{DynamicResource LinkResumeSurface}" BorderBrush="{DynamicResource LinkResumeStroke}"
+                        BorderThickness="1" CornerRadius="10" Padding="15,11" Margin="0,14,0,0">
+                    <StackPanel>
+                        <TextBlock x:Name="Summary" Foreground="{DynamicResource LinkLibraryAccent}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock x:Name="Advice" Margin="0,5,0,0" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock x:Name="Previous" Style="{StaticResource Hint}" Margin="0,5,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,14,0,0">
+            <Button x:Name="Copy" Click="Copy_Click" DockPanel.Dock="Right" Margin="14,0,0,0"/>
+            <TextBlock x:Name="Note" VerticalAlignment="Center" Style="{StaticResource Hint}"/>
+        </DockPanel>
+    </Grid>
+</Window>

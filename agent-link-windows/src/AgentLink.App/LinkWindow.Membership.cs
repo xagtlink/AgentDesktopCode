@@ -35,6 +35,7 @@ public partial class LinkWindow
         MemberQrStart.Content = T("用 Control 扫码登录", "Sign in with Control");
         MemberQrCancel.Content = T("返回邮箱登录", "Back to email sign-in");
         MemberLogout.Content = T("退出登录…", "Sign out…");
+        MemberNetwork.Content = ConnectionTestWindow.Label;
         MemberRefreshProfile.Content = T("刷新账号资料", "Refresh account details");
         MemberToolsHeading.Text = T("跨设备连接", "Cross-device connections");
         MemberFiles.Content = T("跨设备文件", "Cross-device files");
@@ -316,6 +317,9 @@ public partial class LinkWindow
 
     private void MemberFiles_Click(object sender, RoutedEventArgs e) =>
         new LinkFilesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
+
+    private void MemberNetwork_Click(object sender, RoutedEventArgs e) =>
+        new ConnectionTestWindow { Owner = Window.GetWindow(this) }.ShowDialog();
 
     private void RelayNodes_Click(object sender, RoutedEventArgs e)
     {

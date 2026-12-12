@@ -27,6 +27,8 @@
         <StackPanel Margin="25,21,25,24">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="已配对手机" Style="{StaticResource PageAction}" Click="Phones_Click"/>
+                <Button x:Name="TestConnection" DockPanel.Dock="Right" Margin="0,0,8,0"
+                        Style="{StaticResource PageAction}" Click="TestConnection_Click"/>
                 <TextBlock Text="连接手机" FontSize="24" FontWeight="SemiBold"/>
             </DockPanel>
             <TextBlock x:Name="Computer" Margin="0,5,0,0" Style="{StaticResource Hint}" Text="正在连接本机后台…"/>

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AgentLink.Contracts/AgentLink.Contracts.csproj"/>
+    <Compile Include="../../src/AgentLink.App/ConnectionProbe.cs" Link="ConnectionProbe.cs"/>
+    <Compile Include="../../src/AgentLink.App/LocalConnection.cs" Link="LocalConnection.cs"/>
+  </ItemGroup>
+</Project>

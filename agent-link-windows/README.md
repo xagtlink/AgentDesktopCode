@@ -26,6 +26,16 @@ For a Windows Host launched with a configured local ACS, set `DEVICE_GATEWAY_ACS
 
 **跨设备文件** opens the signed-in member's device and transfer lists. Choose a recipient before selecting a file, or choose a received file and save it to a location you control. File transfers use the member service and its encrypted object storage. Windows protects the device identity with DPAPI. The file window can resume an admitted upload and manage hosted retention.
 
+## Windows connection test
+
+Open **连接手机 → 连接测试** or **会员信息 → 连接测试**. Both entries work while signed out. Opening the dialog starts a read-only check against the public **Beta** endpoints even in a standard build. It does not sign in, assign a relay, edit the VPN, or add persistent routes. The member-only **中继节点与测速** window continues to show the signed-in account's eligible nodes.
+
+The test checks the local phone listener, Tailscale client status and the German Beta readiness endpoint. It opens separate WebSockets to Hong Kong and Germany via the OS default route and, when configured for that host, the system HTTPS proxy. It uses the `service-relay-1` session probe with three matched PING/PONG messages per socket. The setup time and the median round trip are separate. A default socket can traverse a VPN tunnel. The proxy column is for comparison only.
+
+Use **重新测试** after changing networks to compare the previous default medians. Differences up to 10 ms or 10% of the smaller median, whichever is larger, count as similar. Test the same computer from Control to verify the phone path. A local listener alone cannot establish phone reachability.
+
+Run `dotnet run --project agent-link-windows/tests/AgentLink.Network.Smoke` for offline checks. Add `-- --live` for a local status check and live probes to both Beta relays and the service. No account credentials are required.
+
 ## Local scheduled tasks
 
 In the configuration window, choose **迁移定时规则…** to hand off a Native text schedule between this Link and Hosted. A pending handoff keeps its original request after restarting the app. Reopen the panel and choose **重试原请求** to finish checking it.

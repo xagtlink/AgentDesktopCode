@@ -310,6 +310,8 @@
                             <Border Style="{StaticResource MemberCard}">
                                 <StackPanel>
                                     <DockPanel>
+                                        <Button x:Name="MemberNetwork" DockPanel.Dock="Right" Click="MemberNetwork_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Margin="10,0,0,0" VerticalAlignment="Top"/>
                                         <Button x:Name="MemberLogout" DockPanel.Dock="Right" Click="MemberLogout_Click"
                                                 Style="{StaticResource MemberSecondaryButton}" Visibility="Collapsed"
                                                 Margin="14,0,0,0" VerticalAlignment="Top"/>
