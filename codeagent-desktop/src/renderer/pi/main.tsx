@@ -5,17 +5,18 @@ import {Icon} from '../app/Icon';
 import {ReviewPane,restoreSelection,type Location,type ReviewQuote,type Selection} from './ReviewPane';
 import {TurnTranscript} from './TurnTranscript';
 import {SurfacePane} from './SurfacePane';
-import {NewTask} from './NewTask';
+import {NewTask,explain} from './NewTask';
 import {MemberBar} from './MemberBar';
 import './style.css';
 
 declare global { interface Window { sagePi:PiApi } }
 const api = window.sagePi;
-const errorText = (e:unknown) => e instanceof Error ? e.message : String(e);
+const errorText=explain;
 const labels:Record<string,string> = {QUEUED:'已排队',UNKNOWN:'待核对',RUNNING:'运行中',PREPARING:'准备中',SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已停止',CONNECTED:'实时连接',RECONNECTING:'正在重连',DISCONNECTED:'已断开',PASSED:'通过',DISPATCHING:'已受理',ACKNOWLEDGED:'已入队',CONSUMED:'已消费',APPLIED:'已生效'};
 
 function App() {
   const [tasks,setTasks]=useState<PiTaskSummary[]>([]);
+  const [seed,setSeed]=useState<string>();
   const [home,setHome]=useState(false);
   const [store,setStore]=useState('');
   const [pages,setPages]=useState(1),[more,setMore]=useState(false);
@@ -52,11 +53,12 @@ function App() {
   return <div className="layout">
     <header><span className="brand-mark"><Icon name="code" size={18}/></span><b>Sage Code</b><span className="header-divider"/><span>本机工作台</span><MemberBar api={api} onChanged={()=>setReload(n=>n+1)}/></header>
     <aside><div className="heading"><h2><Icon name="list" size={15}/>任务</h2><button className="icon" aria-label="刷新任务" onClick={()=>setReload(n=>n+1)}><Icon name="refresh" size={14}/></button></div>
-      <button className="new-thread" onClick={()=>setHome(true)}>＋ 新建任务</button>
+      <button className="new-thread" onClick={()=>{setSeed(undefined);setHome(true);}}>＋ 新建任务</button>
       {tasks.map(t=><button className={'thread '+(id===t.taskId?'selected':'')} key={t.taskId} onClick={()=>enter(t.taskId)}>
         <strong title={t.title||t.projectName||t.projectId}>{t.title||t.projectName||t.projectId}</strong><small>{t.projectName||t.projectId} · {t.hasPendingInput?'需要你决定':labels[t.state]||t.state}</small></button>)}
       {more&&<button onClick={()=>setPages(p=>p+1)}>更多任务</button>}{error && <p role="alert" className="pi-offline">{error}（自动重连中）<button onClick={()=>setReload(n=>n+1)}>立即重试</button></p>}</aside>
-    {id&&!home ? <Thread key={store+id} taskId={id} store={store}/> : <NewTask api={api} onCreated={task=>{enter(task);setReload(n=>n+1);}}/>}
+    {id&&!home ? <Thread key={store+id} taskId={id} store={store} onNew={project=>{setSeed(project);setHome(true);}}/> : <NewTask key={store+(seed||'')} api={api} store={store}
+      seed={seed?{projectId:seed,name:tasks.find(t=>t.projectId===seed)?.projectName||seed,hasUncommittedChanges:false}:undefined} onCreated={task=>{enter(task);setReload(n=>n+1);}}/>}
   </div>;
 }
 
@@ -73,7 +75,7 @@ function readQueueSubmission(key: string, taskId: string): QueueSubmission | nul
   } catch { return null; }
 }
 
-function Thread({taskId,store}:{taskId:string;store:string}) {
+function Thread({taskId,store,onNew}:{taskId:string;store:string;onNew:(project:string)=>void}) {
   const [view,setView]=useState<PiView|null>(null);
   const [preview,setPreview]=useState('');
   const [status,setStatus]=useState('连接中');
@@ -235,7 +237,12 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
     finally{setBusy(false);update(n=>n+1);}
   }
   return <>
-    <main className="conversation"><div className="conversation-head"><div><span className="context-title"><Icon name="chat" size={14}/>会话</span><h1>{view?.goal?.split('\n')[0]?.slice(0,100)||'任务'}</h1></div><span className="status">{view ? labels[view.state]||view.state : status}</span></div>
+    <main className="conversation"><div className="conversation-head"><div><span className="context-title"><Icon name="chat" size={14}/>会话</span><h1>{view?.goal?.split('\n')[0]?.slice(0,100)||'任务'}</h1>
+      {view?.binding&&<div className="task-binding">已绑定 · {view.binding.providerName||view.binding.source} / {view.binding.configuredModel}
+        {view.binding.actualModel&&<> · 本轮实际 · {view.binding.actualModel}{view.binding.actualEffort?' · '+view.binding.actualEffort:''}</>}
+        {view.binding.state==='unavailable'&&<strong> 原模型配置失效，请恢复后再续聊。</strong>}
+        <button onClick={()=>onNew(view.projectId)}>同项目新建任务</button></div>}
+      </div><span className="status">{view ? labels[view.state]||view.state : status}</span></div>
       <div ref={transcript} className="transcript" onScroll={e=>{const el=e.currentTarget;followTail.current=el.scrollHeight-el.clientHeight-el.scrollTop<52;}}>
         {view && !view.messages.length && <p>{view.goal}</p>}
         {view && <TurnTranscript view={view} preview={preview} open={open}/>}
@@ -245,6 +252,7 @@ function Thread({taskId,store}:{taskId:string;store:string}) {
         {q.method==='confirm'?<><button disabled={busy} onClick={()=>submit(q.inputRequestId,true)}>确认继续</button> <button disabled={busy} onClick={()=>submit(q.inputRequestId,false)}>拒绝</button></>:
         q.method==='select'?(q.options||[]).map(o=><button disabled={busy} key={o} onClick={()=>submit(q.inputRequestId,o)}>{o}</button>):
         <><input aria-label="答复" value={answer} onChange={e=>setAnswer(e.target.value)}/><button disabled={busy||!answer.trim()} onClick={()=>submit(q.inputRequestId,answer)}>提交答复</button></>}</section>)}
+      {view?.heldTurns?.map(q=><p key={q.requestKey} className="turn-queue">配置变化，未发送 · {q.text} <button onClick={()=>setDraft(v=>v?v+'\\n'+q.text:q.text)}>取回文字</button></p>)}
       {!!view?.queuedTurns?.length&&<ol className="turn-queue" aria-label="下一轮队列">{view.queuedTurns.map(q=><li key={q.requestKey}>待执行 · {q.text}</li>)}</ol>}
       <form onSubmit={e=>{e.preventDefault();void submit();}}><label htmlFor="steer">{view?.canFollowUp?'继续同一会话':'补充当前轮'}</label>
         {reference && <div className="review-reference"><span data-testid="review-reference">{reference.label}</span>

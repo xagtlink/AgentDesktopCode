@@ -68,7 +68,7 @@ export function MemberBar({ api, onChanged }: { api: PiApi; onChanged: () => voi
     : state?.model ?? '模型';
   return <details className="member-bar">
     <summary title={offline ? '会员服务不可用：' + offline : undefined}>
-      <Icon name="spark" size={13} />{current}
+      <Icon name="spark" size={13} />新任务默认来源 · {current}
       {member?.signedIn && member.credits ? <em>· {member.credits} credit</em> : null}
       <Icon name="chevron" size={11} />
     </summary>

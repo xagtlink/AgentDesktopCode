@@ -88,3 +88,10 @@ summary{cursor:pointer}[role=alert]{color:var(--red);font-size:12px}.empty{paddi
 .preset-form div{display:flex;gap:6px}
 .member-error{color:var(--red);font-size:12px;margin:4px 0}
 .pi-offline button{margin-left:6px}
+
+.model-picks{border:0;padding:0;margin:0 0 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;min-width:0}
+.new-task .model-picks label{margin:0;min-width:0;flex:1 1 112px;font-size:12px}
+.model-picks select{display:block;width:100%;margin-top:4px;padding:7px;border:1px solid var(--border);border-radius:6px;background:var(--field);color:var(--ink)}
+.task-binding{font-size:12px;color:var(--muted);margin-top:5px;overflow-wrap:anywhere}
+.task-binding button{color:var(--accent);padding:2px 6px;font-size:12px}
+.task-binding strong{color:var(--red)}
