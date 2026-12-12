@@ -14,29 +14,48 @@ namespace AgentLink;
 // credentials, device identity or invitations to either diagnostic endpoint.
 internal static class ConnectionProbe
 {
-    internal enum Site { HongKong, Germany }
+    // Numeric values are persisted in existing VPN rule backups.
+    internal enum Site { Relay = 0, Service = 1 }
     internal enum Route { Default, Physical, Proxy }
+    internal enum ProbeGroup { Current, Comparison }
     internal enum Failure { None, Dns, Tcp, Tls, Timeout, Upgrade, Protocol, Network, NoProxy, NoAdapter, NoPublicAddress }
     internal record Result(Site Site, Route Path, Failure Error, int? ConnectMs = null,
-        int[]? Samples = null, bool Tunnel = false)
+        int[]? Samples = null, bool Tunnel = false, bool? ObservedDirect = null, bool Connected = true)
     {
+        // A socket entering a TUN may still exit directly under a domain rule.
+        internal bool? Direct => Path switch
+        {
+            Route.Physical => true,
+            Route.Proxy => ObservedDirect ?? false,
+            _ => ObservedDirect ?? (Connected && !Tunnel ? true : null)
+        };
+        internal Route? DefaultRoute => Path != Route.Default ? null : Direct switch
+        {
+            true => Route.Physical,
+            false => Route.Proxy,
+            null => null
+        };
         internal int? Median => Samples is { Length: 3 } && Error == Failure.None
             ? Samples.Order().ElementAt(1) : null;
     }
 
     internal static readonly Uri Api = new("https://stg-api.steercrew.com/api/daily/v1/readyz");
-    internal static Uri Endpoint(Site site) => site switch
-    {
-        Site.HongKong => new("wss://stg-relay-hk.steercrew.com:9443/relay/v1/sessions"),
-        Site.Germany => new("wss://stg-api.steercrew.com/relay/v1/sessions"),
-        _ => throw new ArgumentOutOfRangeException(nameof(site))
-    };
+    // Use the mobile catalog codes even when this public test is run signed out.
+    // The relay probe uses its dedicated test port, independent of member routing.
+    private static readonly (string Code, Uri Address)[] Nodes =
+    [
+        ("t-hk-01", new("wss://stg-relay-hk.steercrew.com:9443/relay/v1/sessions")),
+        ("c-de-01", new("wss://stg-api.steercrew.com/relay/v1/sessions"))
+    ];
+
+    internal static Uri Endpoint(Site site) => Nodes[(int)site].Address;
+    internal static string NodeCode(Site site) => Nodes[(int)site].Code;
 
     internal static Result? Preferred(IEnumerable<Result> results) =>
         results.Where(r => r.Path == Route.Default && r.Median.HasValue)
             .OrderBy(r => r.Median).ThenBy(r => r.ConnectMs).FirstOrDefault();
 
-    // Avoid steering a user to another region based on a few milliseconds of jitter.
+    // Avoid steering a user to another node based on a few milliseconds of jitter.
     internal static bool Similar(int first, int second) =>
         Math.Abs(first - second) <= Math.Max(10, Math.Min(first, second) / 10);
 
@@ -50,6 +69,23 @@ internal static class ConnectionProbe
         return selected is null || selected == https || selected.UserInfo.Length != 0 ? null : selected;
     }
 
+    // The initial refresh never forces an interface or tries a system proxy.
+    // The explicit comparison has exactly two independent probes per node.
+    internal static (Site Site, Route Path)[] Targets(ProbeGroup group)
+    {
+        Route[] paths = group switch
+        {
+            ProbeGroup.Current => [Route.Default],
+            ProbeGroup.Comparison => [Route.Physical, Route.Proxy],
+            _ => throw new ArgumentOutOfRangeException(nameof(group))
+        };
+        return (from site in Enum.GetValues<Site>() from path in paths select (site, path)).ToArray();
+    }
+
+    internal static bool MarkDefault(Result? current, Result compared) =>
+        current?.Site == compared.Site && current.DefaultRoute == compared.Path &&
+        compared.Error == Failure.None && compared.Direct == current.Direct;
+
     internal static async Task<Result> MeasureAsync(Site site, Route path, CancellationToken cancel)
     {
         var viaProxy = path == Route.Proxy;
@@ -59,8 +95,10 @@ internal static class ConnectionProbe
         var token = limit.Token;
         int? connect = null;
         bool tunnel = false;
+        IPEndPoint? source = null;
+        bool? direct = null;
         var values = new List<int>(3);
-        Result Done(Failure error) => new(site, path, error, connect, values.ToArray(), tunnel);
+        Result Done(Failure error) => new(site, path, error, connect, values.ToArray(), tunnel, direct, source != null || path == Route.Physical);
         try
         {
             var proxy = viaProxy ? ProxyFor(target, HttpClient.DefaultProxy) : null;
@@ -74,7 +112,7 @@ internal static class ConnectionProbe
             // Disabling an HTTP proxy does not bypass the OS routing table.
             if (path == Route.Physical)
                 handler.ConnectCallback = (_, token) => new ValueTask<Stream>(PhysicalPath.ConnectAsync(site, token));
-            else if (!viaProxy)
+            else
             {
                 var tunnels = TunnelAddresses();
                 handler.ConnectCallback = async (ctx, ct) =>
@@ -83,8 +121,8 @@ internal static class ConnectionProbe
                     try
                     {
                         await socket.ConnectAsync(ctx.DnsEndPoint, ct);
-                        if (socket.LocalEndPoint is IPEndPoint local)
-                            tunnel = tunnels.Contains(local.Address.MapToIPv6());
+                        source = socket.LocalEndPoint as IPEndPoint;
+                        if (!viaProxy && source != null) tunnel = tunnels.Contains(source.Address.MapToIPv6());
                         return new NetworkStream(socket, ownsSocket: true);
                     }
                     catch { socket.Dispose(); throw; }
@@ -98,7 +136,10 @@ internal static class ConnectionProbe
             connect = (int)watch.ElapsedMilliseconds;
             if (ws.SubProtocol != "service-relay-1") return Done(Failure.Upgrade);
             limit.CancelAfter(TimeSpan.FromSeconds(5));
+            var exit = source != null && (tunnel || viaProxy)
+                ? ClashController.IsDirectAsync(site, source, token) : null;
             await PingAsync(ws, values, token);
+            if (exit != null) direct = await exit;
             return Done(Failure.None);
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { return Done(Failure.Timeout); }

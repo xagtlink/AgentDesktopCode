@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using static AgentLink.ConnectionProbe;
 using static AgentLink.ClashProfile;
 
@@ -75,13 +76,74 @@ internal sealed class ClashController : IDisposable
         address is { IsLoopback: true, Scheme: "http" } && new[] { "mixed-port", "port" }.Any(k =>
             live.TryGetProperty(k, out var value) && value.TryGetInt32(out int port) && port == address.Port);
 
+    // Match only this open test socket. Never log, save or surface unrelated
+    // connections. An unverified tunnel is not evidence of a proxy exit.
+    internal static async Task<bool?> IsDirectAsync(Site site, IPEndPoint local, CancellationToken token)
+    {
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lookup.CancelAfter(TimeSpan.FromSeconds(1));
+        try
+        {
+            var client = ClashClient.Running();
+            if (client == null) return null;
+            using var controller = new ClashController(client);
+            var snapshot = await controller.Get("connections", lookup.Token);
+            return MatchExit(snapshot.GetProperty("connections"), site, local);
+        }
+        catch (Exception) when (!token.IsCancellationRequested) { return null; }
+    }
+
+    internal static bool? MatchExit(JsonElement connections, Site site, IPEndPoint local)
+    {
+        var endpoint = Endpoint(site);
+        bool? direct = null;
+        foreach (var connection in connections.EnumerateArray())
+        {
+            if (!connection.TryGetProperty("metadata", out var meta) ||
+                !meta.TryGetProperty("host", out var host) ||
+                !endpoint.Host.Equals(host.GetString(), StringComparison.OrdinalIgnoreCase) ||
+                !meta.TryGetProperty("network", out var net) || net.GetString() != "tcp" ||
+                !meta.TryGetProperty("sourcePort", out var port) || port.ToString() != local.Port.ToString() ||
+                !meta.TryGetProperty("sourceIP", out var ip) || !IPAddress.TryParse(ip.GetString(), out var source) ||
+                !source.MapToIPv6().Equals(local.Address.MapToIPv6()) ||
+                !meta.TryGetProperty("destinationPort", out var dest) || dest.ToString() != endpoint.Port.ToString())
+                continue;
+            if (direct.HasValue || !connection.TryGetProperty("chains", out var chain) ||
+                chain.ValueKind != JsonValueKind.Array || chain.GetArrayLength() == 0) return null;
+            if (chain.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(c.GetString())))
+                return null;
+            direct = chain.EnumerateArray().Any(c => c.GetString() == "DIRECT");
+        }
+        return direct;
+    }
+
+    // Mihomo renders a binary AND expression with && and canonical field
+    // names in /rules. Accept this exact shape only; keep its target exact.
+    private static bool MatchesAnd(string rule, JsonElement live)
+    {
+        var match = Regex.Match(rule,
+            @"\AAND,\(\(DST-PORT,([0-9]{1,5})\),\(NETWORK,(TCP|UDP)\)\),([^,]+)\z",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        if (!match.Success) return false;
+        var payload = $"((DstPort,{match.Groups[1].Value}) && (Network,{match.Groups[2].Value}))";
+        return string.Equals(live.GetProperty("type").GetString(), "AND", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(live.GetProperty("payload").GetString(), payload, StringComparison.OrdinalIgnoreCase)
+            && live.GetProperty("proxy").GetString() == match.Groups[3].Value;
+    }
+
     internal static bool SameRules(string[] file, JsonElement live)
     {
         if (file.Length != live.GetArrayLength()) return false;
         int i = 0;
         foreach (var rule in live.EnumerateArray())
         {
-            var fields = file[i++].Split(',', StringSplitOptions.TrimEntries);
+            var line = file[i++];
+            if (line.StartsWith("AND,", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!MatchesAnd(line, rule)) return false;
+                continue;
+            }
+            var fields = line.Split(',', StringSplitOptions.TrimEntries);
             var kind = fields[0].Replace("-", "").ToUpperInvariant();
             if (kind == "IPCIDR6") kind = "IPCIDR";
             int proxyIndex = kind == "MATCH" ? 1 : 2;

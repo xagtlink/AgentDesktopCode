@@ -79,8 +79,8 @@
                     <StackPanel Margin="0,0,6,0">
                         <TextBlock x:Name="Method" FontWeight="SemiBold" FontSize="16"/>
                         <StackPanel Orientation="Horizontal" Margin="0,13,0,12">
-                            <CheckBox x:Name="HongKong" Click="Changed" Foreground="{DynamicResource LinkText}" Margin="0,0,22,0" VerticalContentAlignment="Center"/>
-                            <CheckBox x:Name="Germany" Click="Changed" Foreground="{DynamicResource LinkText}" VerticalContentAlignment="Center"/>
+                            <CheckBox x:Name="RelayNode" Click="Changed" Foreground="{DynamicResource LinkText}" Margin="0,0,22,0" VerticalContentAlignment="Center"/>
+                            <CheckBox x:Name="ServiceNode" Click="Changed" Foreground="{DynamicResource LinkText}" VerticalContentAlignment="Center"/>
                         </StackPanel>
                         <Border CornerRadius="7" Background="{DynamicResource LinkSurface}" BorderThickness="1"
                                 BorderBrush="{DynamicResource LinkLine}" Padding="11,9">

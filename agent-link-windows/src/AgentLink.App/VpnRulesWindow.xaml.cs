@@ -13,25 +13,27 @@ internal partial class VpnRulesWindow : Window
 {
     private readonly DirectPlan? plan;
     private readonly Site[] defaults;
+    private readonly bool compared;
     internal bool ReviewManaged { get; private set; }
     internal bool TestAgain { get; private set; }
     private VpnClient SelectedClient => (VpnClient)Clients.SelectedItem;
     private Site[] Sites => Enum.GetValues<Site>().Where(s =>
-        (s == Site.HongKong ? HongKong : Germany).IsChecked == true).ToArray();
+        (s == Site.Relay ? RelayNode : ServiceNode).IsChecked == true).ToArray();
 
-    internal VpnRulesWindow(DirectPlan? plan, VpnClient? detected, Site[] suggested)
+    internal VpnRulesWindow(DirectPlan? plan, VpnClient? detected, Site[] suggested, bool compared)
     {
         InitializeComponent();
         LinkTheme.Apply(Resources);
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 24);
         this.plan = plan;
+        this.compared = compared;
         defaults = suggested.Length > 0 ? suggested : Enum.GetValues<Site>();
-        Title = Heading.Text = T("VPN 直连规则 · Beta", "VPN direct rules · Beta");
+        Title = Heading.Text = T("优化配置 · Beta", "Optimize settings · Beta");
         Status.Text = detected == null ? T("请选择客户端。预览和导出不会修改正在运行的配置。",
             "Choose a client. Preview and export leave running profiles unchanged.") :
             T($"检测到 {detected.Name}。可为其他客户端准备规则。", $"Detected {detected.Name}. You can also prepare rules for another client.");
-        HongKong.Content = T("香港", "Hong Kong");
-        Germany.Content = T("德国", "Germany");
+        RelayNode.Content = ConnectionTestWindow.NodeTitle(Site.Relay);
+        ServiceNode.Content = ConnectionTestWindow.NodeTitle(Site.Service);
         Retest.Content = T("返回并重测", "Retest");
         Clients.ItemsSource = VpnClient.All;
         Clients.SelectedItem = detected ?? VpnClient.All[0];
@@ -42,10 +44,10 @@ internal partial class VpnRulesWindow : Window
     {
         if (Clients.SelectedItem == null) return;
         var managed = SelectedClient.Managed;
-        HongKong.IsEnabled = Germany.IsEnabled = !managed;
+        RelayNode.IsEnabled = ServiceNode.IsEnabled = !managed;
         var sites = CanReview ? plan!.Sites : defaults;
-        HongKong.IsChecked = sites.Contains(Site.HongKong);
-        Germany.IsChecked = sites.Contains(Site.Germany);
+        RelayNode.IsChecked = sites.Contains(Site.Relay);
+        ServiceNode.IsChecked = sites.Contains(Site.Service);
         ContentScroll.ScrollToTop();
         Draw();
     }
@@ -65,11 +67,11 @@ internal partial class VpnRulesWindow : Window
             : hiddify ? T("合并导出…", "Merge export…") : T("保存规则…", "Save rules…");
         Copy.Content = copyDomains ? T("复制域名", "Copy domains") : T("复制规则", "Copy rules");
         Copy.IsEnabled = sites.Length != 0;
-        Preview.Text = sites.Length == 0 ? T("请至少选择一个地区。", "Select a region.") :
+        Preview.Text = sites.Length == 0 ? T("请至少选择一个节点。", "Select a node.") :
             string.Join(Environment.NewLine, VpnRules.Hosts(sites).Select(h => $"{h}  →  DIRECT"));
-        Scope.Text = sites.Contains(Site.Germany)
-            ? T("匹配所有应用访问的选中域名。德国域名也用于 Beta 登录。",
-                "Applies to these hosts in all apps. Germany also handles Beta sign-in.")
+        Scope.Text = sites.Contains(Site.Service)
+            ? T("匹配所有应用访问的选中域名。服务节点也用于 Beta 登录。",
+                "Applies to these hosts in all apps. The service node also handles Beta sign-in.")
             : T("仅匹配选中域名，对所有应用生效。", "Matches the selected host across all apps.");
         (Method.Text, Steps.Text, Undo.Text) = client.Kind switch
         {
@@ -92,9 +94,11 @@ internal partial class VpnRulesWindow : Window
             _ => (client.Name + T(" · 本机规则", " · Local rules"),
                 CanReview ? T("确认弹窗中的域名后，Link 会备份并重载当前规则。可能需要重新连接。",
                     "Review the domains before confirming. Link backs up changes and reloads the profile. Connections may restart.") :
+                    !compared ? T("点“返回并重测”比较直连和代理，再预览可用的优化方案。",
+                        "Select Retest to compare direct and proxy connections before reviewing changes.") :
                     T("仅运行这款客户端，启用规则模式并重新测试。确认有可优化的路径或已有备份后，才能应用或恢复。",
                       "Run only this client in Rule mode and retest. A verified improvement or an existing backup is required."),
-                T("恢复时请选择同一客户端和订阅，使用“恢复原配置”。", "Use Restore with the same client and subscription to undo."))
+                T("恢复时请选择同一客户端和订阅，点“预览恢复”。", "Use Restore with the same client and subscription to undo."))
         };
     }
 

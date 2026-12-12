@@ -42,6 +42,7 @@ public partial class LinkWindow
         MemberToolsHeading.Text = T("跨设备连接", "Cross-device connections");
         MemberFiles.Content = T("跨设备文件", "Cross-device files");
         RelayNodes.Content = T("中继节点与测速", "Relay nodes & latency");
+        SwitchRelay.Content = RelayNodesWindow.Label;
         RelayDirect.Content = T("优化远程直连", "Optimize relay routing");
         RelayDirect.ToolTip = T("为当前中继节点写入直连路由", "Add direct routes for the current relay nodes.");
         AutomationProperties.SetName(MemberQrImage, T("会员登录二维码", "Member sign-in QR code"));
@@ -129,7 +130,10 @@ public partial class LinkWindow
         MemberEmailRow.IsEnabled = MemberCodeRow.IsEnabled = MemberQrRow.IsEnabled = MemberLogout.IsEnabled = canAct;
         MemberRefreshProfile.IsEnabled = canAct;
         MemberFiles.IsEnabled = MemberHostReady && phase == "LINKED" && !backendBusy;
-        RelayNodes.IsEnabled = RelayDirect.IsEnabled = canAct;
+        // Keep one test entry per account state. The public test does not
+        // depend on the member relay catalog or the ability to change nodes.
+        MemberNetwork.Visibility = VisibilityOf(!signedIn);
+        SwitchRelay.IsEnabled = RelayDirect.IsEnabled = canAct;
         if (phase != "LINKED" || !MemberHostReady)
         {
             MemberRelayInfo.Text = !MemberHostReady ? T("本机后台暂不可用。", "The local service is unavailable.")
@@ -323,8 +327,9 @@ public partial class LinkWindow
     private void MemberNetwork_Click(object sender, RoutedEventArgs e) =>
         new ConnectionTestWindow { Owner = Window.GetWindow(this) }.ShowDialog();
 
-    private void RelayNodes_Click(object sender, RoutedEventArgs e)
+    private void SwitchRelay_Click(object sender, RoutedEventArgs e)
     {
+        if (!MemberCanAct || !MemberIsSignedIn) return;
         new RelayNodesWindow { Owner = Window.GetWindow(this) }.ShowDialog();
         nextRelayRefresh = default;
     }
@@ -340,7 +345,7 @@ public partial class LinkWindow
                 memberStatus?.MemberState == "LINKED" && reply.Ok)
             {
                 var route = RelayNodesWindow.Connected(reply.Data);
-                MemberRelayInfo.Tag = route is null ? null : RelayNodesWindow.NodeLabel(route, En);
+                MemberRelayInfo.Tag = route is null ? null : RelayNodesWindow.NodeLabel(route);
                 RenderMembership();
             }
         }

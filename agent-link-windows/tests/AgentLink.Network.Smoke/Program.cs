@@ -25,10 +25,18 @@ if (args is ["--live"])
         catch (Exception e) { Console.WriteLine("Controller check unavailable: " + e.GetType().Name); }
     }
     Console.WriteLine(await LocalConnection.ReadAsync(limit.Token));
-    var results = await Task.WhenAll(from site in Enum.GetValues<Site>() from path in Enum.GetValues<Route>()
-                                    select MeasureAsync(site, path, limit.Token));
-    foreach (var r in results)
-        Console.WriteLine($"{r.Site} path={r.Path} tunnel={r.Tunnel} {r.Error} handshake={r.ConnectMs} ms samples=[{string.Join(",",r.Samples!)}] median={r.Median}");
+    var results = new List<Result>();
+    foreach (var group in Enum.GetValues<ProbeGroup>())
+    {
+        var rows = await Task.WhenAll(Targets(group).Select(t => MeasureAsync(t.Site, t.Path, limit.Token)));
+        Check(rows.Length == (group == ProbeGroup.Current ? 2 : 4));
+        foreach (var r in rows)
+        {
+            var badge = MarkDefault(results.FirstOrDefault(a => a.Site == r.Site && a.Path == Route.Default), r);
+            Console.WriteLine($"{group} {NodeCode(r.Site)} path={r.Path} tunnel={r.Tunnel} direct={r.Direct} badge={badge} {r.Error} handshake={r.ConnectMs} ms samples=[{string.Join(",",r.Samples!)}] median={r.Median}");
+        }
+        results.AddRange(rows);
+    }
     Console.WriteLine($"API ready={await ready} best default={Preferred(results)?.Site}");
     var plan = await ClashOptimizer.PreviewAsync(results, limit.Token);
     Console.WriteLine(plan == null ? "No compatible profile." :
@@ -36,26 +44,74 @@ if (args is ["--live"])
     return;
 }
 
-var hk = new Result(Site.HongKong, Route.Default, Failure.None, 200, [70, 420, 80]);
+var hk = new Result(Site.Relay, Route.Default, Failure.None, 200, [70, 420, 80]);
 Check(LocalConnection.ParseTail("""{"BackendState":"Stopped"}""").State == TailState.Offline);
 Check(LocalConnection.ParseTail("""{"BackendState":"Running","Self":{"Online":true},"TailscaleIPs":["100.101.1.1"]}""").Ip != null);
 Check(LocalConnection.ParseTail("""{"BackendState":"Running","Self":{"Online":true},"ExitNodeStatus":{}}""").State == TailState.ExitNode);
-var de = new Result(Site.Germany, Route.Default, Failure.None, 150, [192, 210, 201]);
+var de = new Result(Site.Service, Route.Default, Failure.None, 150, [192, 210, 201]);
 Check(hk.Median == 80 && Preferred([hk, de]) == hk);
 Check(Similar(423,424) && Similar(40,45) && !Similar(745,455));
 Check(Preferred([de, hk with { Path = Route.Proxy }, hk with { Path = Route.Physical }]) == de);
 Check(Preferred([hk with { Samples = [1, 2] }, de with { Error = Failure.Timeout }]) == null);
-Check(Endpoint(Site.HongKong).Port == 9443 && Endpoint(Site.Germany).Port == 443);
+Check(NodeCode(Site.Relay) == "t-hk-01" && Endpoint(Site.Relay).Authority == "stg-relay-hk.steercrew.com:9443");
+Check(NodeCode(Site.Service) == "c-de-01" && Endpoint(Site.Service).Host == Api.Host && Endpoint(Site.Service).Port == 443);
+Check(JsonSerializer.Deserialize<Site[]>("[0,1]") is [Site.Relay, Site.Service]);
 Check(Classify(new WebSocketException("DNS", new SocketException((int)SocketError.HostNotFound))) == Failure.Dns);
 Check(Classify(new System.Security.Authentication.AuthenticationException()) == Failure.Tls);
-Check(ProxyFor(Endpoint(Site.Germany), new WebProxy()) == null);
-Check(ProxyFor(Endpoint(Site.HongKong), new WebProxy("http://127.0.0.1:8080"))?.Port == 8080);
+Check(ProxyFor(Endpoint(Site.Service), new WebProxy()) == null);
+Check(ProxyFor(Endpoint(Site.Relay), new WebProxy("http://127.0.0.1:8080"))?.Port == 8080);
+CheckPaths();
 CheckClientRules();
 await CheckVerge(hk, de);
 await CheckParty(hk, de);
 foreach (string mode in new[] { "ok", "wrong-id", "wrong-type", "large", "timeout" })
     await Exchange(mode);
 Console.WriteLine("PASS: endpoints, median, proxy selection, errors, fragmented replies, invalid messages, cancellation.");
+
+static void CheckPaths()
+{
+    var defaults = Targets(ProbeGroup.Current);
+    var compare = Targets(ProbeGroup.Comparison);
+    Check(defaults.SequenceEqual([(Site.Relay, Route.Default), (Site.Service, Route.Default)]));
+    Check(compare.SequenceEqual([(Site.Relay, Route.Physical), (Site.Relay, Route.Proxy),
+        (Site.Service, Route.Physical), (Site.Service, Route.Proxy)]));
+    Check(!defaults.Intersect(compare).Any());
+
+    var current = new Result(Site.Relay, Route.Default, Failure.None, 200, [400, 410, 420]);
+    var proxy = current with { Path = Route.Proxy, Samples = [30, 32, 31] };
+    var physical = proxy with { Path = Route.Physical };
+    Check(MarkDefault(current, physical) && !MarkDefault(current, proxy));
+    Check(!MarkDefault(null, physical) && !MarkDefault(current, physical with { Site = Site.Service }));
+    Check(!MarkDefault(current with { Connected = false, Error = Failure.Tcp }, physical));
+    var tunnel = current with { Tunnel = true };
+    Check(!MarkDefault(tunnel, physical) && !MarkDefault(tunnel, proxy));
+    Check(MarkDefault(tunnel with { ObservedDirect = true }, physical));
+    var proxied = tunnel with { ObservedDirect = false };
+    Check(MarkDefault(proxied, proxy) && !MarkDefault(proxied, physical));
+    Check(!MarkDefault(proxied, proxy with { ObservedDirect = true }));
+    Check(!MarkDefault(proxied, proxy with { Error = Failure.NoProxy }));
+
+    var source = new IPEndPoint(IPAddress.Loopback, 7250);
+    var meta = new { sourceIP = "127.0.0.1", sourcePort = "7250", network = "tcp",
+        destinationPort = 9443, host = Endpoint(Site.Relay).Host };
+    var local = new { metadata = meta, chains = new[] { "DIRECT" } };
+    var remote = local with { chains = ["TestServer", "Group"] };
+    bool? Exit(params object[] rows) => ClashController.MatchExit(JsonSerializer.SerializeToElement(rows), Site.Relay, source);
+    Check(Exit(local) == true && Exit(remote) == false && Exit(local, remote) == null);
+    Check(Exit(local with { metadata = meta with { host = "other.test" } }) == null);
+    Check(Exit(local with { metadata = meta with { sourceIP = "127.0.0.2" } }) == null);
+    Check(Exit(local with { metadata = meta with { sourcePort = "7251" } }) == null);
+    Check(Exit(local with { metadata = meta with { destinationPort = 443 } }) == null);
+    Check(Exit(local with { metadata = meta with { network = "udp" } }) == null);
+    Check(Exit(local with { chains = [] }) == null && Exit(local with { chains = [""] }) == null);
+
+    var and = JsonSerializer.SerializeToElement(new[] { new { type = "AND", payload = "((DstPort,443) && (Network,udp))", proxy = "Demo" } });
+    Check(ClashController.SameRules(["AND,((DST-PORT,443),(NETWORK,UDP)),Demo"], and));
+    Check(!ClashController.SameRules(["AND,((DST-PORT,443),(NETWORK,TCP)),Demo"], and));
+    Check(!ClashController.SameRules(["AND,((DST-PORT,443),(NETWORK,UDP)),Other"], and));
+    Check(!ClashController.SameRules(["AND,((DST-PORT,80),(NETWORK,UDP)),Demo"], and));
+    Console.WriteLine("PASS: independent default refresh (2), direct/proxy matrix (4), default labels, connection identity and rule matching.");
+}
 
 static void CheckClientRules()
 {
@@ -64,10 +120,11 @@ static void CheckClientRules()
     Check(VpnClient.Unique([]) == null && VpnClient.Unique([VpnKind.Verge, VpnKind.Hiddify]) == null);
     foreach (var c in VpnClient.All)
         Check(VpnClient.Unique([c.Kind, c.Kind]) == c && c.Processes.Length > 0);
-    var hk = new Result(Site.HongKong, Route.Default, Failure.None, 1200, [468,466,509], true);
+    var hk = new Result(Site.Relay, Route.Default, Failure.None, 1200, [468,466,509], true);
     var direct = hk with { Path = Route.Physical, Samples = [41,49,46], Tunnel = false };
-    Check(VpnRules.Suggest([hk, direct]).SequenceEqual([Site.HongKong]));
+    Check(VpnRules.Suggest([hk, direct]).SequenceEqual([Site.Relay]));
     Check(VpnRules.Suggest([hk with {Tunnel=false}, direct]).Length == 0);
+    Check(VpnRules.Suggest([hk with {ObservedDirect=true}, direct]).Length == 0);
     Check(VpnRules.Suggest([hk, direct with {Error=Failure.NoPublicAddress}]).Length == 0);
     var sites = Enum.GetValues<Site>();
     var domains = VpnRules.Hosts(sites);
@@ -90,7 +147,7 @@ static void CheckClientRules()
     Check(VpnRules.Export(VpnKind.Hiddify, sites, merged) == merged);
     foreach (var c in VpnClient.All.Where(c => !c.Managed))
     {
-        var one = VpnRules.Export(c.Kind, [Site.Germany], merged);
+        var one = VpnRules.Export(c.Kind, [Site.Service], merged);
         Check(one.Contains(domains[1]) && !one.Contains(domains[0]));
     }
     foreach (var invalid in new[] { null, "{}", """{"rules":[]}""", """{"1":[{"3":"bad","4":100}]}""",
@@ -114,7 +171,7 @@ static void CheckClientRules()
         catch(InvalidDataException) { }
     }
     finally { test.Delete(true); }
-    Console.WriteLine("PASS: six clients, ambiguity, route suggestions, region scope, JS/YAML/JSON, Hiddify merge and backup protection.");
+    Console.WriteLine("PASS: six clients, ambiguity, route suggestions, node scope, JS/YAML/JSON, Hiddify merge and backup protection.");
 }
 
 static async Task CheckVerge(Result hk, Result de)
@@ -122,7 +179,7 @@ static async Task CheckVerge(Result hk, Result de)
     Check(!ClashController.PublicIp(IPAddress.Parse("198.18.1.1")));
     Check(!ClashController.PublicIp(IPAddress.Loopback));
     Check(!ClashController.PublicIp(IPAddress.Parse("100.64.0.1")));
-    Check(ClashOptimizer.Recommend([400, 199], [40, 204]).SequenceEqual([Site.HongKong]));
+    Check(ClashOptimizer.Recommend([400, 199], [40, 204]).SequenceEqual([Site.Relay]));
     Check(ClashOptimizer.Recommend([400, 199], [null, 199]).Length == 0);
     var test = Directory.CreateTempSubdirectory("link-verge-");
     try
@@ -212,7 +269,14 @@ static async Task CheckParty(Result hk, Result de)
                 _ => Task.FromResult(pass));
         Check(Plan(false).Sites.Length == 0 && !File.Exists(file));
         Check(ClashOptimizer.Inspect(client, store, prior.Select(r => r with { Tunnel = false })).Sites.Length == 0);
-        Check(Plan(false,true) is { Path: Route.Proxy, Sites: [Site.HongKong] });
+        Check(Plan(false,true) is { Path: Route.Proxy, Sites: [Site.Relay] });
+        Check(ClashOptimizer.Inspect(client, store, [hk, de]).Sites.Length == 0);
+        Check(ClashOptimizer.Inspect(client, store, [prior[2], prior[3]]).Sites.Length == 0);
+        Check(ClashOptimizer.Inspect(client, store, [hk, prior[4]], false, true).Sites.Length == 0);
+        Check(ClashOptimizer.Inspect(client, store, [hk, prior[2], prior[4]], false, true) is
+            { Path: Route.Proxy, Sites: [Site.Relay], Physical: [41, null] });
+        Check(ClashOptimizer.Inspect(client, store, [hk, prior[2], prior[4] with { ObservedDirect = true }], false, true).Sites.Length == 0);
+        Check(ClashOptimizer.Inspect(client, store, [prior[0] with { ObservedDirect = true }, prior[2]]).Sites.Length == 0);
         var plan = Plan();
         Check(plan.Client == client && plan.Sites.Length == 2 && !File.Exists(file));
         File.WriteAllText(current, selected.Replace("current: abc", "current: def"));

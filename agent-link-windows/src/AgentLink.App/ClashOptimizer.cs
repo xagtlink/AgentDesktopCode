@@ -72,10 +72,14 @@ internal static class ClashOptimizer
         var path = tun ? Route.Default : Route.Proxy;
         var before = Medians(path);
         var physical = Medians(Route.Physical);
-        // A successful socket that never entered TUN cannot be sped up by its rules.
-        if (tun)
-            foreach (var r in results.Where(r => r.Path == Route.Default && r.Median.HasValue && !r.Tunnel))
-                physical[(int)r.Site] = null;
+        // Refresh alone has no comparison. A path already confirmed DIRECT
+        // (including a TUN domain rule) cannot benefit from another rule.
+        foreach (var site in Enum.GetValues<Site>())
+        {
+            var baseline = results.FirstOrDefault(r => r.Site == site && r.Path == path);
+            if (baseline == null || baseline.Direct == true)
+                physical[(int)site] = null;
+        }
         var sites = Candidates(before, physical, tun, handlesProxy);
         if (sites.Length > 0)
         {

@@ -61,7 +61,7 @@ internal static class VpnRules
     {
         var rows = results.ToList();
         return Enum.GetValues<Site>().Where(s =>
-            rows.FirstOrDefault(r => r.Site == s && r.Path == Route.Default) is { Tunnel: true, Median: int current } &&
+            rows.FirstOrDefault(r => r.Site == s && r.Path == Route.Default) is { Tunnel: true, Direct: not true, Median: int current } &&
             rows.FirstOrDefault(r => r.Site == s && r.Path == Route.Physical)?.Median is int direct &&
             direct < current && !Similar(direct, current)).ToArray();
     }
@@ -69,7 +69,7 @@ internal static class VpnRules
     internal static string[] Hosts(Site[] sites)
     {
         if (sites.Length is < 1 or > 2 || sites.Distinct().Count() != sites.Length)
-            throw new ArgumentException("Select one or two distinct regions.");
+            throw new ArgumentException("Select one or two distinct nodes.");
         return sites.Select(s => Endpoint(s).Host).ToArray();
     }
 
