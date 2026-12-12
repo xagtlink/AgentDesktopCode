@@ -174,6 +174,7 @@ async function exercise() {
   await expect(button('停止本轮')).toHaveCount(0);
   await page.locator('.review-toggle').click();
   await button('暂存 search.ts').click();
+  await expect(button('提交已暂存的 1 个文件')).toBeVisible();
   await page.getByLabel('提交说明',{exact:true}).fill('Add search');
   if (process.env.LINK_REVIEW_SCREENSHOT) {
     await page.locator('.review-file-select').filter({hasText:'search.ts'}).click();
@@ -196,7 +197,8 @@ async function exercise() {
   await expect(page.getByLabel('消息',{exact:true})).toHaveValue('codex draft');
   await page.keyboard.press('Control+k');
   await page.getByRole('combobox',{name:'搜索会话、Agent 或操作'}).fill(threadTitles.codex);
-  await page.keyboard.press('Enter');
+  await expect(page.getByRole('option').filter({hasText:threadTitles.codex}).first()).toBeVisible();
+  await page.getByRole('combobox',{name:'搜索会话、Agent 或操作'}).press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await button('Claude Code').click();
   await page.locator('.session-row').click();

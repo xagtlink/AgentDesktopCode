@@ -3,10 +3,10 @@ import {spawn,execFileSync,execFile} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {createServer} from 'node:http';
-import {randomUUID} from 'node:crypto';
+import {createHmac,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,copyFileSync} from 'node:fs';
-import {basename,dirname,join,resolve} from 'node:path';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -20,14 +20,20 @@ const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8',
 mkdirSync(repo);git(repo,'init','-q');git(repo,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','fixture');
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|PATHEXT|SystemRoot|SystemDrive|WINDIR|COMSPEC|ProgramFiles(?:\(x86\))?|ProgramData|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|HOME|USERNAME|LANG)$/i.test(k)));
 Object.assign(env,{SAGE_PI_DESKTOP_STATE:state,CODEAGENT_DESKTOP_PROFILE_ROOT:join(run,'profile'),CODEAGENT_DESKTOP_PROFILE:'p0-acceptance'});
+const extended=process.argv.includes('--extended');
 const marker=randomUUID(),providers={},hits=[],servers=[],tasks={},secrets=[];
 const version=JSON.parse(readFileSync(join(desktop,'package.json'))).version;
-Object.assign(env,{AGENT_LINK_WINDOWS_STATE:join(run,'link'),PI_CODING_AGENT_DIR:join(run,'测试 Pi'),
+const worker=process.env.SAGE_CODE_TEST_EXECUTABLE?join(dirname(exe),'resources','sage-pi'):process.env.SAGE_PI_WORKER_ROOT||resolve(desktop,'../../AgentWorkersCode/pi');
+const piVersion=JSON.parse(readFileSync(join(worker,'package.json'))).version;
+if(!process.env.SAGE_CODE_TEST_EXECUTABLE&&process.env.SAGE_PI_WORKER_ROOT)env.SAGE_PI_WORKER_ROOT=process.env.SAGE_PI_WORKER_ROOT;
+Object.assign(env,{HOME:run,USERPROFILE:run,AGENT_LINK_WINDOWS_STATE:join(run,'link'),PI_CODING_AGENT_DIR:join(run,'测试 Pi'),
   WORKER_LOCAL_TOKEN:randomUUID(),MODEL_NAME:'control',MODEL_BASE_URL:'http://127.0.0.1:1',MODEL_API_KEY:randomUUID()});
 mkdirSync(env.PI_CODING_AGENT_DIR);
+for(const sub of ['Desktop','Documents','Downloads'])mkdirSync(join(run,sub));
 const save=()=>writeFileSync(join(env.PI_CODING_AGENT_DIR,'models.json'),JSON.stringify({providers}));
 let child,browser,page,release;
 const hold=new Promise(r=>release=r);
+const stopGate=Promise.withResolvers();
 for(const target of ['A','B']){
   const secret=randomUUID();secrets.push(secret);
   const service=createServer(async(req,res)=>{
@@ -36,6 +42,7 @@ for(const target of ['A','B']){
     const correct=text.includes(marker+target)&&!text.includes(marker+(target==='A'?'B':'A'));
     hits.push({target,model:body.model,correct,auth:req.headers.authorization==='Bearer '+secret});
     if(target==='A'&&hits.length===1)await hold;
+    if(extended&&hits.length===5)await stopGate.promise;
     res.writeHead(200,{'content-type':'text/event-stream'});
     for(const [delta,finish_reason] of [[{role:'assistant',content:'reply-'+target},null],[{},'stop']]){
       res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})+'\n\n');
@@ -46,7 +53,7 @@ for(const target of ['A','B']){
   providers[target]={api:'openai-completions',baseUrl:'http://127.0.0.1:'+service.address().port+'/v1',apiKey:secret,
     models:[{id:'shared-model',efforts:['low','medium']}]};
 }
-save();
+if(!extended)save();
 async function launch(){
   child=spawn(exe,[...(process.env.SAGE_CODE_TEST_EXECUTABLE?[]:[desktop]),'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'],{cwd:dirname(exe),env,windowsHide:false,stdio:['ignore','ignore','pipe']});
   const lines=createInterface({input:child.stderr});
@@ -87,6 +94,29 @@ try{
   const select=promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',join(desktop,'scripts/fixtures/choose-repository.ps1'),'-ApplicationId',String(child.pid),'-Directory',repo],{windowsHide:true,timeout:24000});
   await Promise.all([select,button('选择 Git 仓库').click()]);
   await expect(button('repository')).toBeVisible();
+  if(extended){
+    const source=page.getByLabel('来源',{exact:true});
+    await expect(source.locator('option:checked')).toHaveText('中央环境');
+    await source.selectOption('cc');
+    const check=async message=>{
+      await button('刷新').click();
+      await expect(page.locator('main')).toContainText(message);
+      await expect(page.getByLabel('供应商',{exact:true}).locator('option')).toHaveCount(1);
+      assert.equal(hits.length,0);
+    };
+    await check('未检测到 Pi 配置');
+    mkdirSync(join(run,'.cc-switch'));
+    writeFileSync(join(run,'.cc-switch','cc-switch.db'),'');
+    await check('也可进入 Agent Link');
+    const file=join(env.PI_CODING_AGENT_DIR,'models.json');
+    for(const [config,message] of [['{}','还没有供应商'],['{"providers":{"only":{"modelOverrides":{}}}}','尚无可选模型'],
+      ['{"providers":{"one":{"apiKey":"!blocked","models":[{"id":"x"}]}}}','不会执行'],['{','暂时无法读取']]){
+      writeFileSync(file,config);await check(message);
+    }
+    save();await button('刷新').click();
+    await expect(page.getByLabel('供应商',{exact:true}).locator('option')).toHaveCount(3);
+    console.log('STATES_PASS missing cli-only empty overrides command malformed recovered');
+  }
   for(const target of ['A','B']){
     if(target==='B')await button('同项目新建任务').click();
     await page.getByLabel('来源',{exact:true}).selectOption('cc');
@@ -94,13 +124,52 @@ try{
     await page.getByLabel('模型',{exact:true}).selectOption({label:'shared-model'});
     await page.getByLabel('思考强度').selectOption('medium');
     await page.locator('#first-prompt').fill(marker+target);
+    if(target==='B'){
+      git(repo,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','new head');
+      await button('开始任务').click();
+      await expect(page.getByRole('alert')).toContainText('已变化');
+      assert.equal(hits.length,1);
+      await button('刷新').click();
+      await expect(page.getByLabel('模型',{exact:true})).toHaveValue('');
+      await page.getByLabel('模型',{exact:true}).selectOption({label:'shared-model'});
+      await page.getByLabel('思考强度').selectOption('medium');
+    }
     await button('开始任务').click();
     await expect(page.locator('.task-binding')).toContainText(target+' / shared-model',{timeout:25000});
     await expect.poll(()=>hits.length,{timeout:35000}).toBe(target==='A'?1:2);
+    if(target==='A'){
+      for(const text of ['queued-first','queued-second']){
+        await page.locator('#steer').fill(text);
+        await button('排入下一轮').click();
+        await expect(page.getByLabel('下一轮队列')).toContainText(text);
+      }
+    }
   }
+  const original=providers.A;delete providers.A;save();
   release();await verify('B');
   await page.locator('.thread').filter({hasText:marker+'A'}).click();await verify('A');
-  await close();await launch();
+  await expect(page.getByText('取回文字')).toHaveCount(2);
+  assert.equal(hits.length,2);
+  providers.A=original;save();
+  await close();
+  if(extended){
+    const {url,nonce,pid,storeId}=JSON.parse(readFileSync(join(state,'endpoint.json')));
+    assert.ok(Number.isInteger(pid)&&pid>0);
+    assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+    const token=createHmac('sha256',env.WORKER_LOCAL_TOKEN).update('sage-pi/desktop/1/'+nonce).digest('hex');
+    const operationId=randomUUID();
+    const post=async path=>{
+      const response=await fetch(new URL('/local/v1/'+path,url),{method:'POST',redirect:'error',
+        headers:{authorization:'Bearer '+token,'x-worker-local-store':storeId,'content-type':'application/json'},
+        body:JSON.stringify({operationId})});
+      assert.ok(response.ok,'retire '+response.status);
+      return response.json();
+    };
+    assert.equal((await post('desktop-model-reservation')).state,'held');
+    assert.equal((await post('desktop-retire')).retiring,true);
+    await expect.poll(()=>{try{process.kill(pid,0);return false;}catch{return true;}},{timeout:20000}).toBe(true);
+  }
+  await launch();
   for(const target of ['A','B']){
     await page.locator('.thread').filter({hasText:marker+target}).click();
     await verify(target);const previous=tasks[target].turn;
@@ -116,6 +185,22 @@ try{
   await button('发送下一轮').click();
   await expect(page.locator('main')).toContainText('失效',{timeout:8000});
   assert.equal(hits.length,4);
+  if(extended){
+    await page.locator('.thread').filter({hasText:marker+'A'}).click();
+    await expect(page.locator('.task-binding')).toContainText('A / shared-model');
+    await page.locator('#steer').fill('Stop '+marker+'A');
+    await button('发送下一轮').click();
+    await expect.poll(()=>hits.length,{timeout:35000}).toBe(5);
+    await page.locator('#steer').fill('Queued instruction');
+    await button('发送纠偏').click();
+    await expect(page.locator('#steer')).toHaveValue('');
+    await button('停止运行').click();
+    await expect(page.locator('main')).toContainText('已停止',{timeout:30000});
+    stopGate.resolve();
+    assert.equal(hits.length,5);
+    assert.ok(hits[4].auth&&hits[4].correct&&hits[4].target==='A');
+    console.log('STOP_PASS host restarted, steer accepted, live request stopped');
+  }
   const visible=await page.evaluate(async()=>JSON.stringify([localStorage,await window.sagePi.list(),document.body.innerText]));
   for(const secret of secrets){
     assert.ok(!visible.includes(secret));
@@ -124,13 +209,14 @@ try{
       if(existsSync(path))assert.ok(!readFileSync(path).includes(secret));
     }
   }
-  console.log(JSON.stringify({version,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,hits,reopened:2,staleRejected:true,skipped:0}));
+  console.log(JSON.stringify({version,piVersion,extended,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,hits,reopened:2,held:2,headChangeRejected:true,staleRejected:true,skipped:0}));
 }catch(e){
-  console.error('failed',e.message.slice(0,350),JSON.stringify(hits));
-  if(page)console.error('alerts',await page.locator('[role=alert]').allTextContents().catch(()=>[]));
+  const alerts=page?await page.locator('[role=alert]').allTextContents().catch(()=>[]):[];
+  const diagnostic=JSON.stringify([e.message,alerts]);
+  console.error('failed',secrets.some(key=>diagnostic.includes(key))?'REDACTED':diagnostic.slice(0,450),JSON.stringify(hits));
   process.exitCode=1;
 }finally{
-  release();await browser?.close().catch(()=>{});child?.kill();
+  release();stopGate.resolve();await browser?.close().catch(()=>{});child?.kill();
   for(const server of servers){server.closeAllConnections();server.close();}
   if(existsSync(join(state,'endpoint.json'))){const {pid}=JSON.parse(readFileSync(join(state,'endpoint.json')));if(Number.isInteger(pid))try{process.kill(pid);}catch{}}
 }
