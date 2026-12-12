@@ -20,6 +20,7 @@ const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8',
 mkdirSync(repo);git(repo,'init','-q');git(repo,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','fixture');
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|PATHEXT|SystemRoot|SystemDrive|WINDIR|COMSPEC|ProgramFiles(?:\(x86\))?|ProgramData|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|HOME|USERNAME|LANG)$/i.test(k)));
 Object.assign(env,{SAGE_PI_DESKTOP_STATE:state,CODEAGENT_DESKTOP_PROFILE_ROOT:join(run,'profile'),CODEAGENT_DESKTOP_PROFILE:'p0-acceptance'});
+const legacy=process.argv.includes('--legacy'),external=process.argv.includes('--external');
 const extended=process.argv.includes('--extended');
 // The first SDK load from a new Windows installation may be slower than a
 // warm development checkout. Keep the exact request and routing assertions.
@@ -34,7 +35,7 @@ Object.assign(env,{HOME:run,USERPROFILE:run,AGENT_LINK_WINDOWS_STATE:join(run,'l
 mkdirSync(env.PI_CODING_AGENT_DIR);
 for(const sub of ['Desktop','Documents','Downloads'])mkdirSync(join(run,sub));
 const save=()=>writeFileSync(join(env.PI_CODING_AGENT_DIR,'models.json'),JSON.stringify({providers}));
-let child,browser,page,release;
+let child,browser,page,release,oldHost;
 const hold=new Promise(r=>release=r);
 const stopGate=Promise.withResolvers();
 for(const target of ['A','B']){
@@ -44,7 +45,7 @@ for(const target of ['A','B']){
     const text=Buffer.concat(chunks).toString(),body=JSON.parse(text);
     const correct=text.includes(marker+target)&&!text.includes(marker+(target==='A'?'B':'A'));
     hits.push({target,model:body.model,correct,auth:req.headers.authorization==='Bearer '+secret});
-    if(target==='A'&&hits.length===1)await hold;
+    if(!legacy&&target==='A'&&hits.length===1)await hold;
     if(extended&&hits.length===5)await stopGate.promise;
     res.writeHead(200,{'content-type':'text/event-stream'});
     for(const [delta,finish_reason] of [[{role:'assistant',content:'reply-'+target},null],[{},'stop']]){
@@ -91,12 +92,57 @@ async function verify(target){
   tasks[target]=info;
 }
 try{
+  if(legacy){
+    const root=process.env.CC_TEST_OLD_PI;
+    assert.ok(root&&existsSync(join(root,'dist/host/main.js')));
+    Object.assign(env,{MODEL_BASE_URL:providers.A.baseUrl,MODEL_API_KEY:secrets[0],MODEL_DEFAULT_MODEL:'control'});
+    oldHost=spawn(process.execPath,[join(root,'dist/host/main.js'),'serve','--state',state,'--discovery','desktop'],
+      {cwd:root,env,windowsHide:true,stdio:'ignore'});
+    await expect.poll(()=>existsSync(join(state,'endpoint.json')),{timeout:45000}).toBe(true);
+    const card=JSON.parse(readFileSync(join(state,'endpoint.json')));
+    assert.equal(card.pid,oldHost.pid);
+    if(external){
+      assert.match(card.url,/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+      env.SAGE_PI_URL=card.url;
+      env.WORKER_LOCAL_TOKEN=createHmac('sha256',env.WORKER_LOCAL_TOKEN).update('sage-pi/desktop/1/'+card.nonce).digest('hex');
+    }
+  }
   await launch();
   await expect(page.getByRole('heading',{name:'新建任务'})).toBeVisible();
   await expect.poll(()=>existsSync(join(state,'endpoint.json')),{timeout:engineTimeout}).toBe(true);
   const select=promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',join(desktop,'scripts/fixtures/choose-repository.ps1'),'-ApplicationId',String(child.pid),'-Directory',repo],{windowsHide:true,timeout:24000});
   await Promise.all([select,button('选择 Git 仓库').click()]);
   await expect(button('repository')).toBeVisible();
+  if(legacy){
+    const source=page.getByLabel('来源',{exact:true});
+    await source.selectOption('cc');
+    await expect(page.locator('main')).toContainText('升级 Pi 运行时');
+    await page.locator('#first-prompt').fill(marker+'A legacy');
+    await expect(button('开始任务')).toBeDisabled();
+    await expect(page.getByLabel('供应商',{exact:true}).locator('option')).toHaveCount(1);
+    assert.equal(hits.length,0);
+    await source.selectOption('default');
+    await button('开始任务').click();
+    await expect(page.locator('main')).toContainText('reply-A',{timeout:engineTimeout});
+    assert.deepEqual(hits,[{target:'A',model:'control',correct:true,auth:true}]);
+    assert.equal(oldHost.exitCode,null);
+    console.log('LEGACY_PASS',JSON.stringify({version,external,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,skipped:0}));
+  }else await exercisePi();
+}catch(e){
+  const alerts=page?await page.locator('[role=alert]').allTextContents().catch(()=>[]):[];
+  const diagnostic=JSON.stringify([e.message,alerts]);
+  console.error('failed',secrets.some(key=>diagnostic.includes(key))?'REDACTED':diagnostic.slice(0,450),JSON.stringify(hits));
+  process.exitCode=1;
+}finally{
+  release();stopGate.resolve();await browser?.close().catch(()=>{});child?.kill();
+  for(const server of servers){server.closeAllConnections();server.close();}
+  if(oldHost)oldHost.kill();
+  else if(existsSync(join(state,'endpoint.json'))){
+    const {pid}=JSON.parse(readFileSync(join(state,'endpoint.json')));
+    if(Number.isInteger(pid)&&pid>0)try{process.kill(pid);}catch{}
+  }
+}
+async function exercisePi(){
   if(extended){
     const source=page.getByLabel('来源',{exact:true});
     await expect(source.locator('option:checked')).toHaveText('中央环境');
@@ -213,13 +259,4 @@ try{
     }
   }
   console.log(JSON.stringify({version,piVersion,extended,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,hits,reopened:2,held:2,headChangeRejected:true,staleRejected:true,skipped:0}));
-}catch(e){
-  const alerts=page?await page.locator('[role=alert]').allTextContents().catch(()=>[]):[];
-  const diagnostic=JSON.stringify([e.message,alerts]);
-  console.error('failed',secrets.some(key=>diagnostic.includes(key))?'REDACTED':diagnostic.slice(0,450),JSON.stringify(hits));
-  process.exitCode=1;
-}finally{
-  release();stopGate.resolve();await browser?.close().catch(()=>{});child?.kill();
-  for(const server of servers){server.closeAllConnections();server.close();}
-  if(existsSync(join(state,'endpoint.json'))){const {pid}=JSON.parse(readFileSync(join(state,'endpoint.json')));if(Number.isInteger(pid))try{process.kill(pid);}catch{}}
 }

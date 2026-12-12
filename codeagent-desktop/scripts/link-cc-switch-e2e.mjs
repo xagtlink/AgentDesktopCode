@@ -12,7 +12,9 @@ import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium,expect} from '@playwright/test';
 
-const desktop=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const oldDesktop=process.argv.includes('--old-desktop');
+const desktop=oldDesktop?process.env.CC_TEST_OLD_DESKTOP:resolve(dirname(fileURLToPath(import.meta.url)),'..');
+if(oldDesktop)assert.ok(desktop&&!process.env.SAGE_CODE_TEST_EXECUTABLE);
 const exe=process.env.SAGE_CODE_TEST_EXECUTABLE||createRequire(import.meta.url)('electron');
 const parent=process.env.SAGE_PI_EVIDENCE_DIR||tmpdir();mkdirSync(parent,{recursive:true});
 const run=mkdtempSync(join(parent,'link-cc-')),state=join(run,'state'),repo=join(run,'repository');
@@ -423,6 +425,19 @@ try{
   else if(process.argv.includes('--mixed'))await exerciseMixed();
   else if(parallel)await exerciseParallel();
   else if(policy)await exercisePolicy();
+  else if(oldDesktop){
+    await launch();
+    await button('Claude Code').click();
+    await page.locator('.new-thread').click();
+    await expect(model()).toBeVisible({timeout:30000});
+    await expect(provider()).toHaveCount(0);
+    await model().selectOption('sonnet');
+    await send('claude','B',1);
+    await send('claude','B',2);
+    assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target),['B','B']);
+    assert.ok(hits.every(h=>h.auth&&h.correct&&h.model==='model-B'));
+    console.log('OLD_DESKTOP_PASS',JSON.parse(readFileSync(join(desktop,'package.json'))).version,'ordinary new + resume, skipped 0');
+  }
   else{
     await launch();
     for(const engine of engines)if(!process.env.CC_TEST_ENGINE||process.env.CC_TEST_ENGINE===engine)await test(engine);
