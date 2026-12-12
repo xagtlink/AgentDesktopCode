@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {probeCommand,watchRenderer} from './cc-switch-sentinel.mjs';
 import {spawn,execFileSync,execFile} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
@@ -11,6 +12,9 @@ import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium,expect} from '@playwright/test';
+
+const probe=process.argv.includes('--check-tools');
+let verifyRenderer;
 
 const desktop=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const exe=process.env.SAGE_CODE_TEST_EXECUTABLE||createRequire(import.meta.url)('electron');
@@ -47,12 +51,13 @@ for(const target of ['A','B']){
     const text=Buffer.concat(chunks).toString(),body=JSON.parse(text);
     const correct=text.includes(marker+target)&&!text.includes(marker+(target==='A'?'B':'A'));
     hits.push({target,model:body.model,correct,auth:req.headers.authorization==='Bearer '+(custom&&body.model==='custom-test'?customKey:secret)});
-    const ask=approval&&target==='A'&&hits.length===1;
-    if(!legacy&&target==='A'&&hits.length===1)await hold;
+    const ask=(approval||probe)&&target==='A'&&hits.length===1;
+    if(probe&&hits.length===2)hits[1].checked=text.includes('cc-tool-clean')&&!text.includes('cc-tool-unsafe');
+    if(!probe&&!legacy&&target==='A'&&hits.length===1)await hold;
     if(extended&&hits.length===5)await stopGate.promise;
     res.writeHead(200,{'content-type':'text/event-stream'});
     const message=ask?{role:'assistant',content:null,tool_calls:[{index:0,id:'call_'+randomUUID(),type:'function',
-      function:{name:'ask_user',arguments:JSON.stringify({method:'confirm',title:'Confirm A only'})}}]}:
+      function:probe?{name:'bash',arguments:JSON.stringify({command:probeCommand(secrets)})}:{name:'ask_user',arguments:JSON.stringify({method:'confirm',title:'Confirm A only'})}}]}:
       {role:'assistant',content:'reply-'+target};
     for(const [delta,finish_reason] of [[message,null],[{},ask?'tool_calls':'stop']]){
       res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})+'\n\n');
@@ -80,11 +85,13 @@ async function launch(){
   }finally{lines.close();child.stderr.resume();}
   await expect.poll(()=>browser.contexts()[0].pages().find(p=>p.url()==='app://codeagent/pi.html')?.url(),{timeout:30000}).toBe('app://codeagent/pi.html');
   page=browser.contexts()[0].pages().find(p=>p.url()==='app://codeagent/pi.html');page.setDefaultTimeout(20000);
+  verifyRenderer=await watchRenderer(page,secrets);
 }
 const button=name=>page.getByRole('button',{name,exact:true});
 const id=async()=>JSON.parse(await page.getByTestId('identity').textContent());
 async function close(){
   const done=new Promise(r=>child.once('exit',r));
+  await verifyRenderer();
   await page.close();await browser.close();
   await Promise.race([done,delay(4000)]);if(child.exitCode===null)child.kill();
 }
@@ -233,6 +240,16 @@ async function exercisePi(){
     }
     await button('开始任务').click();
     await expect(page.locator('.task-binding')).toContainText(target+' / shared-model',{timeout:25000});
+    if(probe){
+      await verify('A');
+      assert.equal(hits.length,2);
+      assert.ok(hits[1].checked,'tool isolation check failed');
+      assert.ok(readFileSync(join(env.PI_CODING_AGENT_DIR,'models.json'),'utf8')===JSON.stringify({providers}));
+      assert.ok(hits.every(h=>h.auth&&h.correct&&h.target==='A'));
+      await verifyRenderer();
+      console.log('TOOL_AND_DEVTOOLS_PASS',JSON.stringify({version,piVersion,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,skipped:0}));
+      return;
+    }
     await expect.poll(()=>hits.length,{timeout:engineTimeout}).toBe(target==='A'?1:2);
     if(target==='A'&&!approval){
       for(const text of ['queued-first','queued-second']){
@@ -328,6 +345,7 @@ async function exercisePi(){
     assert.ok(hits[4].auth&&hits[4].correct&&hits[4].target==='A');
     console.log('STOP_PASS host restarted, steer accepted, live request stopped');
   }
+  await verifyRenderer();
   const visible=await page.evaluate(async()=>JSON.stringify([localStorage,await window.sagePi.list(),document.body.innerText]));
   for(const secret of secrets){
     assert.ok(!visible.includes(secret));

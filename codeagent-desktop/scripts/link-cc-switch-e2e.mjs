@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {probeCommand,watchRenderer} from './cc-switch-sentinel.mjs';
 import {spawn,execFileSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
@@ -11,6 +12,11 @@ import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium,expect} from '@playwright/test';
+
+const approveProbe=process.argv.includes('--check-approved-tools');
+const probeWorkspace=approveProbe||process.argv.includes('--check-workspace-tools');
+const probe=probeWorkspace||process.argv.includes('--check-tools');
+let verifyRenderer;
 
 const ordinaryLogin=process.argv.includes('--ordinary');
 const oldDesktop=process.argv.includes('--old-desktop');
@@ -57,15 +63,22 @@ function response(res,engine,target,model,tool){
   const text='CC-reply-'+target,id='msg_'+randomUUID();
   if(engine==='claude'){
     emit('message_start',{message:{id,type:'message',role:'assistant',model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:10,output_tokens:0}}});
+    if(probe&&tool){
+      emit('content_block_start',{index:0,content_block:{type:'tool_use',name:tool,id:'toolu_'+randomUUID(),input:{}}});
+      emit('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify({command:probeCommand(secrets)})}});
+      emit('content_block_stop',{index:0});
+      emit('message_delta',{delta:{stop_reason:'tool_use',stop_sequence:null},usage:{output_tokens:5}});
+      emit('message_stop',{});return res.end();
+    }
     emit('content_block_start',{index:0,content_block:{type:'text',text:''}});
     emit('content_block_delta',{index:0,delta:{type:'text_delta',text}});
     emit('content_block_stop',{index:0});emit('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}});emit('message_stop',{});
   }else{
     const reply={id:'resp_'+randomUUID(),model,object:'response',created_at:Math.floor(Date.now()/1000)};
     if(tool){
-      const command='Write-Output cc-approval-fixture';
-      const args={sandbox_permissions:'require_escalated',justification:'Confirm the isolated test output',
-        ...(tool==='exec_command'?{cmd:command}:{command})};
+      const command=probe?probeCommand(secrets):'Write-Output cc-approval-fixture';
+      const args=tool==='exec_command'?{cmd:command}:{command};
+      if(approval||approveProbe)Object.assign(args,{sandbox_permissions:'require_escalated',justification:'Confirm the isolated test output'});
       const call={id:'fc_'+randomUUID(),call_id:'call_'+randomUUID(),type:'function_call',status:'completed',
         name:tool,arguments:JSON.stringify(args)};
       emit('response.created',{response:{...reply,status:'in_progress',output:[]}});
@@ -97,7 +110,9 @@ for(const target of ['A','B']){
       marked:content.includes(marker),correct:content.includes(marker+target)&&!content.includes(marker+(target==='A'?'B':'A'))};
     if(isolation)hit.images=(content.match(/"type":"input_image"/g)??[]).length;
     hits.push(hit);console.log('request',JSON.stringify(hit));if(parallel&&hit.marked)await hold;
-    const tool=approval&&hits.length===1&&body.tools?.find(t=>['exec_command','shell_command'].includes(t.name))?.name;
+    const first=probe&&hit.marked&&hits.filter(h=>h.engine===engine&&h.marked).length===1;
+    const tool=(first||(approval&&hits.length===1))&&body.tools?.find(t=>['Bash','exec_command','shell_command'].includes(t.name))?.name;
+    if(probe&&hit.marked)hit.checked=content.includes('cc-tool-clean')&&!content.includes('cc-tool-unsafe');
     if(approval&&hits.length===1)console.log('request approval',tool||'no tool');
     response(res,engine,target,body.model,tool);
   });
@@ -241,6 +256,7 @@ async function exerciseMixed(){
     },{timeout:15000}).toBe(true);
     assert.ok(ledger().some(t=>t.taskId===first.data.taskId));
   }
+  db.exec("DELETE FROM providers WHERE id='A' AND app_type='claude'");
   await restart(process.env.CC_TEST_OLD_LINK);
   assert.equal((await caps()).providerComposeVersion,undefined);
   assert.ok(!(await call('agentWorkbenchProviderCompose',a)).ok);
@@ -256,8 +272,12 @@ async function exerciseMixed(){
   assert.ok(reply.ok,reply.error);
   await expect.poll(()=>ledger().at(-1)?.state,{timeout:30000}).toBe('SUCCEEDED');
   await restart(link);
-  assert.equal((await caps()).providerComposeVersion,1);
+  const restored=await caps();
+  assert.equal(restored.providerComposeVersion,1);
   assert.ok(!(await forbidden()).ok);
+  const stale=await call('agentWorkbenchProviderCompose',{...a,sessionId,requestKey:'desktop-'+randomUUID(),
+    backendStoreId:restored.backendStoreId,hostRouteRevision:restored.hostRouteRevision});
+  assert.ok(!stale.ok,'removed provider must not resume with the current default');
   assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target),['A','B']);
   assert.ok(hits.every(h=>h.auth&&h.correct));
   console.log('MIXED_PASS old Host, old bridge, legacy operation, rollback history and restored guard');
@@ -434,20 +454,27 @@ async function launch(){
   }finally{lines.close();child.stderr.resume();}
   await expect.poll(()=>browser.contexts()[0].pages().find(p=>p.url()==='app://codeagent/link.html')?.url(),{timeout:30000}).toBe('app://codeagent/link.html');
   page=browser.contexts()[0].pages().find(p=>p.url()==='app://codeagent/link.html');page.setDefaultTimeout(20000);
+  verifyRenderer=await watchRenderer(page,secrets);
 }
 const button=name=>page.getByRole('button',{name,exact:true});
 const provider=()=>page.getByLabel('供应商',{exact:true});
 const model=()=>page.getByLabel('模型',{exact:true});
 async function send(engine,target,turn){
   const previous=hits.filter(h=>h.marked).length;
-  if((engine==='claude'||turn===3) && await page.getByLabel('权限模式').inputValue()!=='open'){
+  if(((probe&&!probeWorkspace)||engine==='claude'||turn===3) && await page.getByLabel('权限模式').inputValue()!=='open'){
     await page.getByLabel('权限模式').selectOption('open');await button('确认').click();
   }
   await page.getByLabel('消息',{exact:true}).fill(marker+target+' '+engine+' '+turn);
   await page.locator('.send').click();
   await expect.poll(()=>hits.filter(h=>h.marked).length,{timeout:35000}).toBeGreaterThan(previous);
   await expect(page.locator('.session-row[aria-current=true]')).toBeVisible({timeout:30000});
-  await expect(page.locator('.thread-body')).toContainText('CC-reply-'+target,{timeout:30000});
+  if(approveProbe){
+    const request=page.locator('.request-actions');
+    await expect(request).toHaveCount(1,{timeout:30000});
+    await expect(request).toContainText('cc-tool-');
+    await request.getByRole('button',{name:'允许',exact:true}).click();
+  }
+  await expect(page.locator('.thread-body')).toContainText('CC-reply-'+target,{timeout:probeWorkspace?150000:45000});
   await expect(page.getByLabel('消息',{exact:true})).toHaveValue('',{timeout:20000});
   const ledger=()=>Object.values(JSON.parse(readFileSync(join(state,'agents',engine+'-local','ledger.json'))).tasks);
   await expect.poll(()=>ledger().at(-1)?.state,{timeout:30000}).toBe('SUCCEEDED');
@@ -464,7 +491,21 @@ async function test(engine){
   await model().selectOption(engine==='claude'?'sonnet':'shared-model');
   await page.getByLabel('推理强度').selectOption('medium');
   await send(engine,'A',1);
+  if(probe){
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM providers WHERE is_current=1 AND id='B'").get().n,2);
+    assert.equal(JSON.parse(readFileSync(join(dir,'settings.json'))).currentProviderCodex,'B');
+    assert.ok(readFileSync(join(codex,'auth.json')).includes(secrets[1]));
+    assert.ok(readFileSync(join(claude,'settings.json')).includes(secrets[1]));
+    const requests=hits.filter(h=>h.engine===engine&&h.marked);
+    assert.equal(requests.length,2,'missing model request after tool use');
+    assert.ok(requests[1].checked,'tool isolation check failed');
+    assert.ok(requests.every(h=>h.target==='A'&&h.correct&&h.auth));
+    await verifyRenderer();
+    console.log('TOOL_AND_DEVTOOLS_PASS',engine);
+    return;
+  }
   const closed=new Promise(resolve=>child.once('exit',resolve));
+  await verifyRenderer();
   await page.close();await browser.close();await Promise.race([closed,delay(4500)]);
   if(child.exitCode===null)child.kill();
   await launch();
@@ -479,7 +520,8 @@ async function test(engine){
   await send(engine,'A',2);
   const previous=hits.length;
   const rotate=db.prepare('UPDATE providers SET settings_config=? WHERE id=? AND app_type=?');
-  const changed=JSON.stringify(profiles.A[engine]).replace(secrets[0],randomUUID());
+  const rotated=randomUUID();secrets.push(rotated);
+  const changed=JSON.stringify(profiles.A[engine]).replace(secrets[0],rotated);
   rotate.run(changed,'A',engine);
   await button('刷新供应商').click();
   await expect(page.locator('.composer-status')).toContainText('变化',{timeout:10000});
@@ -538,6 +580,11 @@ try{
     assert.ok(hits.every(h=>h.auth&&h.correct&&h.model==='model-B'));
     console.log(oldDesktop?'OLD_DESKTOP_PASS':'ORDINARY_PASS',JSON.parse(readFileSync(join(desktop,'package.json'))).version,'ordinary new + resume, skipped 0');
   }
+  else if(probe){
+    await launch();
+    for(const engine of probeWorkspace?['codex']:engines)await test(engine);
+    console.log('LINK_PROBE_PASS',JSON.stringify({probeWorkspace,approveProbe,skipped:0,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE}));
+  }
   else{
     await launch();
     for(const engine of engines)if(!process.env.CC_TEST_ENGINE||process.env.CC_TEST_ENGINE===engine)await test(engine);
@@ -546,17 +593,11 @@ try{
     assert.deepEqual(business.filter(h=>h.engine==='claude').map(h=>h.model),['model-A',changeModel?'light-A':'model-A','model-B']);
     assert.ok(business.filter(h=>h.engine==='codex').every(h=>h.model==='shared-model'));
     for(const engine of engines)if(!process.env.CC_TEST_ENGINE||process.env.CC_TEST_ENGINE===engine)assert.deepEqual(business.filter(h=>h.engine===engine).map(h=>h.target),engine==='codex'?['A','A','B','A']:['A','A','B']);
+    await verifyRenderer();
     const ui=await page.evaluate(()=>JSON.stringify([localStorage,document.body.innerText]));
     for(const key of secrets){
       assert.ok(!ui.includes(key));
-      if(isolation){
-  assert.ok(parallel);
-  const project=join(run,'other','repository');
-  mkdirSync(project,{recursive:true});git(project,'init','-q');
-  git(project,'-c','user.name=wuzf','-c','user.email=wuzhangf@gmail.com','commit','--allow-empty','-qm','fixture');
-  agents.push({...agents.find(a=>a.engine==='codex'),key:'codex-peer',project});
-}
-for(const a of agents)assert.ok(!readFileSync(join(state,'agents',a.key,'ledger.json')).includes(key));
+      for(const a of agents)assert.ok(!readFileSync(join(state,'agents',a.key,'ledger.json')).includes(key));
     }
     assert.ok(!process.env.CC_TEST_ENGINE,'partial engine diagnostic');
     console.log('LINK_PASS',JSON.stringify({version:JSON.parse(readFileSync(join(desktop,'package.json'))).version,changeModel,reopened:2,rotationsRejected:2,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,skipped:0,requests:business.length}));
