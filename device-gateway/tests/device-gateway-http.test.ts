@@ -172,6 +172,90 @@ describe('loopback relay ingress', () => {
   });
 });
 
+describe('screen access follows device consent on direct and metered connections', () => {
+  const context = ctx();
+  const calls: { path: string; body: unknown }[] = [];
+  const screen = http.createServer(async (req, res) => {
+    if (req.url === '/frame') {
+      res.writeHead(200, { 'content-type': 'image/jpeg' });
+      res.end(req.headers['x-screen-preview'] === '1' ? 'small' : 'full');
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push({ path: req.url!, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(req.url === '/input' ? { applied: true } : { active: true }));
+  });
+  let directory: string;
+  let ca: string;
+  let phone: https.Server;
+  let relay: https.Server;
+  const listen = async (server: http.Server | https.Server) => {
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    return (server.address() as { port: number }).port;
+  };
+  const ports: number[] = [];
+  beforeAll(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'dg-screen-'));
+    const tls = provisionTlsMaterial(directory, { commonName: 'localhost' });
+    ca = tls.cert.toString('utf8');
+    context.config.screenUrl = 'http://127.0.0.1:' + await listen(screen);
+    context.auth.authenticate = (token) => {
+      if (token === 'viewer') return device;
+      if (token === 'controller') return { ...device, actions: ['OBSERVE', 'INTERACT'] };
+      return fail('ACCESS_UNAUTHORIZED', 401);
+    };
+    phone = createGatewayListener({ tls, ctx: context, port: 0, bind: '127.0.0.1' });
+    relay = createRelayListener({ tls, ctx: context, port: 0 });
+    ports.push(await listen(phone), await listen(relay));
+  });
+  afterAll(async () => {
+    await Promise.all([phone, relay, screen].map(server =>
+      new Promise<void>(ok => server.close(() => ok()))));
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const post = (port: number, path: string, role: string, body: object) =>
+    httpsRequest(port, ca, { path: '/personal/v1/' + path, method: 'POST',
+      headers: { authorization: 'Bearer ' + role, 'content-type': 'application/json' },
+      body: JSON.stringify(body) });
+
+  it.each([false, true])('delivers input and awake once without a desktop subscription (localCliOnly=%s)', async local => {
+    context.config.localCliOnly = local;
+    for (const port of ports) {
+      for (const [path, body] of [['input', { x: 0.2, y: 0.7, kind: 'click' }], ['awake', { minutes: 30 }]] as const) {
+        calls.length = 0;
+        expect((await post(port, 'screen/' + path, 'revoked', body)).status).toBe(401);
+        const denied = await post(port, 'screen/' + path, 'viewer', body);
+        expect(denied.status).toBe(403);
+        expect(JSON.parse(denied.body).code).toBe('DEVICE_SCOPE_DENIED');
+        expect(calls).toHaveLength(0);
+        expect((await post(port, 'screen/' + path, 'controller', body)).status).toBe(200);
+        expect(calls).toEqual([{ path: '/' + path, body }]);
+      }
+    }
+  });
+  it('only opts into compact frames on an explicit relay read', async () => {
+    const frame = async (port: number, query: string) => (await httpsRequest(port, ca, {
+      path: '/personal/v1/screen/frame' + query,
+      headers: { authorization: 'Bearer viewer', 'x-screen-preview': '1' },
+    })).body;
+    expect(await frame(ports[0]!, '?preview=1')).toBe('full');
+    expect(await frame(ports[1]!, '')).toBe('full');
+    expect(await frame(ports[1]!, '?preview=1')).toBe('small');
+    expect(await frame(ports[1]!, '?preview=1&extra=2')).toBe('full');
+  });
+
+  it('keeps other relay mutations and transcription behind their existing gate', async () => {
+    for (const path of ['screen/input/other', 'screen/new-action', 'transcriptions', 'agent/sessions']) {
+      const res = await post(ports[1]!, path, 'controller', {});
+      expect(JSON.parse(res.body).code).toBe('ENTITLEMENT_CHECK_REQUIRED');
+    }
+    const direct = await post(ports[0]!, 'transcriptions', 'controller', {});
+    expect(JSON.parse(direct.body).code).toBe('ENTITLEMENT_CHECK_REQUIRED');
+  });
+});
+
 describe('phone listener', () => {
   let dir: string;
   let server: ReturnType<typeof createGatewayListener>;

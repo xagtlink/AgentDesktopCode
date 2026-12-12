@@ -12,9 +12,14 @@ export function requiresMembershipIngress(req: Pick<HttpRequest,'method'|'path'>
   return req.method === 'POST' && req.path === '/personal/v1/transcriptions';
 }
 
-/** Explicit safety/read exceptions. Unknown mutations require online rights. */
+/** Device-local actions, reads and safety exceptions. Unknown mutations require online rights. */
 export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'body'|'rawBody'>, localCliOnly = false): boolean {
   if (req.method === 'GET' || req.method === 'HEAD') return false;
+  // Screen control belongs to the paired device's INTERACT grant. Relay
+  // tickets and byte leases already govern paid transport for both reads
+  // and writes. Never require a second desktop subscription for these two.
+  if (req.method === 'POST' && (req.path === '/personal/v1/screen/input'
+      || req.path === '/personal/v1/screen/awake')) return false;
   if (req.method === 'DELETE' && req.path === '/personal/v1/device') return false;
   if (req.method === 'PUT' && req.path === '/personal/v1/notifications/apns') return false;
   if (req.method === 'POST' && req.path.endsWith('/receipts/lookup')) return false;

@@ -447,14 +447,16 @@ const logRequest = (req: HttpRequest, out: HttpResponse): void => {
  *  status, content type and body are forwarded as-is so the app's own error
  *  JSON reaches the phone verbatim; only transport-level failures degrade
  *  to SCREEN_UNAVAILABLE. */
-const screenProxy = async (ctx: GatewayContext, method: string, tail: string, bytes?: Uint8Array): Promise<HttpResponse> => {
+const screenProxy = async (ctx: GatewayContext, method: string, tail: string,
+    bytes?: Uint8Array, preview = false): Promise<HttpResponse> => {
   const upstream = ctx.config.screenUrl;
   if (upstream === undefined) fail('SCREEN_UNAVAILABLE', 503);
   let reply: Response;
   try {
     reply = await fetch(upstream + tail, {
       method,
-      headers: bytes !== undefined ? { 'content-type': 'application/json' } : undefined,
+      headers: bytes !== undefined ? { 'content-type': 'application/json' }
+        : preview ? { 'x-screen-preview': '1' } : undefined,
       body: bytes !== undefined ? Buffer.from(bytes) : undefined,
       signal: AbortSignal.timeout(15_000),
     });
@@ -669,7 +671,9 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // injects pointer events. Unconfigured → 503.
   if (path === '/personal/v1/screen/frame' && method === 'GET') {
     if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
-    return screenProxy(ctx, 'GET', '/frame');
+    // Forward a single opt-in hint. Old screen services ignore the header.
+    const preview = req.relayIngress === true && req.rawQuery === 'preview=1';
+    return screenProxy(ctx, 'GET', '/frame', undefined, preview);
   }
   if (path === '/personal/v1/screen/status' && method === 'GET') {
     if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
