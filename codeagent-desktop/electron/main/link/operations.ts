@@ -382,12 +382,12 @@ export class LinkOperations {
     if(!bounded(item.name,140) || typeof item.sha256!=='string' || !/^[a-f0-9]{64}$/.test(item.sha256) || typeof item.materialRef!=='string' || !/^material:\/\/[\w.-]{1,128}$/.test(item.materialRef)) protocol();
     return {name:item.name,sha256:item.sha256,materialRef:item.materialRef};
   }
-  async providerReceipt(value:unknown):Promise<{taskId:string}> {
+  async providerReceipt(value:unknown):Promise<{taskId:string;failed?:boolean}> {
     const {agentKey,backendStoreId,requestKey}=input(value,['agentKey','backendStoreId','requestKey']);
     if(!id(agentKey)||!id(backendStoreId)||!id(requestKey))invalid();
     const reply=object(await this.read({operation:'agentWorkbenchProviderReceipt',id:agentKey,args:{backendStoreId,requestKey}}));
     if(!id(reply.taskId)||reply.requestKey!==requestKey)protocol();
-    return {taskId:reply.taskId};
+    return {taskId:reply.taskId,...(reply.state==='FAILED'?{failed:true}:{})};
   }
 
   async send(value: unknown): Promise<{taskId:string}> {

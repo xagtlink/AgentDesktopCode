@@ -117,6 +117,20 @@ export function Composer({instance,target,label,sessions,models:globalModels,cap
   },[text,pending,outKey]);
   const taskId = pending?.taskId;
   const match = !target.sessionId && taskId ? sessions.find(item => item.taskId === taskId) : undefined;
+  useEffect(()=>{
+    const request=pending?.request;
+    if(!taskId||match||target.sessionId||!request?.workbenchProvider||!request.backendStoreId)return;
+    let live=true;
+    const backendStoreId=request.backendStoreId;
+    const check=async()=>{
+      const result=await window.agentLink.providerReceipt({backendStoreId,agentKey:target.agentKey,requestKey:request.requestKey});
+      if(!live||!result.ok||!result.data.failed||result.data.taskId!==taskId||readOutgoing(outKey,target)?.taskId!==taskId)return;
+      writeLocal(outKey,null);setText(request.text);invalidate();
+      setNotice('此轮执行失败，已保留输入。请检查本机 CLI 的登录、模型及 Windows 沙箱是否可用。');
+    };
+    const timer=setInterval(()=>void check().catch(()=>{}),5000);
+    return ()=>{live=false;clearInterval(timer);};
+  },[taskId,match?.id,outKey]);
   useEffect(() => {
     if (!match) return;
     // Move navigation first so a crash cannot lose the accepted task binding.
@@ -230,7 +244,7 @@ export function Composer({instance,target,label,sessions,models:globalModels,cap
       </button>
     </div></form>
     <div className="composer-status" role="status">{warning&&<>{errorText(warning)} {pick?.providerName} {pick?.model} {pick?.effort}
-      {fixed&&selected?.models.length&&<button disabled={!!pending} onClick={()=>selectProvider(fixed.ref)}>重新选择此供应商</button>}</>}
+      {fixed&&!!selected?.models.length&&<button disabled={!!pending} onClick={()=>selectProvider(fixed.ref)}>重新选择此供应商</button>}</>}
       {!cc&&['Claude Code','Codex'].includes(label)&&'升级 Windows Link 和 CLI bridge 后可独立选择供应商。'}
       {fixed&&cc?.mode!=='direct'&&'仅此会话直连，可能不计入 CC Switch 代理统计。'}
       {[notice, taskId ? '正在等待新会话出现在 Link 历史中…' :

@@ -179,6 +179,6 @@ export interface LinkApi extends WorkbenchGitApi {
   action(request: LinkAction): Promise<LinkResult<{state: string}>>;
   sessions(agentKey: string): Promise<LinkResult<LinkSession[]>>;
   transcript(request: PageRequest): Promise<LinkResult<LinkPage>>;
-  providerReceipt(request:ProviderReceipt):Promise<LinkResult<{taskId:string}>>;
+  providerReceipt(request:ProviderReceipt):Promise<LinkResult<{taskId:string;failed?:boolean}>>;
   send(request: SendRequest): Promise<LinkResult<{taskId: string}>>;
 }

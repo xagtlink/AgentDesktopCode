@@ -44,7 +44,7 @@ export function desktopHost(explicit?:string,runtime?:()=>Promise<PiRuntime>){
       delete env.LLM_HEADER_x_opencode_session;
       if(bound.session)env.LLM_HEADER_x_opencode_session=bound.session;
     }catch(error){
-      const absent=error instanceof Error && ['LINK_CONNECT_RETRY','WINDOWS_REQUIRED'].includes(error.message);
+      const absent=error instanceof Error && ['LINK_CONNECT_RETRY','WINDOWS_REQUIRED','MODEL_BINDING_UNCONFIGURED','MODEL_AUTH_UNAVAILABLE','MODEL_HEADER_UNCONFIGURED'].includes(error.message);
       if(!absent || existsSync(join(linkRoot,'sage-pi','model.dpapi')))
         throw Error('无法确认已配置的模型来源，请检查 Agent Link 后重新连接。');
     }

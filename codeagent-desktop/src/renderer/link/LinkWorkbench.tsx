@@ -179,7 +179,7 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
     commands.push({id:'usage',label:'会员、Bot、定时任务与用量',icon:'chart',run:() => setShowUsage(true)});
     commands.push({id:'activity',label:activityView==='inline'?'并行观察执行记录':'正文内显示执行记录',icon:'panel',run:toggleActivity});
     for (const agent of agents) {
-      const sessions = queryClient.getQueryData<LinkSession[]>(['link-sessions',instance,agent.key]) ?? [];
+      const sessions = queryClient.getQueryData<LinkSession[]>(['link-sessions',instance,agent.key,agent.backendStoreId]) ?? [];
       const detail = projectName(agent.project)+' / '+engineLabel(agent.engine);
       if (available(agent)) commands.push({id:'agent-'+agent.key,label:engineLabel(agent.engine),detail:agent.project,icon:'terminal',
         run:() => select({agentKey:agent.key,sessionId:sessions[0]?.id},agent.engine)});

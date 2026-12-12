@@ -713,7 +713,14 @@ internal sealed class ManagedAgents : IDisposable
         var receipt = await BridgeJsonAsync(response,cancellation);
         if ((string?)receipt?["requestKey"] != requestKey || (string?)receipt?["taskId"] is not { Length: > 0 } id)
             throw new IOException("LINK_PROTOCOL");
-        return new JsonObject {["requestKey"]=requestKey,["taskId"]=id,["state"]=(string?)receipt?["state"]};
+        if (!EngineShape.IsMatch(id)) throw new IOException("LINK_PROTOCOL");
+        using var taskRequest = BridgeRequest(child,HttpMethod.Get,"local/v1/tasks/"+id);
+        using var details = await sessionClient.SendAsync(taskRequest,cancellation);
+        var task = await BridgeJsonAsync(details,cancellation);
+        if ((string?)task?["storeId"] != child.StoreId || (string?)task?["taskId"] != id)
+            throw new IOException("STORE_IDENTITY_CHANGED");
+        var state = (string?)task?["state"] is "FAILED" or "CANCELLED" ? "FAILED" : (string?)receipt?["state"];
+        return new JsonObject {["requestKey"]=requestKey,["taskId"]=id,["state"]=state};
     }
 
     internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
