@@ -22,6 +22,8 @@ const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|P
 Object.assign(env,{SAGE_PI_DESKTOP_STATE:state,CODEAGENT_DESKTOP_PROFILE_ROOT:join(run,'profile'),CODEAGENT_DESKTOP_PROFILE:'p0-acceptance'});
 const legacy=process.argv.includes('--legacy'),external=process.argv.includes('--external');
 const extended=process.argv.includes('--extended');
+const approval=process.argv.includes('--approval');
+const custom=process.argv.includes('--custom'),customKey=randomUUID();
 // The first SDK load from a new Windows installation may be slower than a
 // warm development checkout. Keep the exact request and routing assertions.
 const engineTimeout=process.env.SAGE_CODE_TEST_EXECUTABLE?120000:45000;
@@ -35,7 +37,7 @@ Object.assign(env,{HOME:run,USERPROFILE:run,AGENT_LINK_WINDOWS_STATE:join(run,'l
 mkdirSync(env.PI_CODING_AGENT_DIR);
 for(const sub of ['Desktop','Documents','Downloads'])mkdirSync(join(run,sub));
 const save=()=>writeFileSync(join(env.PI_CODING_AGENT_DIR,'models.json'),JSON.stringify({providers}));
-let child,browser,page,release,oldHost;
+let child,browser,page,release,oldHost,linkHost;
 const hold=new Promise(r=>release=r);
 const stopGate=Promise.withResolvers();
 for(const target of ['A','B']){
@@ -44,11 +46,15 @@ for(const target of ['A','B']){
     const chunks=[];for await(const ch of req)chunks.push(ch);
     const text=Buffer.concat(chunks).toString(),body=JSON.parse(text);
     const correct=text.includes(marker+target)&&!text.includes(marker+(target==='A'?'B':'A'));
-    hits.push({target,model:body.model,correct,auth:req.headers.authorization==='Bearer '+secret});
+    hits.push({target,model:body.model,correct,auth:req.headers.authorization==='Bearer '+(custom&&body.model==='custom-test'?customKey:secret)});
+    const ask=approval&&target==='A'&&hits.length===1;
     if(!legacy&&target==='A'&&hits.length===1)await hold;
     if(extended&&hits.length===5)await stopGate.promise;
     res.writeHead(200,{'content-type':'text/event-stream'});
-    for(const [delta,finish_reason] of [[{role:'assistant',content:'reply-'+target},null],[{},'stop']]){
+    const message=ask?{role:'assistant',content:null,tool_calls:[{index:0,id:'call_'+randomUUID(),type:'function',
+      function:{name:'ask_user',arguments:JSON.stringify({method:'confirm',title:'Confirm A only'})}}]}:
+      {role:'assistant',content:'reply-'+target};
+    for(const [delta,finish_reason] of [[message,null],[{},ask?'tool_calls':'stop']]){
       res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})+'\n\n');
     }
     res.end('data: [DONE]\n\n');
@@ -92,6 +98,26 @@ async function verify(target){
   tasks[target]=info;
 }
 try{
+  if(custom){
+    const link=process.env.CC_TEST_LINK;
+    assert.ok(link&&existsSync(join(link,'AgentLink.Host.exe')));
+    const {LinkHost}=createRequire(import.meta.url)('../dist-electron/electron/main/link/pipe.js');
+    process.env.AGENT_LINK_WINDOWS_STATE=env.AGENT_LINK_WINDOWS_STATE;
+    mkdirSync(env.AGENT_LINK_WINDOWS_STATE);
+    writeFileSync(join(env.AGENT_LINK_WINDOWS_STATE,'agents.json'),JSON.stringify({agents:[]}));
+    linkHost=spawn(join(link,'AgentLink.Host.exe'),[],{env,cwd:link,windowsHide:true,stdio:'ignore'});
+    await delay(4500);
+    const host=new LinkHost();
+    const call=(operation,args)=>host.call({operation,args});
+    secrets.push(customKey);
+    const result=await call('piModelPresetSave',{id:'custom-test',label:'Custom',endpoint:providers.B.baseUrl,model:'custom-test',key:customKey});
+    assert.ok(result.ok,result.error);
+    const selected=await call('piModelSelect',{supplier:'custom',presetId:'custom-test'});
+    assert.ok(selected.ok,selected.error);
+    const publicView=await call('piModelPresets');
+    assert.ok(!JSON.stringify(publicView).includes(customKey));
+    assert.equal(publicView.data.supplier,'custom');
+  }
   if(legacy){
     const root=process.env.CC_TEST_OLD_PI;
     assert.ok(root&&existsSync(join(root,'dist/host/main.js')));
@@ -127,6 +153,27 @@ try{
     assert.deepEqual(hits,[{target:'A',model:'control',correct:true,auth:true}]);
     assert.equal(oldHost.exitCode,null);
     console.log('LEGACY_PASS',JSON.stringify({version,external,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,skipped:0}));
+  }else if(custom){
+    const source=page.getByLabel('来源',{exact:true});
+    await expect(source.locator('option:checked')).toHaveText('自配模型');
+    await page.locator('#first-prompt').fill(marker+'B custom');
+    await button('开始任务').click();
+    await expect(page.locator('main')).toContainText('reply-B',{timeout:engineTimeout});
+    await expect(button('发送下一轮')).toBeVisible();
+    await button('同项目新建任务').click();
+    await source.selectOption('cc');
+    await page.getByLabel('供应商',{exact:true}).selectOption({label:'A'});
+    await page.getByLabel('模型',{exact:true}).selectOption({label:'shared-model'});
+    await page.locator('#first-prompt').fill(marker+'A pin');
+    await button('开始任务').click();
+    await verify('A');
+    assert.deepEqual(hits.map(h=>h.model),['custom-test','shared-model']);
+    assert.ok(hits.every(h=>h.auth&&h.correct));
+    await button('同项目新建任务').click();
+    await expect(source.locator('option:checked')).toHaveText('自配模型');
+    const visible=await page.evaluate(async()=>JSON.stringify([localStorage,await window.sagePi.list(),document.body.innerText]));
+    assert.ok(!secrets.some(k=>visible.includes(k)));
+    console.log('CUSTOM_PASS protected custom model B and independent CC selection A, unchanged default, skipped 0');
   }else await exercisePi();
 }catch(e){
   const alerts=page?await page.locator('[role=alert]').allTextContents().catch(()=>[]):[];
@@ -136,6 +183,7 @@ try{
 }finally{
   release();stopGate.resolve();await browser?.close().catch(()=>{});child?.kill();
   for(const server of servers){server.closeAllConnections();server.close();}
+  linkHost?.kill();
   if(oldHost)oldHost.kill();
   else if(existsSync(join(state,'endpoint.json'))){
     const {pid}=JSON.parse(readFileSync(join(state,'endpoint.json')));
@@ -186,13 +234,43 @@ async function exercisePi(){
     await button('开始任务').click();
     await expect(page.locator('.task-binding')).toContainText(target+' / shared-model',{timeout:25000});
     await expect.poll(()=>hits.length,{timeout:engineTimeout}).toBe(target==='A'?1:2);
-    if(target==='A'){
+    if(target==='A'&&!approval){
       for(const text of ['queued-first','queued-second']){
         await page.locator('#steer').fill(text);
         await button('排入下一轮').click();
         await expect(page.getByLabel('下一轮队列')).toContainText(text);
       }
     }
+  }
+  if(approval){
+    await verify('B');
+    await page.locator('#steer').fill('private draft B');
+    release();
+    await delay(1000);
+    await expect(page.locator('.question')).toHaveCount(0);
+    const select=async target=>page.locator('.thread').filter({hasText:marker+target}).click();
+    await select('A');
+    await expect(page.locator('.question')).toContainText('Confirm A only',{timeout:20000});
+    await expect(page.locator('#steer')).not.toHaveValue('private draft B');
+    assert.equal(hits.length,2);
+    await button('确认继续').click();
+    await verify('A');
+    await select('B');await verify('B');
+    await expect(page.locator('#steer')).toHaveValue('private draft B');
+    await close();await launch();
+    for(const target of ['A','B']){
+      await select(target);await verify(target);
+      if(target==='B')await expect(page.locator('#steer')).toHaveValue('private draft B');
+      const previous=tasks[target].turn;
+      await page.locator('#steer').fill('Continue '+marker+target);
+      await button('发送下一轮').click();
+      await expect.poll(async()=>(await id()).turn,{timeout:20000}).not.toBe(previous);
+      await verify(target);
+    }
+    assert.deepEqual(hits.map(h=>h.target),['A','B','A','A','B']);
+    assert.ok(hits.every(h=>h.correct&&h.auth&&h.model==='shared-model'));
+    console.log('APPROVAL_PASS',JSON.stringify({version,piVersion,packaged:!!process.env.SAGE_CODE_TEST_EXECUTABLE,hits,skipped:0}));
+    return;
   }
   const original=providers.A;delete providers.A;save();
   release();await verify('B');

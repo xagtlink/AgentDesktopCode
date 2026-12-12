@@ -12,6 +12,7 @@ import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium,expect} from '@playwright/test';
 
+const ordinaryLogin=process.argv.includes('--ordinary');
 const oldDesktop=process.argv.includes('--old-desktop');
 const desktop=oldDesktop?process.env.CC_TEST_OLD_DESKTOP:resolve(dirname(fileURLToPath(import.meta.url)),'..');
 if(oldDesktop)assert.ok(desktop&&!process.env.SAGE_CODE_TEST_EXECUTABLE);
@@ -28,6 +29,7 @@ for(const folder of [dir,codex,claude,state])mkdirSync(folder,{recursive:true});
 const link=process.env.CC_TEST_LINK;
 const engines=['claude','codex'];
 const changeModel=process.argv.includes('--switch-model');
+const approval=process.argv.includes('--approval');
 const terminal=process.argv.includes('--terminal');
 const isolation=process.argv.includes('--isolation');
 const parallel=process.argv.includes('--parallel');
@@ -49,7 +51,7 @@ db.exec('PRAGMA journal_mode=WAL;CREATE TABLE providers(id TEXT,app_type TEXT,na
 const insert=db.prepare("INSERT INTO providers VALUES(?,?,?,?,?,'{}')");
 const hits=[],servers=[],profiles={},secrets=[],marker=randomUUID();
 let child,browser,page,host;
-function response(res,engine,target,model){
+function response(res,engine,target,model,tool){
   res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'});
   function emit(type,fields){res.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n');}
   const text='CC-reply-'+target,id='msg_'+randomUUID();
@@ -60,6 +62,19 @@ function response(res,engine,target,model){
     emit('content_block_stop',{index:0});emit('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}});emit('message_stop',{});
   }else{
     const reply={id:'resp_'+randomUUID(),model,object:'response',created_at:Math.floor(Date.now()/1000)};
+    if(tool){
+      const command='Write-Output cc-approval-fixture';
+      const args={sandbox_permissions:'require_escalated',justification:'Confirm the isolated test output',
+        ...(tool==='exec_command'?{cmd:command}:{command})};
+      const call={id:'fc_'+randomUUID(),call_id:'call_'+randomUUID(),type:'function_call',status:'completed',
+        name:tool,arguments:JSON.stringify(args)};
+      emit('response.created',{response:{...reply,status:'in_progress',output:[]}});
+      emit('response.output_item.added',{output_index:0,item:{...call,arguments:'',status:'in_progress'}});
+      emit('response.function_call_arguments.delta',{item_id:call.id,output_index:0,delta:call.arguments});
+      emit('response.output_item.done',{output_index:0,item:call});
+      emit('response.completed',{response:{...reply,status:'completed',output:[call],usage:{input_tokens:10,output_tokens:5,total_tokens:15}}});
+      return res.end();
+    }
     const item={id,type:'message',role:'assistant',content:[{type:'output_text',text,annotations:[]}],status:'completed'};
     emit('response.created',{response:{...reply,status:'in_progress',output:[]}});
     emit('response.output_item.added',{output_index:0,item:{...item,content:[],status:'in_progress'}});
@@ -82,7 +97,9 @@ for(const target of ['A','B']){
       marked:content.includes(marker),correct:content.includes(marker+target)&&!content.includes(marker+(target==='A'?'B':'A'))};
     if(isolation)hit.images=(content.match(/"type":"input_image"/g)??[]).length;
     hits.push(hit);console.log('request',JSON.stringify(hit));if(parallel&&hit.marked)await hold;
-    response(res,engine,target,body.model);
+    const tool=approval&&hits.length===1&&body.tools?.find(t=>['exec_command','shell_command'].includes(t.name))?.name;
+    if(approval&&hits.length===1)console.log('request approval',tool||'no tool');
+    response(res,engine,target,body.model,tool);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));servers.push(server);
   const url='http://127.0.0.1:'+server.address().port;
@@ -98,6 +115,7 @@ function switchTo(target){
   writeFileSync(join(codex,'auth.json'),JSON.stringify(p.codex.auth));
 }
 switchTo('B');
+if(ordinaryLogin)env.CC_SWITCH_DIR=join(run,'no-cc-switch');
 const live=join(dir,'live-state.json');
 const attach=(mode='proxy')=>writeFileSync(live,JSON.stringify({apps:{codex:{mode,attached:true,proxy_route:'A'}}}));
 if(policy){
@@ -105,6 +123,41 @@ if(policy){
   db.exec('CREATE TABLE proxy_config(app_type TEXT,listen_address TEXT,listen_port INTEGER,enabled INTEGER);CREATE TABLE settings(key TEXT,value TEXT)');
   db.prepare('INSERT INTO proxy_config VALUES(?,?,?,1)').run('codex','127.0.0.1',servers[0].address().port);
   db.prepare('INSERT INTO settings VALUES(?,?)').run('gateway_token',secrets[0]);
+}
+async function exerciseApproval(){
+  const {LinkHost}=createRequire(import.meta.url)('../dist-electron/electron/main/link/pipe.js');
+  process.env.AGENT_LINK_WINDOWS_STATE=state;
+  const pipe=new LinkHost(),id='codex-local';
+  const call=(operation,args)=>pipe.call({id,operation:'agentWorkbench'+operation,args});
+  await expect.poll(async()=>(await call('Capabilities')).data?.providerComposeVersion,{timeout:30000}).toBe(1);
+  const info=(await call('Capabilities')).data,{ref,revision}=info.ccSwitch.providers.find(p=>p.name==='A');
+  const args={backendStoreId:info.backendStoreId,hostRouteRevision:info.hostRouteRevision,accessMode:'workspace',model:'shared-model',
+    text:marker+'A approval test',requestKey:'desktop-'+randomUUID(),workbenchProvider:{ref,revision}};
+  const accepted=await call('ProviderCompose',args);
+  assert.ok(accepted.ok,accepted.error);
+  const taskId=accepted.data.taskId;
+  const task=()=>JSON.parse(readFileSync(join(state,'agents',id,'ledger.json'))).tasks[taskId];
+  await expect.poll(()=>task()?.nativeSessionId,{timeout:30000}).toBeTruthy();
+  const sessionId=task().nativeSessionId;
+  const current=async()=>(await call('Run',{sessionId,taskId})).data?.run;
+  await expect.poll(async()=>(await current())?.requests?.length,{timeout:20000}).toBe(1);
+  db.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+  try{
+    const busy=await call('Capabilities');
+    assert.equal(busy.data.ccSwitch.error,'CC_CATALOG_UNAVAILABLE');
+    const active=await current();
+    assert.ok(active.stop&&active.requests.length===1);
+    const start=Date.now();
+    const stopped=await call('Action',{sessionId,taskId,generation:active.generation,commandId:active.commandId,
+      requestKey:'desktop-'+randomUUID(),kind:'stop'});
+    assert.ok(stopped.ok,stopped.error);
+    assert.equal(stopped.data.state,'APPLIED');
+    console.log('stop during lock',Date.now()-start);
+  }finally{db.exec('ROLLBACK');}
+  await expect.poll(()=>task().state,{timeout:15000}).toBe('CANCELLED');
+  assert.equal(hits.length,1);
+  assert.ok(hits[0].auth&&hits[0].correct&&hits[0].target==='A');
+  console.log('APPROVAL_PASS pending native request remains readable with SQLite locked, stop applied without approval');
 }
 async function exerciseCatalog(){
   const {LinkHost}=createRequire(import.meta.url)('../dist-electron/electron/main/link/pipe.js');
@@ -463,22 +516,27 @@ try{
   assert.ok(versions.every(Boolean));
   console.log('test root',run,'Link',manifest.version,'bridge',manifest.cliBridgeRevision?.slice(0,7),'Claude/Codex',versions.join('/'));
   await delay(5500);
-  if(process.argv.includes('--catalog'))await exerciseCatalog();
+  if(approval)await exerciseApproval();
+  else if(process.argv.includes('--catalog'))await exerciseCatalog();
   else if(process.argv.includes('--mixed'))await exerciseMixed();
   else if(parallel)await exerciseParallel();
   else if(policy)await exercisePolicy();
-  else if(oldDesktop){
+  else if(oldDesktop||ordinaryLogin){
     await launch();
     await button('Claude Code').click();
     await page.locator('.new-thread').click();
     await expect(model()).toBeVisible({timeout:30000});
-    await expect(provider()).toHaveCount(0);
+    if(oldDesktop)await expect(provider()).toHaveCount(0);
+    else{
+      await expect(provider()).toHaveValue('follow');
+      await expect(provider().locator('option')).toHaveCount(1);
+    }
     await model().selectOption('sonnet');
     await send('claude','B',1);
     await send('claude','B',2);
     assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target),['B','B']);
     assert.ok(hits.every(h=>h.auth&&h.correct&&h.model==='model-B'));
-    console.log('OLD_DESKTOP_PASS',JSON.parse(readFileSync(join(desktop,'package.json'))).version,'ordinary new + resume, skipped 0');
+    console.log(oldDesktop?'OLD_DESKTOP_PASS':'ORDINARY_PASS',JSON.parse(readFileSync(join(desktop,'package.json'))).version,'ordinary new + resume, skipped 0');
   }
   else{
     await launch();
