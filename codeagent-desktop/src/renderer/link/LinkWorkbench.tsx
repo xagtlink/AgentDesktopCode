@@ -94,17 +94,17 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
   const visible = agents.filter(a => !filter || a.engine === filter);
   const appendQuote = useRef<((value:string) => boolean) | null>(null);
   const capabilityQueries = useQueries({queries:visible.map(agent => ({
-    queryKey:['link-capabilities',instance,agent.key], queryFn:async () => {
+    queryKey:['link-capabilities',instance,agent.key,agent.engine,agent.backendStoreId], queryFn:async () => {
       const result = await window.agentLink.capabilities(agent.key);
       if (result.ok) return result.data;
       if (result.error === 'LINK_UNSUPPORTED') return null;
       throw new Error(errorText(result.error));
-    }, enabled:available(agent) && !error, staleTime:60000,
-    refetchInterval:(q:Pick<Query,'state'>) => q.state.status==='error' ? 6000 : 60000, retry:false
+    }, enabled:available(agent) && !error, staleTime:1000, refetchOnWindowFocus:'always' as const,
+    refetchInterval:(q:Pick<Query,'state'>) => q.state.status==='error' ? 6000 : agent.key===view.selection?.agentKey ? 15000 : false, retry:false
   }))});
   const caps = new Map(visible.map((agent,i) => [agent.key,capabilityQueries[i]!]));
   const queries = useQueries({queries:visible.map(agent => ({
-    queryKey:['link-sessions',instance,agent.key],queryFn:() => unwrap(window.agentLink.sessions(agent.key)),
+    queryKey:['link-sessions',instance,agent.key,agent.backendStoreId],queryFn:() => unwrap(window.agentLink.sessions(agent.key)),
     enabled:available(agent) && !error && caps.get(agent.key)?.isSuccess && caps.get(agent.key)?.data?.sharedSessions !== false, refetchInterval:6000, retry:false
   }))});
   const histories = new Map(visible.map((agent,i) => [agent.key,queries[i]!]));
@@ -291,7 +291,8 @@ function Workbench({catalog,error,reconnect}: {catalog:LinkCatalog; error?:strin
           refreshToken={refreshToken} activeTurn={selectedSession?.runState==='RUNNING' || selectedSession?.runState==='PREPARING'} activityView={activityView}
           engine={engineLabel(active.engine)} onModel={onModel} anchorKey={storageKey(instance,'anchor',active.key,selection.sessionId)}/> :
           <div className="thread-empty"><Icon name="chat" size={28}/><h2>在 {projectName(active.project)} 开始对话</h2><p>消息将交给 {engineLabel(active.engine)}。</p></div>}
-        <Composer instance={instance} target={{agentKey:selection.agentKey,sessionId:selection.sessionId}} label={engineLabel(active.engine)} sessions={history} caps={caps.get(active.key)?.data ?? undefined} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
+        <Composer key={active.backendStoreId??''} instance={instance} store={active.backendStoreId}
+          reload={()=>void caps.get(active.key)?.refetch()} target={{agentKey:selection.agentKey,sessionId:selection.sessionId}} label={engineLabel(active.engine)} sessions={history} caps={caps.get(active.key)?.data ?? undefined} models={caps.get(active.key)?.data?.models ?? []} appendQuote={appendQuote} refresh={refresh} openSession={openSession}/>
       </div> : <div className="thread-empty">{error || !active || !available(active) || caps.get(active.key)?.data?.sharedSessions === false ?
         <LinkSetup stage={error ? 'disconnected' : !active ? 'empty' : !active.enabled ? 'disabled' : !active.running ? 'stopped' : 'unsupported'}
           detail={error} instance={instance}/> :

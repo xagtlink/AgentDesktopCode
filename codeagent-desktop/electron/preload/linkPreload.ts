@@ -40,6 +40,7 @@ const api: LinkApi = {
   action: request => ipcRenderer.invoke('link/action', request),
   sessions: agentKey => ipcRenderer.invoke('link/sessions', agentKey),
   transcript: request => ipcRenderer.invoke('link/transcript', request),
+  providerReceipt: request => ipcRenderer.invoke('link/provider-receipt',request),
   send: request => ipcRenderer.invoke('link/send', request)
 };
 contextBridge.exposeInMainWorld('agentLink', api);

@@ -42,6 +42,16 @@ export function readOutgoing(key: string, target: Selection): Outgoing | null {
 }
 
 const errors: Record<string,string> = {
+  CC_UNSUPPORTED:'执行端版本过旧，请升级 Windows Link 和 CLI bridge。',
+  CC_CATALOG_UNAVAILABLE:'无法读取 CC Switch，请检查配置目录后刷新。',
+  CC_CATALOG_TOO_LARGE:'供应商目录过大，请精简配置后刷新。',
+  CC_PROVIDER_CHANGED:'供应商配置已变化，请刷新并重新选择模型。',
+  CC_ROUTE_UNAVAILABLE:'当前工作区的 CC Switch 路由不可用，请检查代理后重连。',
+  CC_POLICY_CONFLICT:'工作区策略不允许独立指定供应商。',
+  MODEL_REF_REQUIRED:'请选择此供应商支持的模型。',
+  STORE_IDENTITY_CHANGED:'工作区状态库已更换，请返回原工作区核对。',
+  LOCAL_SOURCE_IDENTITY_CHANGED:'工作区连接已变化，请重新连接。',
+  INVALID_PROVIDER:'无效的供应商选择。',
   MODEL_BINDING_UNCONFIGURED:'请填写模型名称和 HTTPS 接口地址。本机服务也可使用回环 HTTP 地址。',
   MODEL_AUTH_UNAVAILABLE:'请填写模型供应商提供的 API 密钥。',
   MODEL_HEADER_UNCONFIGURED:'请填写 OpenCode 的会话标识。',

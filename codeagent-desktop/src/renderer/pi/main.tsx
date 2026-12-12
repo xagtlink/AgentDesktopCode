@@ -206,12 +206,12 @@ function Thread({taskId,store,onNew}:{taskId:string;store:string;onNew:(project:
           setReviewError(anchorError==='REVIEW_ANCHOR_STALE'?'文件已变化，请重新选择要评论的行。':'无法核验此引用，请重新选择要评论的行。');
           return;
         }
-        const rejected=errorText(e).match(/PI_REJECTED ([A-Z0-9_]+)/)?.[1];
+        const rejected=String(e).match(/PI_REJECTED ([A-Z0-9_]+)/)?.[1];
         if(!question && rejected){
           uncertain.current=null;
           setReceipt('未发送');
           if(queuedAction)saveQueueSubmission(null);
-          setReviewError('Pi 未受理此操作（'+rejected+'），请核对当前任务状态。');
+          setReviewError(rejected.startsWith('MODEL_')?errorText(e):'Pi 未受理此操作（'+rejected+'），请核对当前任务状态。');
           return;
         }
         try{op=await api.receipt(taskId,requestId);}catch{

@@ -15,6 +15,7 @@ const reasons:Record<string,string>={
   missing:'未检测到 Pi 配置。请在 CC Switch 的 Pi 页启用供应商并配置模型。',
   'cli-only':'请在 CC Switch 的 Pi 页启用供应商并配置模型，也可进入 Agent Link 使用原 CLI。',
   empty:'Pi 配置中还没有供应商。','no-models':'已找到供应商，尚无可选模型。',
+  command:'此配置依赖密钥命令，Sage Code 不会执行。请在 CC Switch 启用兼容的直连配置。',
   unsupported:'此配置需要当前版本不支持的认证或协议。',read:'暂时无法读取 CC Switch，请检查 Pi 配置目录。',
   source:'当前来源不支持本机 CC Switch 模型。'
 };

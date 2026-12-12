@@ -10,6 +10,7 @@ export interface HostRequest {
     | 'piApprovalPhones' | 'sagePiStatus' | 'startSagePi' | 'sagePiModel' | 'sagePiMemberModels' | 'configureSagePi'
     | 'studioMember' | 'memberLogin' | 'studioBots' | 'devices' | 'studioSchedules' | 'studioBotCreate' | 'studioScheduleCreate' | 'studioSchedulePause'
     | 'agentWorkbenchCompose' | 'agentWorkbenchFiles' | 'agentWorkbenchExtensions' | 'agentWorkbenchAttach'
+    | 'agentWorkbenchProviderCompose' | 'agentWorkbenchProviderReceipt'
     | 'agentWorkbenchCapabilities' | 'agentWorkbenchSend' | 'agentWorkbenchRun' | 'agentWorkbenchReview' | 'agentWorkbenchAction'
     | 'memberCancel' | 'piModelPresets' | 'piModelPresetSave' | 'piModelPresetDelete' | 'piModelSelect' | 'piModelRuntime';
   id?: string;

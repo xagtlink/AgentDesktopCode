@@ -78,7 +78,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null, ops:LinkOpera
     }
     return {storeId:store,optionsRevision:id(pre.optionsRevision),source:['member','environment','custom'].includes(pre.models?.[0]?.source)?pre.models[0].source:'unknown',
       state:['ready','empty','unavailable','disabled'].includes(cc?.state)?cc.state:'legacy',
-      reason:['source','missing','empty','cli-only','no-models','unsupported','read'].includes(cc?.reason)?cc.reason:'',models};
+      reason:['source','missing','empty','cli-only','no-models','command','unsupported','read'].includes(cc?.reason)?cc.reason:'',models};
   }
   handle('model-options',project=>options(id(project)));
   handle('create',async(project,text,key,selection?:PiSelection)=>{
@@ -140,7 +140,7 @@ export function registerPiWorkbench(window:()=>BrowserWindow|null, ops:LinkOpera
   handle('model-select',async(choice)=>{
     if(argument('--pi-url')||process.env.SAGE_PI_URL)throw Error('请在外部 Pi 实例管理默认来源。');
     const operationId=randomUUID();
-    const lease=await json('update-reservation',{operationId});
+    const lease=await json('desktop-model-reservation',{operationId});
     if(lease.state!=='held')throw Error('当前 Pi 仍有运行中或未释放的任务，请结束后再切换。');
     try{
       if((await json('identity')).desktopVersion!==1)throw Error('请先升级桌面 Pi 运行时。');
