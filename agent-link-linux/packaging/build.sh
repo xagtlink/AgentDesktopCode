@@ -71,7 +71,28 @@ cp "$GATEWAY/dist/device-gateway.mjs" "$OUT/payload/device-gateway.mjs"
 [ -f "$WORKER_BRIDGE" ] || { echo "cli-bridge host.mjs not found: $WORKER_BRIDGE" >&2; echo "set WORKER_BRIDGE or check out AgentWorkersCode next to this repo" >&2; exit 1; }
 cp "$WORKER_BRIDGE" "$OUT/payload/cli-bridge.mjs"
 if [ -d "$(dirname "$WORKER_BRIDGE")/adapters" ]; then
-    cp -R "$(dirname "$WORKER_BRIDGE")/adapters" "$OUT/payload/adapters"
+    # Only ship Linux runtime modules. A development tree may contain node_modules,
+    # package locks and the Windows-only PTY helper alongside these modules.
+    node --input-type=module - "$PRODUCT/slots.mjs" "$(dirname "$WORKER_BRIDGE")" "$OUT/payload" <<'EOF'
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [slots, source, payload] = process.argv.slice(2);
+const { isPayloadFile } = await import(pathToFileURL(slots));
+function copyModules(dir) {
+  for (const item of readdirSync(join(source, dir), { withFileTypes: true })) {
+    const path = join(dir, item.name);
+    if (dir === 'adapters' && item.isDirectory() && item.name !== 'node_modules') {
+      copyModules(path);
+    } else if (item.name.endsWith('.mjs')) {
+      if (!item.isFile() || !isPayloadFile(path)) throw new Error('Invalid Linux adapter module: ' + path);
+      mkdirSync(dirname(join(payload, path)), { recursive: true });
+      copyFileSync(join(source, path), join(payload, path));
+    }
+  }
+}
+copyModules('adapters');
+EOF
 fi
 cp "$GATEWAY/hooks/agent_pre_tool.py" "$GATEWAY/hooks/install.py" "$OUT/payload/hooks/"
 cp "$PRODUCT/install.sh" "$PRODUCT/uninstall.sh" "$OUT/payload/"
@@ -158,6 +179,18 @@ fs.writeFileSync(out, JSON.stringify({
 }, null, 2) + '\n');
 EOF
 
+# Fail the build if a new file or archive entry cannot pass the real updater.
 COPYFILE_DISABLE=1 tar --format=ustar -czf "$OUT/agent-link-$VERSION-linux.tar.gz" -C "$OUT/payload" .
+node --input-type=module - "$UPDATE_TOOLS" "$PRODUCT" "$OUT/agent-link-$VERSION-linux.tar.gz" "$runtime_tmp" <<'EOF'
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [tools, product, file, scratch] = process.argv.slice(2);
+const { extractLinuxArchive } = await import(pathToFileURL(join(tools, 'src/linux-archive.mjs')));
+const { stageVersion } = await import(pathToFileURL(join(product, 'slots.mjs')));
+const dest = join(scratch, 'extracted');
+await extractLinuxArchive(file, dest);
+stageVersion(join(realpathSync(scratch), 'program'), dest);
+EOF
 echo "built $OUT/agent-link-$VERSION-linux.tar.gz"
 echo "payload at $OUT/payload (release-manifest.json included)"

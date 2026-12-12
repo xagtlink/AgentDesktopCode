@@ -21,7 +21,7 @@ const allowed = new Set([
 ]);
 
 export const isPayloadFile = path => typeof path === 'string' &&
-  (allowed.has(path) || /^adapters\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.mjs$/.test(path));
+  (allowed.has(path) || /^adapters\/(?:[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.mjs$/.test(path));
 
 const withdrawalFile = 'withdrawn-builds.json';
 const withdrawalLimit = 1024 * 1024;
