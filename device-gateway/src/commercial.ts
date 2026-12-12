@@ -30,6 +30,13 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
   if (req.method === 'POST' && /\/(commands|control)$/.test(req.path)
       && isRecord(body) && body.intent === 'STOP') return false;
   if (localCliOnly) {
+    // Local Bots use the same device and workspace grants as local tasks.
+    // The relay checks transport entitlement. Workspace requests still need
+    // owner approval, and the review routes still require APPROVE.
+    if (req.method === 'POST' && (req.path === '/personal/v1/bot-tasks'
+        || req.path === '/personal/v1/bot-workspace-request'
+        || /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}\/(?:references|review-answer)$/.test(req.path))) return false;
+    if (req.method === 'PUT' && /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}(?:\/(?:category|review-owner))?$/.test(req.path)) return false;
     const id = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
     if (req.method === 'POST' && /^\/personal\/v1\/workgroups\/[a-f0-9]{64}\/messages$/.test(req.path)) return false;
     if (new RegExp(`^/personal/v1/local-tasks/${id}/(?:task-preflights|tasks|history/questions(?:/${id})?|tasks/${id}/(?:messages|commands|questions(?:/${id})?))$`).test(req.path)
