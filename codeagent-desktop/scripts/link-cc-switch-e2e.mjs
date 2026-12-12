@@ -28,6 +28,7 @@ for(const folder of [dir,codex,claude,state])mkdirSync(folder,{recursive:true});
 const link=process.env.CC_TEST_LINK;
 const engines=['claude','codex'];
 const changeModel=process.argv.includes('--switch-model');
+const terminal=process.argv.includes('--terminal');
 const isolation=process.argv.includes('--isolation');
 const parallel=process.argv.includes('--parallel');
 const {promise:hold,resolve:release}=Promise.withResolvers();
@@ -246,6 +247,47 @@ async function exerciseParallel(){
   switchTo('A');
   release();
   await delay(2000);
+  if(terminal){
+    const taskRow=()=>JSON.parse(readFileSync(join(state,'agents',id,'ledger.json'))).tasks[task];
+    await expect.poll(()=>taskRow()?.state,{timeout:35000}).toBe('SUCCEEDED');
+    const sessionId=taskRow().nativeSessionId;
+    assert.match(sessionId,/^[0-9a-f-]+$/);
+    const pty=createRequire(import.meta.url)('node-pty');
+    const tui=pty.spawn(agents.find(a=>a.key===id).executable,['--no-daemon','resume',sessionId],{
+      name:'xterm-256color',cols:110,rows:30,cwd:repo,env:{...env,TERM:'xterm-256color'}});
+    let output=false,closed=false;
+    tui.onData(data=>{
+      output=true;
+      if(data.includes('\x1b[6n'))tui.write('\x1b[1;1R');
+    });
+    const done=new Promise(resolve=>tui.onExit(()=>{closed=true;resolve();}));
+    const attempt={...a,sessionId,requestKey:'desktop-'+randomUUID()};
+    try{
+      await expect.poll(()=>output&&!closed,{timeout:15000}).toBe(true);
+      const line=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+        '(Get-CimInstance Win32_Process -Filter "ProcessId='+tui.pid+'").CommandLine'],{encoding:'utf8',windowsHide:true});
+      assert.ok(line.includes(sessionId),'real TUI did not retain the native session');
+      assert.ok(!closed);
+      const other=info.ccSwitch.providers.find(p=>p.name==='B');
+      const conflict=await call('ProviderCompose',{...attempt,workbenchProvider:{ref:other.ref,revision:other.revision}});
+      console.log('terminal override',conflict.error,'alive',!closed);
+      assert.equal(conflict.error,'MODEL_OVERRIDE_REQUIRES_IDLE');
+      assert.ok(!closed);
+      assert.equal(hits.filter(h=>h.marked).length,2);
+    }finally{
+      if(!closed)tui.write('\x03\x03');
+      await Promise.race([done,delay(1800)]);
+      if(!closed){
+        try{process.kill(tui.pid);}catch{}
+        await Promise.race([done,delay(3000)]);
+      }
+    }
+    assert.ok(closed);
+    const retry=await call('ProviderCompose',{...attempt,requestKey:'desktop-'+randomUUID()});
+    assert.ok(retry.ok,retry.error);
+    await expect.poll(()=>hits.filter(h=>h.marked).length,{timeout:45000}).toBe(3);
+    console.log('TERMINAL_PASS real Codex resume, live override refused, sent after terminal exit');
+  }
   if(isolation){
     const peer=(operation,args)=>pipe.call({id:'codex-peer',operation:'agentWorkbench'+operation,args});
     const remote=(await peer('Capabilities')).data;
@@ -273,7 +315,7 @@ async function exerciseParallel(){
   db.prepare('DELETE FROM providers WHERE app_type=? AND id=?').run('codex','A');
   const denied=await call('ProviderCompose',{...a,requestKey:'desktop-'+randomUUID()});
   assert.ok(!denied.ok,'missing pin accepted');console.log('deleted provider',denied.error);
-  assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target).sort(),isolation?['A','A','B']:['A','B']);
+  assert.deepEqual(hits.filter(h=>h.marked).map(h=>h.target).sort(),isolation||terminal?['A','A','B']:['A','B']);
   assert.ok(hits.every(h=>h.auth&&h.correct&&h.model==='shared-model'));
   console.log('PARALLEL_PASS fixed A + follow B, closed pipe recovered once, old selections blocked');
 }
@@ -417,7 +459,7 @@ async function test(engine){
 try{
   host=spawn(hostExe,[],{env,cwd:link,windowsHide:true,stdio:'ignore'});
   const manifest=JSON.parse(readFileSync(join(link,'release-manifest.json'),'utf8').replace(/^\uFEFF/,''));
-  const versions=agents.map(a=>execFileSync(a.executable,['--version'],{env,cwd:repo,encoding:'utf8',windowsHide:true,timeout:15000,stdio:['ignore','pipe','pipe']}).match(/\d+\.\d+\.\d+/)?.[0]);
+  const versions=agents.slice(0,2).map(a=>execFileSync(a.executable,['--version'],{env,cwd:repo,encoding:'utf8',windowsHide:true,timeout:15000,stdio:['ignore','pipe','pipe']}).match(/\d+\.\d+\.\d+/)?.[0]);
   assert.ok(versions.every(Boolean));
   console.log('test root',run,'Link',manifest.version,'bridge',manifest.cliBridgeRevision?.slice(0,7),'Claude/Codex',versions.join('/'));
   await delay(5500);
@@ -468,4 +510,5 @@ for(const a of agents)assert.ok(!readFileSync(join(state,'agents',a.key,'ledger.
 }finally{
   await browser?.close().catch(()=>{});release();child?.kill();host?.kill();db.close();
   for(const server of servers){server.closeAllConnections();server.close();}
+  if(terminal)setTimeout(()=>process.exit(process.exitCode||0),1000).unref();
 }
