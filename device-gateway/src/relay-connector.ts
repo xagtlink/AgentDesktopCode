@@ -27,7 +27,11 @@ const KEEPALIVE_MS = 25_000;
 
 const WINDOW_GRANT = 65536;
 const STREAM_CREDIT_MAX = 1_048_576;
-const MAX_STREAMS = 2;
+// A Mac shares one connector between phones. Each phone has two lanes
+// (e.g. transcript refresh and approval). Keep the original aggregate
+// request budget even when both phones are active.
+const MAX_STREAMS = 4;
+const MAX_PENDING_BODY_BYTES = 2 * MAX_ENVELOPE_BYTES;
 const CREDIT_WAIT_MS = 60_000;
 
 /** Minimal ws seam — the connected socket; `next()` yields each inbound
@@ -351,19 +355,21 @@ export class PacConnector {
     // Stream admission and envelope size are different verdicts: a full
     // box answers CAPACITY_EXHAUSTED (busy, retry later) — only an
     // over-sized declared request is FRAME_TOO_LARGE.
-    if (this.streams.size >= MAX_STREAMS) {
-      ws.send(protocol.encode(protocol.errorFrame(
-        'RELAY_CAPACITY_EXHAUSTED', 'connector stream bound reached',
-        { streamId: String(frame.streamId) })));
-      return;
-    }
-    if (protocol.num(frame.declaredTotalLength ?? '0', 'declaredTotalLength') > MAX_ENVELOPE_BYTES) {
+    const st = new ConnectorStream(frame);
+    if (st.declared > MAX_ENVELOPE_BYTES) {
       ws.send(protocol.encode(protocol.errorFrame(
         'RELAY_FRAME_TOO_LARGE', 'PAC request exceeds connector bound',
-        { streamId: String(frame.streamId) })));
+        { streamId: st.streamId })));
       return;
     }
-    const st = new ConnectorStream(frame);
+    let reserved = st.declared;
+    for (const active of this.streams.values()) reserved += active.declared;
+    if (this.streams.size >= MAX_STREAMS || reserved > MAX_PENDING_BODY_BYTES) {
+      ws.send(protocol.encode(protocol.errorFrame(
+        'RELAY_CAPACITY_EXHAUSTED', 'connector stream bound reached',
+        { streamId: st.streamId })));
+      return;
+    }
     this.streams.set(st.streamId, st);
     // Advertise a bounded receive budget; top up per consumed frame.
     ws.send(protocol.encode({
