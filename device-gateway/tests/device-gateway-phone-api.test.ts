@@ -378,6 +378,33 @@ describe('pairing routes', () => {
     expect(ctx.calls.auth.filter((c) => c[0] === 'request')).toEqual([]);
   });
 
+  it.each(['relay', 'direct'])('pairs a fresh Link without workers over %s with observation only', async (route) => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = async () => fail('LOCAL_SOURCE_UNAVAILABLE', 503);
+    const tickets: string[] = [];
+    ctx.member = { introspectPairTicket: async (t: string) => { tickets.push(t); } } as unknown as import('../src/member-enrollment.js').MemberEnrollment;
+    const granted: unknown[] = [];
+    ctx.auth.memberRequest = (_, scope) => { granted.push(scope); return { state: 'APPROVED' }; };
+    const ticket = 'pair-' + 'a'.repeat(43);
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-new', installationId: 'inst-1', label: 'phone', pollingSecretHash: 'h'.repeat(64),
+      ...(route === 'direct' ? { memberPairTicket: ticket } : { member: true }),
+    }, { relayIngress: route === 'relay' }));
+    expect(res.status).toBe(202);
+    expect(tickets).toEqual(route === 'direct' ? [ticket] : []);
+    expect(granted).toEqual([{ resources: [], launchScopes: [], actions: ['OBSERVE'] }]);
+  });
+
+  it('does not treat an authorization denial as an empty catalog', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    ctx.localTasks!.ownerCatalog = () => fail('OPERATION_NOT_ALLOWED', 403);
+    ctx.auth.memberRequest = () => { throw Error('unexpected grant'); };
+    const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
+      pairingRequestId: 'pr-x', installationId: 'inst-1', label: 'phone', member: true, pollingSecretHash: 'h'.repeat(64),
+    }, { relayIngress: true }));
+    expect(res.status).toBe(403);
+  });
+
   it('member marker on the public listener → 400 INVALID_REQUEST', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/pairing-requests', {
