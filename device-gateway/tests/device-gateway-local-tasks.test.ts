@@ -187,6 +187,18 @@ class Fixture {
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
+      if (params.get('extensionsOnly') === '1') {
+        send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
+          projectId: params.get('projectId'), extensionsOnly: true, items: ['private'], skills: ['build', '../secret'],
+          servers: [{ name: 'tools', status: 'configured', secret: 'private' }, { name: 'bad', status: 'running' }] });
+        return;
+      }
+      if (params.get('contextOnly') === '1') {
+        send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
+          projectId: params.get('projectId'), contextOnly: true, contextCompaction: true, items: ['private'],
+          contextUsage: { usedTokens: 100, windowTokens: 400, privateInfo: 'private' } });
+        return;
+      }
       if (params.get('display') === 'control') {
         const turnId = params.get('reviewTurn'), ref = params.get('imageRef');
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
@@ -837,6 +849,20 @@ describe('LocalTaskAccess session history', () => {
     const query = 'engine=codex-desktop&projectId=desktop-project&display=control';
     const ref = 'a'.repeat(64);
     const read = (params: string, route = path) => remote(access, 'GET', route, null, null, params);
+    const extensions = query.replace('display=control', 'extensionsOnly=1');
+    expect((await read(extensions)).body).toEqual({ schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop',
+      projectId: 'desktop-project', sessionId: 'sess-1', backendStoreId: STORE, extensionsOnly: true,
+      skills: ['build'], servers: [{ name: 'tools', status: 'configured' }] });
+    expect(await codeOf(read(extensions + '&contextOnly=1'))).toEqual({code:'INVALID_REQUEST',status:400});
+    expect(await codeOf(read(extensions.replace('desktop-project', 'other')))).toEqual({code:'DEVICE_SCOPE_DENIED',status:403});
+    const context = query.replace('display=control', 'contextOnly=1');
+    const snapshot = await read(context);
+    expect(snapshot.body).toEqual({ schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop',
+      projectId: 'desktop-project', sessionId: 'sess-1', backendStoreId: STORE, contextOnly: true,
+      contextCompaction: true, contextUsage: { usedTokens: 100, windowTokens: 400 } });
+    expect(await codeOf(read(context + '&limit=1'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+    expect(await codeOf(read('engine=codex-desktop&contextOnly=1'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+    expect(await codeOf(read(context.replace('desktop-project', 'other')))).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
     expect((await read(query + '&after=8&wait=2&liveSeq=0')).body).toMatchObject({
       projection: 'codex-desktop-timeline/1', backendStoreId: STORE, projectId: 'desktop-project',
     });
@@ -1138,6 +1164,23 @@ describe('LocalTaskAccess task reads', () => {
     const client = view.clientAccess as Record<string, unknown>;
     expect(client.storeId).toBe('host-store');
     expect(typeof client.agentRef).toBe('string');
+  });
+
+  it('sources Bot details only from the gateway for an authorized task', async () => {
+    const { access } = harness();
+    const path = ROOT + '/' + STORE + '/tasks/native-t1';
+    fx.tasks['native-t1']!.botSession = { name: 'forged' };
+    expect((await remote(access, 'GET', path)).body).not.toHaveProperty('botSession');
+    let calls = 0;
+    access.botSessionInfo = (token, backend, task, facts) => {
+      expect([token, backend, task]).toEqual([DEVICE_TOKEN, STORE, 'native-t1']);
+      expect(facts.botSession).toBeUndefined();
+      calls++;
+      return { name: 'linked' };
+    };
+    expect((await remote(access, 'GET', path)).body).toHaveProperty('botSession.name', 'linked');
+    await remote(access, 'GET', path + '/messages');
+    expect(calls).toBe(1);
   });
 
   it('GET task subfeeds pass through the visible view', async () => {

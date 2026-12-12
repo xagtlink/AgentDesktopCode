@@ -234,6 +234,7 @@ function validateNativeWorkSpec(spec: unknown): void {
 
 export class LocalTaskAccess {
   controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
+  botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
   private readonly flights = new Set<string>();
   private namespaceCache: string | undefined;
   /** Resolved storeId → connectionId routing table; rebuilt opportunistically. */
@@ -969,6 +970,30 @@ export class LocalTaskAccess {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
       if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      if (historyTranscript && params.has('extensionsOnly')) {
+        if (out.extensionsOnly !== true || !Array.isArray(out.skills) || !Array.isArray(out.servers)) {
+          fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
+        }
+        const identifier = (name: unknown): name is string =>
+          typeof name === 'string' && /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,95}$/u.test(name);
+        const servers = out.servers.slice(0, 128).flatMap(entry =>
+          isRecord(entry) && identifier(entry.name) && ['configured', 'disabled'].includes(String(entry.status))
+            ? [{ name: entry.name, status: entry.status === 'disabled' ? 'disabled' : 'configured' }] : []);
+        return { status: 200, body: { schemaVersion: out.schemaVersion, backendStoreId: backend,
+          sessionId: p[3], projectId: project, engine, extensionsOnly: true,
+          skills: out.skills.filter(identifier).slice(0, 128), servers } };
+      }
+      if (historyTranscript && params.has('contextOnly')) {
+        // Older workers may ignore the query and return a transcript. Never relay its contents.
+        if (out.contextOnly !== true) fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
+        const usage = isRecord(out.contextUsage) ? out.contextUsage : {};
+        const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+        return { status: 200, body: { schemaVersion: out.schemaVersion, backendStoreId: backend,
+          sessionId: p[3], projectId: project, engine, contextOnly: true,
+          contextCompaction: out.contextCompaction === true,
+          ...(count(usage.usedTokens) ? { contextUsage: { usedTokens: usage.usedTokens,
+            ...(count(usage.windowTokens) ? { windowTokens: usage.windowTokens } : {}) } } : {}) } };
+      }
       return { status: 200, body: { ...out, backendStoreId: backend } };
     }
 
@@ -1310,6 +1335,12 @@ export class LocalTaskAccess {
           await this.authorizeGraphics(token, backend, task, 'GRAPHICS_CAPTURE');
         }
         await this.auth.authorizeLocal(token, backend, task, 'OBSERVE');
+        if (p.length === 3) {
+          // Bot membership and policy are owned by the gateway, not the worker.
+          delete publicView.botSession;
+          const info = this.botSessionInfo?.(token, backend, task, publicView);
+          if (info) publicView.botSession = info;
+        }
         return { status: 200, body: publicView };
       }
       if (method === 'POST'
@@ -1692,6 +1723,7 @@ export class LocalTaskAccess {
       // Echo of the live tail's seq — lets a long-poll return only when the
       // spawned session's streaming row actually changed.
       if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
+      if (transcript && (name === 'contextOnly' || name === 'extensionsOnly') && value === '1') continue;
       if (transcript && name === 'display' && value === 'control') continue;
       if (transcript && name === 'reviewTurn' && /^[A-Za-z0-9._-]{1,128}$/.test(value)) continue;
       if (transcript && name === 'imageRef' && /^[a-f0-9]{64}$/.test(value)) continue;
@@ -1703,6 +1735,7 @@ export class LocalTaskAccess {
     if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
     if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
     if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
+    if ((seen.has('contextOnly') || seen.has('extensionsOnly')) && (!seen.has('projectId') || seen.size !== 3)) fail('INVALID_REQUEST', 400);
     if (seen.has('display') && (params.get('engine') !== 'codex-desktop' || !seen.has('projectId'))) {
       fail('INVALID_REQUEST', 400);
     }

@@ -230,6 +230,16 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(count).toBe(2);
     expect((await bots.list('phone')).items).toHaveLength(2);
     expect((await bots.list('other')).items).toEqual([]);
+    const controller = () => bots.sessionInfo('phone', 'codex-store', a.taskId!, facts.get(a.taskId!)!);
+    expect(controller()).toEqual({ name: identity.name, title: a.title, role: 'controller',
+      controllerEngine: 'codex', reviewOwner: 'phone', referenceCount: 1, delegationCount: 0,
+      delegate: true, spawn: true, childAccessPolicy: 'perTask', askFullAccess: true });
+    expect(bots.sessionInfo('other', 'codex-store', a.taskId!, facts.get(a.taskId!)!)).toBeUndefined();
+    expect(bots.sessionInfo('phone', 'other-store', a.taskId!, facts.get(a.taskId!)!)).toBeUndefined();
+    expect(bots.sessionInfo('phone', 'codex-store', a.taskId!, { ...facts.get(a.taskId!), projectId: 'other' })).toBeUndefined();
+    expect(bots.sessionInfo('phone', 'codex-store', b.taskId!, facts.get(b.taskId!)!)).toMatchObject({
+      name: identity.name, title: b.title, referenceCount: 1, delegationCount: 0,
+    });
     await expect(rpc('sessions', {}, 1, 'codex-thread-2')).rejects.toMatchObject({ code: 'WORKGROUP_SESSION_UNVERIFIED' });
     await expect(bots.create('phone', { ...first, requestKey: 'request-c', targets: [{ ...launchScopes[1], sessionId: 'elsewhere' }] }))
       .rejects.toMatchObject({ code: 'BOT_TARGET_OUT_OF_SCOPE' });
@@ -272,6 +282,16 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     await bots.tick();
     await bots.tick();
     expect([...messages.values()].map(m => m.taskId)).toEqual(['native-execution-1', a.taskId]);
+    expect(controller()).toMatchObject({ referenceCount: 2, delegationCount: 1 });
+    const child = facts.get('native-execution-1')!;
+    const childInfo = (source = bots) => source.sessionInfo('phone', 'claude-store', 'native-execution-1', child);
+    expect(childInfo()).toMatchObject({ role: 'executor', name: identity.name, delegationCount: 1 });
+    expect(bots.sessionInfo('phone', 'claude-store', 'native-execution-1', { ...child, nativeSessionId: 'different' })).toBeUndefined();
+    const restored = new BotTasks(store, port, auth, approvals, { origin: '', node: '', script: '' });
+    expect(childInfo(restored)).toEqual(childInfo());
+    allowed.delete('codex-store:' + a.taskId);
+    expect(childInfo()).toBeUndefined();
+    allowed.add('codex-store:' + a.taskId);
     expect(messages.get(String(sent.delegationId))?.result).toMatchObject({ nativeSessionId: 'claude-original' });
     const status = await rpc('status', { delegationId: sent.delegationId });
     expect(status.result).toMatchObject({ files: [{ name: 'walk.svg', sha256: digest }], nativeTurnId: 'turn-walk' });

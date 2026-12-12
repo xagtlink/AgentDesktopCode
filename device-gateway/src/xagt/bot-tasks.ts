@@ -85,6 +85,9 @@ export class BotTasks {
   private ticking?: Promise<void>;
   private readonly reviewWrites = new Map<string, Promise<unknown>>();
   private readonly creating = new Set<string>();
+  // Only cache bindings, never grants or the owner's mutable policy.
+  private sessionIndex?: Map<string, { botId: string; deliveryId?: string }>;
+  private readonly deliveryCounts = new Map<string, number>();
 
   constructor(
     private readonly store: GatewayStoreView,
@@ -233,6 +236,47 @@ export class BotTasks {
     });
   }
 
+  /** Read-only summary for an already authorized native task. Match an
+   * actual launch, never a reference, title or shared vendor session alone. */
+  sessionInfo(token: string, backend: string, task: string, facts: JsonObject): JsonObject | undefined {
+    const key = (store: string, id: string) => JSON.stringify([store, id]);
+    if (!this.sessionIndex) {
+      const index = new Map<string, { botId: string; deliveryId?: string }>();
+      this.deliveryCounts.clear();
+      for (const row of this.store.list<Bot>(tasks)) {
+        if (row.taskId) index.set(key(row.project.backendStoreId, row.taskId), { botId: row.id });
+      }
+      for (const entry of this.store.list<Delivery>(work)) {
+        this.deliveryCounts.set(entry.botId, (this.deliveryCounts.get(entry.botId) ?? 0) + 1);
+        if (entry.target) index.set(key(entry.target.backendStoreId, entry.target.taskId),
+          { botId: entry.botId, deliveryId: entry.delegationId });
+      }
+      this.sessionIndex = index;
+    }
+    const binding = this.sessionIndex.get(key(backend, task));
+    if (!binding) return;
+    const row = this.store.get<Bot>(tasks, binding.botId);
+    if (!row || !row.taskId || row.deviceId !== this.auth.authenticate(token).id) return;
+    const target = binding.deliveryId ? this.store.get<Delivery>(work, binding.deliveryId)?.target : undefined;
+    if (binding.deliveryId && (!target || target.nativeSessionId !== facts.nativeSessionId)) return;
+    const project = target ?? row.project;
+    if (project.backendStoreId !== backend || (target?.taskId ?? row.taskId) !== task ||
+        project.engineId !== facts.engineId || project.projectId !== facts.projectId) return;
+    // An executor can remain visible after access to its controller has ended.
+    if (target) {
+      try { this.observer(token, row); }
+      catch (error) {
+        if (error instanceof GatewayError && [403, 404].includes(error.httpStatus)) return;
+        throw error;
+      }
+    }
+    return { name: this.profileFor(row).name, title: row.title, role: target ? 'executor' : 'controller',
+      controllerEngine: row.project.engineId, reviewOwner: row.reviewOwner ?? 'phone',
+      referenceCount: row.targets.length, delegationCount: this.deliveryCounts.get(row.id) ?? 0,
+      delegate: row.delegate, spawn: row.spawn, childAccessPolicy: row.childAccessPolicy ?? 'inherit',
+      askFullAccess: row.askFullAccess !== false };
+  }
+
   ownerDirectory() {
     return { items: this.store.list<Bot>(tasks).map(row => ({ ...this.view(row), deviceId:row.deviceId,
       children:this.saved(row.id).map(d => ({delegationId:d.delegationId,state:d.state,engineId:d.project.engineId})) })) };
@@ -328,6 +372,7 @@ export class BotTasks {
     const next = { ...latest, state: taskId ? 'READY' : 'REJECTED', taskId,
       code: typeof receipt.code === 'string' ? receipt.code : undefined, updatedAt: now() };
     this.store.put(tasks, row.id, next);
+    this.sessionIndex = undefined;
     return next;
   }
 
@@ -642,6 +687,7 @@ export class BotTasks {
           sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'] }, device.id, this.profileFor(row!));
       }
       this.store.put(work, delegationId, entry);
+      this.sessionIndex = undefined;
       return this.executionView(entry, device.id);
     });
   }
@@ -810,6 +856,7 @@ export class BotTasks {
   private persist(entry: Delivery, update: Partial<Delivery>) {
     Object.assign(entry, update, { updatedAt: now() });
     this.store.put(work, entry.delegationId, entry);
+    if (update.target) this.sessionIndex = undefined;
   }
   private async advance(entry: Delivery) {
     const row = this.bot(entry.botId);

@@ -1205,6 +1205,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         script: join(dirname(fileURLToPath(import.meta.url)), 'xagt-collab-mcp.mjs'), origin: 'http://127.0.0.1:' + opts.ownerPort },
         ctx.localSchedules);
       localTasks.controllerHandlesInput = (backend, task, request) => ctx.botTasks!.controllerHandles(backend, task, request);
+      localTasks.botSessionInfo = (token, backend, task, facts) => ctx.botTasks!.sessionInfo(token, backend, task, facts);
     }
   }
   const ownerGrantStorage = (member && !guiMember) || (linuxProfile && env('DEVICE_GATEWAY_CLOUD_OWNER_GRANTS') === '1')
