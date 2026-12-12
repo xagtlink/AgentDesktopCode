@@ -41,7 +41,32 @@ function target(value: unknown, fields: string[] = []) {
   return {agentKey, sessionId, data};
 }
 
-const publicErrors = new Set(['INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
+function revision(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
+function modelList(values:unknown){
+  if(!Array.isArray(values))protocol();
+  return values.slice(0,256).map(value=>{
+    const m=object(value);
+    if(!bounded(m.modelRef))protocol();
+    return {modelRef:m.modelRef,efforts:strings(m.efforts),...(bounded(m.displayName)?{displayName:m.displayName}:{})};
+  });
+}
+function providerOptions(c:RecordValue):LinkCapabilities['ccSwitch'] {
+  if(c.providerComposeVersion!==1)return;
+  if(!id(c.backendStoreId)||!revision(c.hostRouteRevision))protocol();
+  const cc=object(c.ccSwitch);
+  if(!revision(cc.revision)||!Array.isArray(cc.providers))protocol();
+  return {backendStoreId:c.backendStoreId,hostRouteRevision:c.hostRouteRevision,revision:cc.revision,
+    mode:['direct','proxy','aggregate'].includes(String(c.routeMode))?String(c.routeMode):'unknown',
+    current:bounded(cc.current,100)?cc.current:undefined,
+    error:c.catalogTruncated?'CC_CATALOG_TOO_LARGE':bounded(cc.error,60)&&publicErrors.has(cc.error)?cc.error:undefined,
+    providers:cc.providers.slice(0,256).map(value=>{
+      const p=object(value);if(!revision(p.ref)||!revision(p.revision)||!bounded(p.name,100))protocol();
+      return {ref:p.ref,revision:p.revision,name:p.name,models:modelList(p.models)};
+    })};
+}
+const publicErrors = new Set(['CC_UNSUPPORTED','CC_CATALOG_UNAVAILABLE','CC_CATALOG_TOO_LARGE','CC_PROVIDER_CHANGED',
+  'CC_ROUTE_UNAVAILABLE','CC_POLICY_CONFLICT','INVALID_PROVIDER','MODEL_REF_REQUIRED','REQUEST_NOT_FOUND',
+  'LOCAL_SOURCE_IDENTITY_CHANGED','STORE_IDENTITY_CHANGED','INVALID_REQUEST', 'WINDOWS_REQUIRED', 'LINK_TIMEOUT', 'LINK_PROTOCOL','REVIEW_TOO_LARGE',
   'GRANT_REVISION_CONFLICT','MODEL_CONSENT_REQUIRED','MODEL_ENTITLEMENT_REQUIRED','MEMBER_LOGIN_REQUIRED','MEMBER_MODEL_UNAVAILABLE',
   'LINK_COMPONENT_MISSING','LINK_OPEN_FAILED','QUOTA_UNAVAILABLE','MODEL_REF_UNKNOWN','MODEL_EFFORT_UNSUPPORTED','NATIVE_INPUT_EXPIRED','NATIVE_TARGET_CHANGED',
   'SHARED_SESSION_BUSY', 'SESSION_NOT_FOUND', 'GATEWAY_UNAVAILABLE', 'IDEMPOTENCY_PAYLOAD_MISMATCH',
@@ -198,7 +223,7 @@ export class LinkOperations {
       const a = object(value);
       if (!id(a.key) || typeof a.project !== 'string' || typeof a.engine !== 'string'
         || typeof a.enabled !== 'boolean' || typeof a.running !== 'boolean') protocol();
-      return {key:a.key, engine:a.engine, project:a.project, enabled:a.enabled, running:a.running};
+      return {key:a.key, engine:a.engine, project:a.project, enabled:a.enabled, running:a.running,...(id(a.backendStoreId)?{backendStoreId:a.backendStoreId}:{})};
     });
     return {instance:await this.host.identity(), agents};
   }
@@ -210,7 +235,12 @@ export class LinkOperations {
     return items.map(value => {
       const s = object(value);
       if (!id(s.id)) protocol();
-      return {id:s.id, title:typeof s.title === 'string' && s.title.trim() ? s.title : '无标题会话',
+      const b=s.providerBinding && object(s.providerBinding);
+      const pin=b && typeof b==='object' && 'ref' in b && 'revision' in b && (b.ref==='follow'||revision(b.ref)) && revision(b.revision)
+        ? {ref:b.ref,revision:b.revision,model:'model' in b&&bounded(b.model)?b.model:undefined,
+          effort:'effort' in b&&bounded(b.effort,32)?b.effort:undefined}:undefined;
+      if(s.providerBinding&&!pin)protocol();
+      return {...(pin?{providerBinding:pin}:{}),id:s.id, title:typeof s.title === 'string' && s.title.trim() ? s.title : '无标题会话',
         at:typeof s.at === 'string' ? s.at : '', live:s.live === true, paused:s.paused === true,
         taskId:typeof s.taskId === 'string' ? s.taskId : undefined,
         actualModel:bounded(s.actualModel) ? s.actualModel : undefined, actualEffort:bounded(s.actualEffort) ? s.actualEffort : undefined,
@@ -241,12 +271,9 @@ export class LinkOperations {
     if (!id(key)) invalid();
     const c = object(await this.read({operation:'agentWorkbenchCapabilities',id:key}));
     if (typeof c.sharedSessions !== 'boolean' || !Array.isArray(c.models)) protocol();
-    const models = c.models.slice(0,256).map(value => {
-      const m = object(value);
-      if (!bounded(m.modelRef)) protocol();
-      return {modelRef:m.modelRef, efforts:strings(m.efforts)};
-    });
-    return {...piSessionModel(c), taskSharing:c.taskSharing === true, sharedSessions:c.sharedSessions, models, ...(c.desktopComposer === true ? {desktopComposer:true,policyModes:strings(c.policyModes),
+    const models=modelList(c.models);
+    const ccSwitch=providerOptions(c);
+    return {...piSessionModel(c), ...(ccSwitch?{ccSwitch}:{}),taskSharing:c.taskSharing === true, sharedSessions:c.sharedSessions, models, ...(c.desktopComposer === true ? {desktopComposer:true,policyModes:strings(c.policyModes),
       materials:c.materials===true,extensions:c.extensions===true} : {}), controls:c.controls === true, review:c.review === true};
   }
 
@@ -355,15 +382,28 @@ export class LinkOperations {
     if(!bounded(item.name,140) || typeof item.sha256!=='string' || !/^[a-f0-9]{64}$/.test(item.sha256) || typeof item.materialRef!=='string' || !/^material:\/\/[\w.-]{1,128}$/.test(item.materialRef)) protocol();
     return {name:item.name,sha256:item.sha256,materialRef:item.materialRef};
   }
+  async providerReceipt(value:unknown):Promise<{taskId:string;failed?:boolean}> {
+    const {agentKey,backendStoreId,requestKey}=input(value,['agentKey','backendStoreId','requestKey']);
+    if(!id(agentKey)||!id(backendStoreId)||!id(requestKey))invalid();
+    const reply=object(await this.read({operation:'agentWorkbenchProviderReceipt',id:agentKey,args:{backendStoreId,requestKey}}));
+    if(!id(reply.taskId)||reply.requestKey!==requestKey)protocol();
+    return {taskId:reply.taskId,...(reply.state==='FAILED'?{failed:true}:{})};
+  }
+
   async send(value: unknown): Promise<{taskId:string}> {
-    const {agentKey,sessionId,requestKey,text,model,effort,accessMode,materials} = input(value,['agentKey','sessionId','requestKey','text','model','effort','accessMode','materials']);
+    const {agentKey,sessionId,requestKey,text,model,effort,accessMode,materials,backendStoreId,workbenchProvider,hostRouteRevision} =
+      input(value,['agentKey','sessionId','requestKey','text','model','effort','accessMode','materials','backendStoreId','workbenchProvider','hostRouteRevision']);
+    if(workbenchProvider!==undefined){
+      const pin=input(workbenchProvider,['ref','revision']);
+      if((pin.ref!=='follow'&&(!revision(pin.ref)||!model))||!revision(pin.revision)||!revision(hostRouteRevision)||!id(backendStoreId)||!accessMode)invalid();
+    }else if(backendStoreId!==undefined||hostRouteRevision!==undefined)invalid();
     if (accessMode!==undefined && !['workspace','phone','open'].includes(String(accessMode))) invalid();
     if (materials!==undefined && (!Array.isArray(materials) || !materials.length || materials.length>8 || materials.some(m=>!m || typeof m.materialRef!=='string' || !/^material:\/\/[\w.-]{1,128}$/.test(m.materialRef) || !/^[a-f0-9]{64}$/.test(m.sha256)))) invalid();
     if ((model !== undefined && !bounded(model))
       || (effort !== undefined && (!bounded(effort,32) || !model))) invalid();
     if (!id(agentKey) || (sessionId !== undefined && !id(sessionId)) || !id(requestKey)
       || typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 16384) invalid();
-    const data = object(await this.read({operation:accessMode || materials || model && sessionId ? 'agentWorkbenchCompose' : model ? 'agentWorkbenchSend' : 'agentSessionSend', id:agentKey, args:{sessionId,requestKey,text,model,effort,accessMode,materials}}));
+    const data = object(await this.read({operation:workbenchProvider?'agentWorkbenchProviderCompose':accessMode || materials || model && sessionId ? 'agentWorkbenchCompose' : model ? 'agentWorkbenchSend' : 'agentSessionSend', id:agentKey, args:{sessionId,requestKey,text,model,effort,accessMode,materials,...(workbenchProvider?{workbenchProvider,backendStoreId,hostRouteRevision}:{})}}));
     if (!id(data.taskId)) protocol();
     return {taskId:data.taskId};
   }

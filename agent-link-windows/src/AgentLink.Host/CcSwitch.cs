@@ -19,7 +19,8 @@ internal static class CcSwitch
         string? Token, List<string>? Models);
 
     private static string Dir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cc-switch");
+        Environment.GetEnvironmentVariable("CC_SWITCH_DIR") is { Length: > 0 } custom && Path.IsPathFullyQualified(custom)
+            ? custom : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cc-switch");
 
     internal static bool SupportsRouting(string engine) => engine is "claude" or "codex";
 
@@ -65,24 +66,26 @@ internal static class CcSwitch
         {
             var liveFile = Path.Combine(Dir, "live-state.json");
             if (!File.Exists(liveFile)) return null;
+            if (new FileInfo(liveFile).Length > 1048576) return new Route(true, null, null, null, null);
             var app = JsonNode.Parse(File.ReadAllText(liveFile))?
                 ["apps"]?[AppKey(engine)];
             if (app is null) return null;
-            if (!string.Equals(app["mode"]?.GetValue<string>(), "proxy", StringComparison.OrdinalIgnoreCase)
-                || app["attached"]?.GetValue<bool>() != true)
-                return null; // direct — CLI config files carry whatever is current
+            var mode = app["mode"]?.GetValue<string>();
+            if (mode == "direct") return null;
+            if (mode is not ("proxy" or "aggregate") || app["attached"]?.GetValue<bool>() != true)
+                return new Route(true, null, null, null, null);
 
             var (addr, port) = ProxyListen(engine);
             var token = GatewayToken();
-            var name = app["proxy_route"]?.GetValue<string>();
+            var name = mode == "aggregate" ? "aggregate" : app["proxy_route"]?.GetValue<string>();
             var models = name is null ? null : RouteModels(name);
-            if (addr is null || token is null) return new Route(true, name, null, null, models);
+            if (addr is not ("127.0.0.1" or "localhost" or "[::1]") || port is < 1 or > 65535 || string.IsNullOrWhiteSpace(token)) return new Route(true, name, null, null, models);
             // Attached clients call the gateway root; the auth contract selects
             // the app bucket — forwarding keeps the path verbatim, so an app
             // prefix would 404 upstream.
             return new Route(true, name, $"http://{addr}:{port}", token, models);
         }
-        catch { return null; }
+        catch { return new Route(true, null, null, null, null); }
     }
 
     /// <summary>Engine → cc app_type. Our names intentionally match
@@ -179,7 +182,7 @@ internal static class CcSwitch
         try
         {
             var con = new SqliteConnection(
-                $"Data Source={file};Mode=ReadOnly;Cache=Shared");
+                new SqliteConnectionStringBuilder { DataSource=file,Mode=SqliteOpenMode.ReadOnly,Pooling=false,DefaultTimeout=1 }.ToString());
             con.Open();
             return con;
         }

@@ -3195,6 +3195,7 @@ void app.whenReady().then(() => {
       'link/action': (value: unknown) => ops.action(value),
       'link/sessions': (value: unknown) => ops.sessions(value),
       'link/transcript': (value: unknown) => ops.transcript(value),
+      'link/provider-receipt': (value: unknown) => ops.providerReceipt(value),
       'link/send': (value: unknown) => ops.send(value)
     };
     for (const [channel, handler] of Object.entries(routes)) {

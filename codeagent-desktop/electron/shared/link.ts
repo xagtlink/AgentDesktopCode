@@ -8,9 +8,11 @@ export interface LinkAgent {
   project: string;
   enabled: boolean;
   running: boolean;
+  backendStoreId?:string;
 }
 
 export interface LinkSession {
+  providerBinding?:ProviderPin & {model?:string;effort?:string};
   id: string;
   title: string;
   at: string;
@@ -64,6 +66,8 @@ export interface PageRequest extends LinkTarget {
 }
 
 export interface LinkMaterial { name:string; materialRef:string; sha256:string }
+export interface ProviderPin {ref:string;revision:string}
+export interface LinkModel {modelRef:string;displayName?:string;efforts:string[]}
 export interface LinkCapabilities extends PiSessionModel {
   taskSharing?:boolean;
   desktopComposer?: boolean;
@@ -71,7 +75,11 @@ export interface LinkCapabilities extends PiSessionModel {
   materials?:boolean;
   extensions?:boolean;
   sharedSessions: boolean;
-  models: {modelRef: string; efforts: string[]}[];
+  models: LinkModel[];
+  ccSwitch?:{
+    backendStoreId:string;hostRouteRevision:string;revision:string;current?:string;
+    mode:string;error?:string;providers:Array<ProviderPin & {name:string;models:LinkModel[]}>;
+  };
   controls: boolean;
   review: boolean;
 }
@@ -100,7 +108,11 @@ export interface LinkReview {
   partial: boolean;
   limitedHistory: boolean;
 }
+export interface ProviderReceipt {agentKey:string;backendStoreId:string;requestKey:string}
 export interface SendRequest {
+  workbenchProvider?:ProviderPin;
+  backendStoreId?:string;
+  hostRouteRevision?:string;
   agentKey: string;
   sessionId?: string;
   requestKey: string;
@@ -167,5 +179,6 @@ export interface LinkApi extends WorkbenchGitApi {
   action(request: LinkAction): Promise<LinkResult<{state: string}>>;
   sessions(agentKey: string): Promise<LinkResult<LinkSession[]>>;
   transcript(request: PageRequest): Promise<LinkResult<LinkPage>>;
+  providerReceipt(request:ProviderReceipt):Promise<LinkResult<{taskId:string;failed?:boolean}>>;
   send(request: SendRequest): Promise<LinkResult<{taskId: string}>>;
 }

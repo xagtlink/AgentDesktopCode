@@ -74,3 +74,37 @@ describe('Agent Link desktop contract', () => {
     expect(next.rows.map(r => r.id)).toEqual(['1','2','3']);
   });
 });
+
+describe('CC Switch desktop boundary',()=>{
+  const ref='a'.repeat(64), revision='b'.repeat(64), hostRouteRevision='c'.repeat(64);
+  const request={agentKey:'test',backendStoreId:'store',workbenchProvider:{ref,revision},hostRouteRevision,
+    requestKey:'unique',text:'message',model:'sonnet',accessMode:'workspace'};
+  const catalog={sharedSessions:true,models:[],ccSwitch:{revision,current:'B',secret:'sentinel',
+    providers:[{ref,revision,name:'A',settings_config:'sentinel',models:[{modelRef:'sonnet',displayName:'Sonnet → shared-model',key:'sentinel'}]}]}};
+  it('requires the Windows capability and only returns public fields',async()=>{
+    const old=fixture({ok:true,data:catalog});
+    expect((await old.api.capabilities('test')).ccSwitch).toBeUndefined();
+    const next=fixture({ok:true,data:{...catalog,providerComposeVersion:1,backendStoreId:'store',hostRouteRevision,routeMode:'direct'}});
+    const cap=await next.api.capabilities('test');
+    expect(cap.ccSwitch?.providers[0]?.models[0]?.displayName).toBe('Sonnet → shared-model');
+    expect(JSON.stringify(cap)).not.toContain('sentinel');
+  });
+  it('uses a separate operation and never retries on the old path',async()=>{
+    const {api,call}=fixture({ok:false,error:'CC_PROVIDER_CHANGED'});
+    await expect(api.send(request)).rejects.toThrow('CC_PROVIDER_CHANGED');
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]?.[0].operation).toBe('agentWorkbenchProviderCompose');
+    for(const bad of [{...request,workbenchProvider:{ref,revision,key:'secret'}},{...request,backendStoreId:''},
+      {...request,model:undefined},{...request,workbenchProvider:undefined}]){
+      await expect(api.send(bad)).rejects.toThrow('INVALID_REQUEST');
+    }
+    expect(call).toHaveBeenCalledOnce();
+  });
+  it('checks the original request key and projects only the task id',async()=>{
+    const {api,call}=fixture({ok:true,data:{taskId:'t',requestKey:'unique',raw:'sentinel'}});
+    const q={agentKey:'test',requestKey:'unique',backendStoreId:'store'};
+    expect(await api.providerReceipt(q)).toEqual({taskId:'t'});
+    expect(call.mock.calls[0]?.[0].operation).toBe('agentWorkbenchProviderReceipt');
+    await expect(api.providerReceipt({...q,requestKey:'different'})).rejects.toThrow('LINK_PROTOCOL');
+  });
+});

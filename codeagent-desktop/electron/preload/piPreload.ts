@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { PiApi, PiPush } from '../shared/piWorkbench';
 const api:PiApi = {
   selectProject:()=>ipcRenderer.invoke('pi/select-project'),
-  createTask:(project,text,key)=>ipcRenderer.invoke('pi/create',project,text,key),
+  modelOptions:project=>ipcRenderer.invoke('pi/model-options',project),
+  createTask:(project,text,key,selection)=>ipcRenderer.invoke('pi/create',project,text,key,selection),
   onDirectory(callback) {
     const listener = () => callback();
     ipcRenderer.on('pi/directory', listener);
