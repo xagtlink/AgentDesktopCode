@@ -297,7 +297,18 @@ export async function install({ source, args, release, confirmCandidate, authori
   }
   const operationId = randomUUID();
   const desired = prior ?? await defaults(args, data, project, prefix);
-  const candidateUnit = unitFor(join(program, candidate), join(program, 'current/launch.sh'), prefix, project, data, config, envFile);
+  let candidateUnit = unitFor(join(program, candidate), join(program, 'current/launch.sh'), prefix, project, data, config, envFile);
+  // The gateway requests computer-control consent at login only when a
+  // loopback relay port exists. Keep legacy user env files byte-for-byte intact.
+  if (desired.DEVICE_GATEWAY_RELAY_PORT === undefined &&
+      !['off', '0'].includes(desired.DEVICE_GATEWAY_MEMBER)) {
+    const reserved = [desired.DEVICE_GATEWAY_PORT, desired.DEVICE_GATEWAY_OWNER_PORT,
+      desired.DEVICE_GATEWAY_HOOKS_PORT].map(Number);
+    let relayPort;
+    do { relayPort = await probePort('127.0.0.1'); } while (reserved.includes(relayPort));
+    candidateUnit = candidateUnit.replace('[Service]\n',
+      '[Service]\nEnvironment=DEVICE_GATEWAY_RELAY_PORT=' + relayPort + '\n');
+  }
   if (current === candidate && active && oldUnit?.toString() === candidateUnit) {
     console.log('Agent Link is current');
     return;
