@@ -21,6 +21,9 @@ mkdirSync(repo);git(repo,'init','-q');git(repo,'-c','user.name=wuzf','-c','user.
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|PATHEXT|SystemRoot|SystemDrive|WINDIR|COMSPEC|ProgramFiles(?:\(x86\))?|ProgramData|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|HOME|USERNAME|LANG)$/i.test(k)));
 Object.assign(env,{SAGE_PI_DESKTOP_STATE:state,CODEAGENT_DESKTOP_PROFILE_ROOT:join(run,'profile'),CODEAGENT_DESKTOP_PROFILE:'p0-acceptance'});
 const extended=process.argv.includes('--extended');
+// The first SDK load from a new Windows installation may be slower than a
+// warm development checkout. Keep the exact request and routing assertions.
+const engineTimeout=process.env.SAGE_CODE_TEST_EXECUTABLE?120000:45000;
 const marker=randomUUID(),providers={},hits=[],servers=[],tasks={},secrets=[];
 const version=JSON.parse(readFileSync(join(desktop,'package.json'))).version;
 const worker=process.env.SAGE_CODE_TEST_EXECUTABLE?join(dirname(exe),'resources','sage-pi'):process.env.SAGE_PI_WORKER_ROOT||resolve(desktop,'../../AgentWorkersCode/pi');
@@ -79,10 +82,10 @@ async function close(){
   await Promise.race([done,delay(4000)]);if(child.exitCode===null)child.kill();
 }
 async function verify(target){
-  await expect(button('发送下一轮')).toBeVisible({timeout:45000});
+  await expect(button('发送下一轮')).toBeVisible({timeout:engineTimeout});
   await expect(page.locator('.task-binding')).toContainText('已绑定 · '+target+' / shared-model');
   await expect(page.locator('.task-binding')).toContainText('本轮实际 · shared-model');
-  await expect(page.locator('main')).toContainText('reply-'+target);
+  await expect(page.locator('main')).toContainText('reply-'+target,{timeout:engineTimeout});
   const info=await id();assert.ok(info.session);
   if(tasks[target]){assert.equal(tasks[target].taskId,info.taskId);assert.equal(tasks[target].session,info.session);}
   tasks[target]=info;
@@ -90,7 +93,7 @@ async function verify(target){
 try{
   await launch();
   await expect(page.getByRole('heading',{name:'新建任务'})).toBeVisible();
-  await expect.poll(()=>existsSync(join(state,'endpoint.json')),{timeout:40000}).toBe(true);
+  await expect.poll(()=>existsSync(join(state,'endpoint.json')),{timeout:engineTimeout}).toBe(true);
   const select=promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',join(desktop,'scripts/fixtures/choose-repository.ps1'),'-ApplicationId',String(child.pid),'-Directory',repo],{windowsHide:true,timeout:24000});
   await Promise.all([select,button('选择 Git 仓库').click()]);
   await expect(button('repository')).toBeVisible();
@@ -136,7 +139,7 @@ try{
     }
     await button('开始任务').click();
     await expect(page.locator('.task-binding')).toContainText(target+' / shared-model',{timeout:25000});
-    await expect.poll(()=>hits.length,{timeout:35000}).toBe(target==='A'?1:2);
+    await expect.poll(()=>hits.length,{timeout:engineTimeout}).toBe(target==='A'?1:2);
     if(target==='A'){
       for(const text of ['queued-first','queued-second']){
         await page.locator('#steer').fill(text);
@@ -190,7 +193,7 @@ try{
     await expect(page.locator('.task-binding')).toContainText('A / shared-model');
     await page.locator('#steer').fill('Stop '+marker+'A');
     await button('发送下一轮').click();
-    await expect.poll(()=>hits.length,{timeout:35000}).toBe(5);
+    await expect.poll(()=>hits.length,{timeout:engineTimeout}).toBe(5);
     await page.locator('#steer').fill('Queued instruction');
     await button('发送纠偏').click();
     await expect(page.locator('#steer')).toHaveValue('');
