@@ -308,6 +308,30 @@ internal sealed class ManagedAgents : IDisposable
     internal Task StopForUpdateAsync() => Task.WhenAll(children.Values
         .Select(child => child.Process?.StopForUpdateAsync(requireCleanExit: false) ?? Task.CompletedTask));
 
+    // Proxy environment belongs to the long-lived bridge. Only retire one
+    // after that exact worker has atomically fenced new writes and reported idle.
+    private async Task<bool> ReserveRouteRefreshAsync(Entry entry, Child child, CancellationToken cancellation)
+    {
+        if (entry.Executable == null || entry.Provider == "official" || !CcSwitch.SupportsRouting(entry.Engine)
+            || child.StoreId == null) return false;
+        var route = CcSwitch.Resolve(entry.Engine);
+        if (route == null && entry.Provider == "cc" || route != null && !RouteAvailable(route)) return false;
+        if (route?.BaseUrl == child.CcRoute?.BaseUrl && route?.Token == child.CcRoute?.Token
+            && RouteRevision(entry,route) == RouteRevision(entry,child.CcRoute)) return false;
+        try
+        {
+            var operationId = Guid.NewGuid().ToString("N");
+            using var request = BridgeRequest(child,HttpMethod.Post,"local/v1/update-reservation");
+            request.Content = System.Net.Http.Json.JsonContent.Create(new {operationId});
+            using var response = await sessionClient.SendAsync(request,cancellation);
+            if (!response.IsSuccessStatusCode) return false;
+            var lease = await BridgeJsonAsync(response,cancellation);
+            return (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId &&
+                (string?)lease?["storeId"] == child.StoreId;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { return false; }
+    }
+
     internal async Task ReconcileAsync(CancellationToken cancellation)
     {
         if (!gatewayUp) return;
@@ -320,8 +344,13 @@ internal sealed class ManagedAgents : IDisposable
             var child = children.GetValueOrDefault(entry.Key) ?? (children[entry.Key] = new Child());
             if (child.Process is { Process.HasExited: false })
             {
-                if (!child.Registered) await RegisterAsync(entry, child, cancellation);
-                continue;
+                if (!await ReserveRouteRefreshAsync(entry,child,cancellation))
+                {
+                    if (!child.Registered) await RegisterAsync(entry, child, cancellation);
+                    continue;
+                }
+                await StopChildAsync(entry.Key,child,unregister:true);
+                children[entry.Key] = child = new Child();
             }
             if (DateTimeOffset.UtcNow < child.NextSpawn) continue;
             if (child.Process is { } stale) { stale.Dispose(); child.Process = null; }
@@ -419,7 +448,7 @@ internal sealed class ManagedAgents : IDisposable
         // ~/.codex) rides on the whitelisted profile vars above; API-key style
         // auth needs the actual env values through.
         foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL" })
+            "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CC_SWITCH_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME" })
             if (Environment.GetEnvironmentVariable(name) is { } secret)
                 launch.Environment[name] = secret;
         // "official" skips cc entirely; auto/cc resolve the attach state —
@@ -435,8 +464,10 @@ internal sealed class ManagedAgents : IDisposable
         else
         {
             child.CcRoute = entry.Provider == "official" ? null : CcSwitch.Resolve(entry.Engine);
-            if (entry.Provider == "cc" && child.CcRoute is null)
-                throw new IOException("cc-switch 未给 " + entry.Engine + " 挂接路由");
+            if ((entry.Provider == "cc" || child.CcRoute != null) && !RouteAvailable(child.CcRoute))
+                throw new IOException("CC_ROUTE_UNAVAILABLE");
+            launch.Environment["XAGT_CC_MODE"] = entry.Provider == "official" ? "official" : child.CcRoute == null ? "direct" : "proxy";
+            if (entry.Provider == "cc") launch.Environment["XAGT_CC_FORCED"] = "1";
             if (child.CcRoute is { } ccRoute) CcSwitch.Apply(ccRoute, entry.Engine, launch);
         }
         // The project id crosses the wire inside scope grants where only the
@@ -577,7 +608,7 @@ internal sealed class ManagedAgents : IDisposable
         var (entry, child) = Running(key);
         using var request = BridgeRequest(child, HttpMethod.Get,
             $"local/v1/history?engine={Uri.EscapeDataString(entry.Engine)}"
-            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=30");
+            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=30&providerBindings=1");
         using var response = await sessionClient.SendAsync(request, cancellation);
         var history = await BridgeJsonAsync(response, cancellation);
         if (history?["items"] is not JsonArray sessions) return history;
@@ -627,8 +658,66 @@ internal sealed class ManagedAgents : IDisposable
     /// session's window is open, otherwise spawns the engine's resume);
     /// without one it launches a fresh session — that's the "new session"
     /// path. Errors surface as the bridge's {code}.</summary>
+    private static string RouteRevision(Entry entry, CcSwitch.Route? route)
+    {
+        // A proxy credential is compared locally only. Never use it in the public fingerprint.
+        var data = JsonSerializer.SerializeToUtf8Bytes(new {entry.Key, entry.Project, entry.Engine, entry.Provider,
+            mode = route?.Proxied, route?.RouteName, route?.Models});
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data));
+    }
+
+    private static async Task ValidateRoute(Entry entry, Child child, JsonNode? args, CancellationToken cancellation)
+    {
+        if (!CcSwitch.SupportsRouting(entry.Engine) || entry.Executable is null) return;
+        var pin = args?["workbenchProvider"]?["ref"]?.GetValue<string>();
+        if (pin is not null && pin != "follow")
+        {
+            if (entry.Provider != null) throw new IOException("CC_POLICY_CONFLICT");
+            if (args?["model"]?.GetValue<string>() is not {Length: > 0}) throw new IOException("MODEL_REF_REQUIRED");
+            return;
+        }
+        var current = entry.Provider == "official" ? null : CcSwitch.Resolve(entry.Engine);
+        if ((entry.Provider == "cc" || current != null) && !RouteAvailable(current)) throw new IOException("CC_ROUTE_UNAVAILABLE");
+        if (current?.BaseUrl != child.CcRoute?.BaseUrl || current?.Token != child.CcRoute?.Token ||
+            RouteRevision(entry,current) != RouteRevision(entry,child.CcRoute)) throw new IOException("MODEL_OVERRIDE_REQUIRES_IDLE");
+        if (args != null && (string?)args["hostRouteRevision"] != RouteRevision(entry,current))
+            throw new IOException("CC_PROVIDER_CHANGED");
+        if (current?.BaseUrl is { } address)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(750);
+            using var client = new TcpClient();
+            var uri = new Uri(address);
+            try { await client.ConnectAsync(uri.Host,uri.Port,timeout.Token); }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            { throw new IOException("CC_ROUTE_UNAVAILABLE"); }
+        }
+    }
+
+    private static void RequireStore(Entry entry, Child child, JsonNode args)
+    {
+        if (!CcSwitch.SupportsRouting(entry.Engine) || entry.Executable == null) throw new IOException("CC_UNSUPPORTED");
+        if (child.StoreId == null || child.StoreId != (string?)args["backendStoreId"])
+            throw new IOException("STORE_IDENTITY_CHANGED");
+        if (args["requestKey"]?.GetValue<string>() is not { } requestKey || !EngineShape.IsMatch(requestKey))
+            throw new IOException("INVALID_REQUEST");
+    }
+
+    internal async Task<JsonNode?> ProviderReceiptAsync(string key, JsonNode args, CancellationToken cancellation)
+    {
+        var (entry,child) = Running(key);
+        RequireStore(entry,child,args);
+        var requestKey = (string)args["requestKey"]!;
+        using var request = BridgeRequest(child,HttpMethod.Get,"local/v1/task-requests/"+requestKey);
+        using var response = await sessionClient.SendAsync(request,cancellation);
+        var receipt = await BridgeJsonAsync(response,cancellation);
+        if ((string?)receipt?["requestKey"] != requestKey || (string?)receipt?["taskId"] is not { Length: > 0 } id)
+            throw new IOException("LINK_PROTOCOL");
+        return new JsonObject {["requestKey"]=requestKey,["taskId"]=id,["state"]=(string?)receipt?["state"]};
+    }
+
     internal async Task<JsonNode?> SessionSendAsync(string key, string? sessionId,
-        string? instruction, string? requestKey, CancellationToken cancellation, string? model = null, string? effort = null, string? accessMode = null, JsonArray? materials = null)
+        string? instruction, string? requestKey, CancellationToken cancellation, string? model = null, string? effort = null, string? accessMode = null, JsonArray? materials = null, JsonNode? providerArgs = null)
     {
         var (entry, child) = Running(key);
         if (sessionId is { Length: >= 129 })
@@ -657,7 +746,18 @@ internal sealed class ManagedAgents : IDisposable
         if (model != null) body["model"] = model;
         if (effort != null) body["effort"] = effort;
         if (sessionId is { Length: > 0 }) body["adoptSessionId"] = sessionId;
-        using var request = BridgeRequest(child, HttpMethod.Post, "local/v1/tasks");
+        if (providerArgs != null)
+        {
+            RequireStore(entry, child, providerArgs);
+            if (providerArgs["workbenchProvider"] is not JsonObject pin || accessMode == null ||
+                pin.Count != 2 || pin["ref"] == null || pin["revision"] == null) throw new IOException("INVALID_PROVIDER");
+            body["workbenchProvider"] = pin.DeepClone();
+        }
+        await ValidateRoute(entry,child,providerArgs,cancellation);
+        var current = Running(key);
+        if (current.Child != child || current.Entry != entry) throw new IOException("LOCAL_SOURCE_IDENTITY_CHANGED");
+        if (providerArgs != null) RequireStore(entry,child,providerArgs);
+        using var request = BridgeRequest(child, HttpMethod.Post, providerArgs != null ? "local/v1/provider-tasks" : "local/v1/tasks");
         request.Headers.Add("Idempotency-Key", key0);
         request.Content = System.Net.Http.Json.JsonContent.Create(body);
         using var response = await sessionClient.SendAsync(request, cancellation);
@@ -692,7 +792,36 @@ internal sealed class ManagedAgents : IDisposable
         if (operation == "action") request.Content = System.Net.Http.Json.JsonContent.Create(args);
         using var response = await sessionClient.SendAsync(request, cancellation);
         var result = await BridgeJsonAsync(response, cancellation);
-        if (operation == "capabilities" && result is JsonObject cap) cap["desktopComposer"] = true;
+        if (operation == "capabilities" && result is JsonObject cap)
+        {
+            cap["desktopComposer"] = true;
+            if (cap["providerTasksVersion"]?.GetValue<int>() == 1 && cap["ccSwitch"] is JsonObject cc &&
+                entry.Executable != null && CcSwitch.SupportsRouting(entry.Engine) && child.StoreId != null)
+            {
+                var route = entry.Provider == "official" ? null : CcSwitch.Resolve(entry.Engine);
+                var mode = route == null ? "direct" : !RouteAvailable(route) ? "unknown" :
+                    route.RouteName == "aggregate" ? "aggregate" : "proxy";
+                cap["providerComposeVersion"]=1;
+                cap["backendStoreId"]=child.StoreId;
+                cap["routeMode"]=mode;
+                cap["hostRouteRevision"]=RouteRevision(entry,route);
+                if (entry.Provider != null || mode == "unknown") cc["providers"]=new JsonArray();
+                if (mode != "direct" || entry.Provider=="official") cc.Remove("current");
+                if (entry.Provider=="official") cc.Remove("error");
+                if (route?.BaseUrl != child.CcRoute?.BaseUrl || route?.Token != child.CcRoute?.Token ||
+                    RouteRevision(entry,route) != RouteRevision(entry,child.CcRoute))
+                    cc["error"]="MODEL_OVERRIDE_REQUIRES_IDLE";
+                if (entry.Provider=="cc" && route==null || mode=="unknown") cc["error"]="CC_ROUTE_UNAVAILABLE";
+                if (JsonSerializer.SerializeToUtf8Bytes(cap,LinkProtocol.Json).Length > 129000)
+                {
+                    cc["providers"]=new JsonArray();
+                    cap["models"]=new JsonArray();
+                    cap["catalogTruncated"]=true;
+                    cc["error"]="CC_CATALOG_TOO_LARGE";
+                }
+            }
+            else cap.Remove("ccSwitch");
+        }
         return result;
     }
 
@@ -771,6 +900,7 @@ internal sealed class ManagedAgents : IDisposable
     {
         var request = new HttpRequestMessage(method, $"http://127.0.0.1:{child.Port}/{path}");
         request.Headers.Authorization = new("Bearer", child.Token);
+        if (child.StoreId != null) request.Headers.Add("X-Worker-Local-Store",child.StoreId);
         return request;
     }
 

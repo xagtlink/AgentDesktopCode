@@ -1053,10 +1053,13 @@ internal sealed class LinkHost : IDisposable
                 case "agentWorkbenchAttach" when request.Id is { } attachmentKey && request.Args is { } attachArgs:
                     var attachmentPath = attachArgs["path"]?.GetValue<string>() ?? throw new IOException("INVALID_REQUEST");
                     return new(true, Data: await managed.AttachAsync(attachmentKey,attachmentPath,cancellation));
-                case "agentWorkbenchSend" or "agentWorkbenchCompose" when request.Id is { } sendKey && request.Args is { } sendArgs:
+                case "agentWorkbenchProviderReceipt" when request.Id is { } receiptKey && request.Args is { } receiptArgs:
+                    return new(true, Data: await managed.ProviderReceiptAsync(receiptKey,receiptArgs,cancellation));
+                case "agentWorkbenchSend" or "agentWorkbenchCompose" or "agentWorkbenchProviderCompose" when request.Id is { } sendKey && request.Args is { } sendArgs:
                     return new(true, Data: await managed.SessionSendAsync(sendKey, sendArgs["sessionId"]?.GetValue<string>(),
                         sendArgs["text"]?.GetValue<string>(), sendArgs["requestKey"]?.GetValue<string>(), cancellation,
-                        sendArgs["model"]?.GetValue<string>(), sendArgs["effort"]?.GetValue<string>(),sendArgs["accessMode"]?.GetValue<string>(),sendArgs["materials"] as JsonArray));
+                        sendArgs["model"]?.GetValue<string>(), sendArgs["effort"]?.GetValue<string>(),sendArgs["accessMode"]?.GetValue<string>(),sendArgs["materials"] as JsonArray,
+                        request.Operation == "agentWorkbenchProviderCompose" ? sendArgs : null));
                 case "agentSessionList" when request.Id is { } slKey:
                     return new(true, Data: await managed.SessionListAsync(slKey, cancellation));
                 case "agentSessionTranscript" when request.Id is { } trKey && request.Args is { } trArgs:
