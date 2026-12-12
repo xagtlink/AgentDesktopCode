@@ -1,23 +1,21 @@
-using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using static AgentLink.Ui;
 
 namespace AgentLink;
 
+// Only explicit member node selection opens this dialog. All connection
+// test entry points go straight to ConnectionTestWindow.
 internal sealed class RelayNodesWindow : Window
 {
-    internal static bool DefaultEnglish => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "zh";
+    internal static string Label => T("切换中继", "Switch relay");
     private readonly StackPanel rows = new();
-    private readonly TextBlock current = new();
-    private readonly TextBlock details = new();
+    private readonly TextBlock current = new() { FontWeight = FontWeights.SemiBold, FontSize = 16 };
     private readonly TextBlock feedback = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly Button measure = new() { MinHeight = 30 };
-    private readonly ComboBox language = new() { ItemsSource = new[] { "简体中文", "English" } };
-    private readonly Dictionary<string, int?> measurements = new();
+    private readonly Button retry = new() { Content = T("重试", "Retry"), Padding = new Thickness(12, 5, 12, 5) };
     private JsonNode? catalog;
-    private DateTimeOffset? measuredAt;
     private string? pending;
     private bool busy;
     private bool unavailable;
@@ -25,39 +23,33 @@ internal sealed class RelayNodesWindow : Window
 
     internal RelayNodesWindow()
     {
-        Width = 480;
-        Height = 440;
-        MinWidth = 370;
-        MinHeight = 280;
+        Title = Label;
+        Width = 380;
+        SizeToContent = SizeToContent.Height;
+        MaxHeight = SystemParameters.WorkArea.Height - 24;
+        ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        language.SelectedIndex = DefaultEnglish ? 1 : 0;
-        language.SelectionChanged += (_, _) => Render();
-        measure.Click += async (_, _) => await Measure();
-        var panel = new StackPanel { Margin = new Thickness(18) };
-        language.HorizontalAlignment = HorizontalAlignment.Right;
-        current.Margin = new Thickness(0, 8, 0, 12);
-        details.Margin = new Thickness(0, 4, 0, 8);
-        measure.HorizontalAlignment = HorizontalAlignment.Left;
-        feedback.Margin = new Thickness(0, 8, 0, 0);
-        panel.Children.Add(language);
+        LinkTheme.Apply(Resources);
+        SetResourceReference(BackgroundProperty, "LinkSurface");
+        SetResourceReference(ForegroundProperty, "LinkText");
+        FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable, Segoe UI, Microsoft YaHei UI");
+        FontSize = 14;
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        current.Margin = new Thickness(0, 0, 0, 12);
+        feedback.SetResourceReference(ForegroundProperty, "LinkWarn");
+        retry.HorizontalAlignment = HorizontalAlignment.Left;
+        retry.Margin = new Thickness(0, 8, 0, 0);
+        retry.Click += async (_, _) => { unconfirmed = false; await Load(); };
         panel.Children.Add(current);
-        panel.Children.Add(details);
         panel.Children.Add(rows);
-        panel.Children.Add(measure);
         panel.Children.Add(feedback);
+        panel.Children.Add(retry);
         Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Loaded += async (_, _) => await Load();
         Render();
     }
 
-    private string T(string zh, string en) => language.SelectedIndex == 1 ? en : zh;
-
-    internal static string NodeLabel(JsonNode node, bool english)
-    {
-        var code = (string?)node["code"] ?? "";
-        var region = (string?)node["regionNames"]?[english ? "en" : "zh-Hans"];
-        return string.IsNullOrEmpty(region) ? code : $"{code} · {region}";
-    }
+    internal static string NodeLabel(JsonNode node) => (string?)node["code"] ?? "—";
 
     private static List<JsonNode> Nodes(JsonNode? data) =>
         (data?["nodes"] as JsonArray)?.OfType<JsonNode>().ToList() ?? new();
@@ -72,44 +64,42 @@ internal sealed class RelayNodesWindow : Window
 
     private void Render()
     {
-        Title = T("中继节点与测速", "Relay nodes & latency");
-        measure.Content = T("重新测速", "Measure again");
-        measure.IsEnabled = !busy;
         var nodes = Nodes(catalog);
         var connectedId = (string?)catalog?["connectedNodeId"];
         var connected = Connected(catalog);
-        current.Text = T("当前连接", "Current connection") + " · " +
-            (connected == null ? T("等待电脑连接", "Waiting for the computer") : NodeLabel(connected, language.SelectedIndex == 1));
-        details.Text = T("电脑到节点的 WebSocket 往返时间", "WebSocket round-trip time from this computer");
-        if (measuredAt is DateTimeOffset date)
-            details.Text += " · " + date.ToLocalTime().ToString("g", CultureInfo.GetCultureInfo(T("zh-CN", "en-US")));
+        current.Text = catalog == null ? T("中继节点", "Relay nodes") :
+            connected == null ? T("等待主机连接", "Waiting for the host") :
+            T("当前连接", "Current connection") + " · " + NodeLabel(connected);
         var targetId = pending ?? (string?)catalog?["assignment"]?["pendingNodeId"];
+        retry.Visibility = !busy && (unavailable || targetId != null) ? Visibility.Visible : Visibility.Collapsed;
+        retry.Content = unavailable ? T("重试", "Retry") : T("刷新", "Refresh");
         rows.Children.Clear();
         if (nodes.Count == 0 && catalog != null)
             rows.Children.Add(new TextBlock { Text = T("暂无可用中继节点", "No eligible relay nodes") });
         foreach (var node in nodes)
         {
             if ((string?)node["nodeId"] is not string id) continue;
-            var value = measurements.TryGetValue(id, out var latency)
-                ? latency is int ms ? $"{ms} ms" : T("未测到", "Unreachable")
-                : T("待测速", "Not measured");
-            var label = NodeLabel(node, language.SelectedIndex == 1) + " · " + value;
-            if (id == targetId) label += " · " + T("等待电脑连接", "Waiting for the computer");
+            var label = NodeLabel(node);
+            if (id == targetId) label += " · " + T("等待主机连接", "Waiting for the host");
             var button = new Button
             {
-                Content = label, Margin = new Thickness(0, 0, 0, 6), MinHeight = 32,
-                IsEnabled = !busy && (bool?)node["selectable"] == true && catalog?["assignment"] != null && id != connectedId,
+                Content = label, Margin = new Thickness(0, 0, 0, 6), MinHeight = 38,
+                IsEnabled = !busy && !unavailable && targetId == null && (bool?)node["selectable"] == true && catalog?["assignment"] != null && id != connectedId,
             };
+            button.SetResourceReference(BackgroundProperty, "LinkCard");
+            button.SetResourceReference(ForegroundProperty, "LinkText");
+            button.SetResourceReference(BorderBrushProperty, "LinkLine");
             button.Click += async (_, _) => await Select(id);
             rows.Children.Add(button);
         }
         feedback.Text = unconfirmed
-            ? T("未确认电脑已接上新节点。", "The computer’s new relay connection could not be verified.")
+            ? T("未确认主机已连接新节点。", "The host’s new relay connection could not be verified.")
             : unavailable ? T("暂时无法读取中继节点，请重试。", "Couldn’t load relay nodes. Try again.") : "";
     }
 
     private async Task Load()
     {
+        retry.IsEnabled = false;
         try
         {
             var reply = await LinkProtocol.CallAsync(new LinkRequest("relayNodes"));
@@ -121,29 +111,7 @@ internal sealed class RelayNodesWindow : Window
         {
             unavailable = true;
         }
-        finally { Render(); }
-    }
-
-    private async Task Measure()
-    {
-        busy = true;
-        Render();
-        try
-        {
-            if (catalog == null) await Load();
-            var reply = await LinkProtocol.CallAsync(new LinkRequest("relayMeasure"));
-            if (!reply.Ok || reply.Data?["nodes"] is not JsonArray nodes) { unavailable = true; return; }
-            measurements.Clear();
-            foreach (var node in nodes)
-                if ((string?)node?["nodeId"] is string id) measurements[id] = (int?)node?["latencyMs"];
-            if (DateTimeOffset.TryParse((string?)reply.Data?["measuredAt"], out var stamp)) measuredAt = stamp;
-            unavailable = false;
-        }
-        catch (Exception error) when (error is IOException or OperationCanceledException or TimeoutException)
-        {
-            unavailable = true;
-        }
-        finally { busy = false; Render(); }
+        finally { retry.IsEnabled = true; Render(); }
     }
 
     private async Task Select(string nodeId)
@@ -160,7 +128,7 @@ internal sealed class RelayNodesWindow : Window
             for (var attempt = 0; attempt < 25 && IsVisible; attempt++)
             {
                 await Load();
-                if ((string?)catalog?["connectedNodeId"] == nodeId) return;
+                if (!unavailable && (string?)catalog?["connectedNodeId"] == nodeId) return;
                 await Task.Delay(1500);
             }
             unconfirmed = true;

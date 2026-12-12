@@ -386,7 +386,9 @@
                                     <WrapPanel Margin="0,6,0,0">
                                         <Button x:Name="MemberFiles" Click="MemberFiles_Click"
                                                 Style="{StaticResource MemberSecondaryButton}" Margin="0,6,8,0"/>
-                                        <Button x:Name="RelayNodes" Click="RelayNodes_Click"
+                                        <Button x:Name="RelayNodes" Click="MemberNetwork_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" Margin="0,6,8,0"/>
+                                        <Button x:Name="SwitchRelay" Click="SwitchRelay_Click"
                                                 Style="{StaticResource MemberSecondaryButton}" Margin="0,6,8,0"/>
                                         <Button x:Name="RelayDirect" Click="RelayDirect_Click"
                                                 Style="{StaticResource MemberSecondaryButton}" Margin="0,6,0,0"/>

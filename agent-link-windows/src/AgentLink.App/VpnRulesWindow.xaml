@@ -1,0 +1,105 @@
+<Window x:Class="AgentLink.VpnRulesWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="{DynamicResource LinkSurface}" Foreground="{DynamicResource LinkText}"
+        FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" FontSize="14"
+        Width="776" Height="594" MinWidth="666" MinHeight="408"
+        WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="12,11"/>
+            <Setter Property="Margin" Value="0,2"/>
+            <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Face" Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="7">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource LinkHover}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource LinkResumeSurface}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource LinkLibraryAccent}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Background" Value="{DynamicResource LinkCard}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
+            <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="{TemplateBinding Background}" BorderThickness="1" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.82"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.48"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="22,18,22,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="22"/>
+            <TextBlock x:Name="Status" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="172"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="Clients" Background="Transparent" BorderThickness="0"
+                     SelectionChanged="Selected" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,12,0"/>
+            <Border Grid.Column="1" Background="{DynamicResource LinkCard}" BorderBrush="{DynamicResource LinkLine}"
+                    BorderThickness="1" CornerRadius="10" Padding="16,13">
+                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock x:Name="Method" FontWeight="SemiBold" FontSize="16"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,13,0,12">
+                            <CheckBox x:Name="RelayNode" Click="Changed" Foreground="{DynamicResource LinkText}" Margin="0,0,22,0" VerticalContentAlignment="Center"/>
+                            <CheckBox x:Name="ServiceNode" Click="Changed" Foreground="{DynamicResource LinkText}" VerticalContentAlignment="Center"/>
+                        </StackPanel>
+                        <Border CornerRadius="7" Background="{DynamicResource LinkSurface}" BorderThickness="1"
+                                BorderBrush="{DynamicResource LinkLine}" Padding="11,9">
+                            <TextBlock x:Name="Preview" FontFamily="Consolas, Microsoft YaHei UI" FontSize="13" LineHeight="19"/>
+                        </Border>
+                        <TextBlock x:Name="Scope" Margin="0,8,0,12" Style="{StaticResource Hint}"/>
+                        <TextBlock x:Name="Steps" LineHeight="22"/>
+                        <TextBlock x:Name="Undo" Margin="0,10,0,4" Style="{StaticResource Hint}" LineHeight="20"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+        <DockPanel Grid.Row="2" Margin="0,14,0,0">
+            <Button x:Name="Action" Click="Action_Click" DockPanel.Dock="Right" Margin="8,0,0,0"
+                    Foreground="{DynamicResource LinkOnLibraryAccent}" Background="{DynamicResource LinkLibraryAccent}"
+                    BorderBrush="{DynamicResource LinkLibraryAccent}" FontWeight="SemiBold"/>
+            <Button x:Name="Retest" Click="Retest_Click" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+            <Button x:Name="Copy" Click="Copy_Click" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+            <TextBlock x:Name="Feedback" Style="{StaticResource Hint}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+    </Grid>
+</Window>

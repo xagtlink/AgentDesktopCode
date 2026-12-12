@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Background="{DynamicResource LinkSurface}" Foreground="{DynamicResource LinkText}"
         FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" FontSize="14"
-        Width="856" Height="808" MinWidth="720" MinHeight="440"
+        Width="764" SizeToContent="Height" ResizeMode="CanMinimize"
         WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
     <Window.Resources>
         <Style x:Key="Card" TargetType="Border">
@@ -35,83 +35,103 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="Latency" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
         <Style x:Key="Hint" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource LinkSecondary}"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="FontSize" Value="13"/>
         </Style>
     </Window.Resources>
-    <Grid Margin="24,18,24,16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,14">
-            <Button x:Name="Run" DockPanel.Dock="Right" Click="Run_Click" VerticalAlignment="Center"
-                    Background="{DynamicResource LinkLibraryAccent}" BorderBrush="{DynamicResource LinkLibraryAccent}"
-                    Foreground="{DynamicResource LinkOnLibraryAccent}" FontWeight="SemiBold"/>
-            <StackPanel>
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold"/>
-                    <Border Background="{DynamicResource LinkSelection}" CornerRadius="5" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="Beta" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource LinkLibraryAccent}"/>
-                    </Border>
-                </StackPanel>
-                <TextBlock x:Name="Progress" Style="{StaticResource Hint}" Margin="0,5,12,0" AutomationProperties.LiveSetting="Polite"/>
-            </StackPanel>
-        </DockPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="0,0,5,0">
-                <Border Style="{StaticResource Card}" Padding="16,12">
-                    <StackPanel>
-                        <UniformGrid Columns="3">
-                            <StackPanel Margin="0,0,6,0">
-                                <TextBlock x:Name="LanTitle" Style="{StaticResource Hint}"/>
-                                <TextBlock x:Name="Lan" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
-                            </StackPanel>
-                            <StackPanel Margin="0,0,6,0">
-                                <TextBlock Text="Tailscale" Style="{StaticResource Hint}"/>
-                                <TextBlock x:Name="Tail" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
-                            </StackPanel>
-                            <StackPanel>
-                                <TextBlock x:Name="ApiTitle" Style="{StaticResource Hint}"/>
-                                <TextBlock x:Name="Service" FontWeight="SemiBold" Margin="0,5,0,0" TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </UniformGrid>
-                        <TextBlock x:Name="EnvironmentNote" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,18,24,20">
+            <DockPanel Margin="0,0,0,16">
+                <Button x:Name="Refresh" DockPanel.Dock="Right" Click="Refresh_Click" VerticalAlignment="Center"
+                        Foreground="{DynamicResource LinkLibraryAccent}" FontWeight="SemiBold"/>
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold"/>
+                        <Border Background="{DynamicResource LinkSelection}" CornerRadius="5" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="Beta" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource LinkLibraryAccent}"/>
+                        </Border>
                     </StackPanel>
-                </Border>
-                <TextBlock x:Name="RelayTitle" FontWeight="SemiBold" FontSize="16" Margin="0,17,0,9"/>
-                <Border Style="{StaticResource Card}">
-                    <StackPanel x:Name="Rows"/>
-                </Border>
-                <TextBlock x:Name="Legend" Style="{StaticResource Hint}" Margin="2,8,2,0"/>
-                <Border Style="{StaticResource Card}" Padding="15,11" Margin="0,12,0,0">
+                    <TextBlock x:Name="Progress" Style="{StaticResource Hint}" Margin="0,5,12,0" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </DockPanel>
+            <Border Style="{StaticResource Card}" Padding="16,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition/>
+                        <ColumnDefinition Width="1"/>
+                        <ColumnDefinition/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,18,10">
+                        <TextBlock x:Name="RelayLatency" DockPanel.Dock="Right" Style="{StaticResource Latency}"/>
+                        <TextBlock x:Name="RelayPath" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15"/>
+                    </DockPanel>
+                    <Border Grid.Column="1" Grid.RowSpan="2" Background="{DynamicResource LinkLine}"/>
+                    <DockPanel Grid.Column="2" Margin="18,0,0,10">
+                        <TextBlock x:Name="ServiceLatency" DockPanel.Dock="Right" Style="{StaticResource Latency}"/>
+                        <TextBlock x:Name="ServicePath" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="1" Margin="0,0,18,0">
+                        <TextBlock x:Name="Lan" DockPanel.Dock="Right" FontWeight="SemiBold" FontSize="13"/>
+                        <TextBlock x:Name="LanTitle" Style="{StaticResource Hint}"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="1" Grid.Column="2" Margin="18,0,0,0">
+                        <TextBlock x:Name="Service" DockPanel.Dock="Right" FontWeight="SemiBold" FontSize="13"/>
+                        <TextBlock x:Name="ApiTitle" Style="{StaticResource Hint}"/>
+                    </DockPanel>
+                </Grid>
+            </Border>
+            <DockPanel Margin="0,18,0,10">
+                <Button x:Name="Run" DockPanel.Dock="Right" Click="Run_Click"
+                        Background="{DynamicResource LinkLibraryAccent}" BorderBrush="{DynamicResource LinkLibraryAccent}"
+                        Foreground="{DynamicResource LinkOnLibraryAccent}" FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="RelayTitle" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="CompareStatus" Style="{StaticResource Hint}" Margin="12,0,0,0"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </DockPanel>
+            <Border Style="{StaticResource Card}">
+                <StackPanel x:Name="Rows"/>
+            </Border>
+            <Border Style="{StaticResource Card}" Padding="16,12" Margin="0,16,0,0">
+                <StackPanel>
                     <DockPanel>
                         <Button x:Name="Optimize" DockPanel.Dock="Right" IsEnabled="False" Click="Optimize_Click"
-                                Margin="14,0,0,0" VerticalAlignment="Center"/>
-                        <StackPanel>
-                            <TextBlock x:Name="VergeTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="VergeNote" Style="{StaticResource Hint}" Margin="0,5,0,0"
-                                       AutomationProperties.LiveSetting="Polite"/>
-                        </StackPanel>
+                                Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource LinkLibraryAccent}"
+                                Background="{DynamicResource LinkResumeSurface}" BorderBrush="{DynamicResource LinkResumeStroke}"/>
+                        <Button x:Name="ViewConfig" DockPanel.Dock="Right" IsEnabled="False" Click="ViewConfig_Click" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ClientTitle" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
                     </DockPanel>
-                </Border>
-                <Border Background="{DynamicResource LinkResumeSurface}" BorderBrush="{DynamicResource LinkResumeStroke}"
-                        BorderThickness="1" CornerRadius="10" Padding="15,11" Margin="0,14,0,0">
-                    <StackPanel>
-                        <TextBlock x:Name="Summary" Foreground="{DynamicResource LinkLibraryAccent}" FontWeight="SemiBold" TextWrapping="Wrap"
-                                   AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock x:Name="Advice" Margin="0,5,0,0" TextWrapping="Wrap" FontSize="13"/>
-                        <TextBlock x:Name="Previous" Style="{StaticResource Hint}" Margin="0,5,0,0" Visibility="Collapsed"/>
+                    <Border x:Name="ConfigPanel" Background="{DynamicResource LinkSurface}" CornerRadius="6"
+                            Padding="12,10" Margin="0,12,0,0" Visibility="Collapsed">
+                        <TextBox x:Name="ConfigText" IsReadOnly="True" TextWrapping="Wrap" FontSize="13"
+                                 Foreground="{DynamicResource LinkText}" BorderThickness="0" Background="Transparent"
+                                 VerticalScrollBarVisibility="Auto" MaxHeight="154" TextBlock.LineHeight="21"/>
+                    </Border>
+                </StackPanel>
+            </Border>
+            <Border x:Name="TailPanel" Style="{StaticResource Card}" Padding="16,14" Margin="0,12,0,0" Visibility="Collapsed">
+                <DockPanel>
+                    <TextBlock x:Name="TailExit" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0"/>
+                    <TextBlock x:Name="TailPhone" DockPanel.Dock="Right" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Tailscale" FontWeight="SemiBold" FontSize="16"/>
+                        <TextBlock x:Name="Tail" FontWeight="SemiBold" Foreground="{DynamicResource LinkReady}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </StackPanel>
-                </Border>
-            </StackPanel>
-        </ScrollViewer>
-        <DockPanel Grid.Row="2" Margin="0,14,0,0">
-            <Button x:Name="Copy" Click="Copy_Click" DockPanel.Dock="Right" Margin="14,0,0,0"/>
-            <TextBlock x:Name="Note" VerticalAlignment="Center" Style="{StaticResource Hint}"/>
-        </DockPanel>
-    </Grid>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
 </Window>
