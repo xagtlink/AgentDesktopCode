@@ -16,7 +16,7 @@ internal static class ConnectionProbe
 {
     internal enum Site { HongKong, Germany }
     internal enum Route { Default, Physical, Proxy }
-    internal enum Failure { None, Dns, Tcp, Tls, Timeout, Upgrade, Protocol, Network, NoProxy, NoAdapter }
+    internal enum Failure { None, Dns, Tcp, Tls, Timeout, Upgrade, Protocol, Network, NoProxy, NoAdapter, NoPublicAddress }
     internal record Result(Site Site, Route Path, Failure Error, int? ConnectMs = null,
         int[]? Samples = null, bool Tunnel = false)
     {
@@ -108,8 +108,9 @@ internal static class ConnectionProbe
             UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
         {
             cancel.ThrowIfCancellationRequested();
-            return Done(path == Route.Physical && e.GetBaseException() is InvalidOperationException
-                ? Failure.NoAdapter : Classify(e));
+            var error = Classify(e);
+            if (path == Route.Physical && e.GetBaseException() is InvalidOperationException) return Done(Failure.NoAdapter);
+            return Done(path == Route.Physical && error == Failure.Dns ? Failure.NoPublicAddress : error);
         }
     }
 

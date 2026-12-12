@@ -144,7 +144,7 @@ internal static class PhysicalPath
             .FirstOrDefault(ClashController.PublicIp);
         if (ip == null)
         {
-            var client = ClashClient.Running() ?? throw new InvalidOperationException();
+            var client = ClashClient.Running() ?? throw new SocketException((int)SocketError.HostNotFound);
             using var controller = new ClashController(client);
             ip = await controller.RealAddressAsync(site, token);
         }

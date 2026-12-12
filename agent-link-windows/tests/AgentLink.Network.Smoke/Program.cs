@@ -50,11 +50,72 @@ Check(Classify(new WebSocketException("DNS", new SocketException((int)SocketErro
 Check(Classify(new System.Security.Authentication.AuthenticationException()) == Failure.Tls);
 Check(ProxyFor(Endpoint(Site.Germany), new WebProxy()) == null);
 Check(ProxyFor(Endpoint(Site.HongKong), new WebProxy("http://127.0.0.1:8080"))?.Port == 8080);
+CheckClientRules();
 await CheckVerge(hk, de);
 await CheckParty(hk, de);
 foreach (string mode in new[] { "ok", "wrong-id", "wrong-type", "large", "timeout" })
     await Exchange(mode);
 Console.WriteLine("PASS: endpoints, median, proxy selection, errors, fragmented replies, invalid messages, cancellation.");
+
+static void CheckClientRules()
+{
+    Check(VpnClient.All.Length == 6 && VpnClient.All.Select(c => c.Kind).Distinct().Count() == 6);
+    Check(VpnClient.All.Count(c => c.Managed) == 2);
+    Check(VpnClient.Unique([]) == null && VpnClient.Unique([VpnKind.Verge, VpnKind.Hiddify]) == null);
+    foreach (var c in VpnClient.All)
+        Check(VpnClient.Unique([c.Kind, c.Kind]) == c && c.Processes.Length > 0);
+    var hk = new Result(Site.HongKong, Route.Default, Failure.None, 1200, [468,466,509], true);
+    var direct = hk with { Path = Route.Physical, Samples = [41,49,46], Tunnel = false };
+    Check(VpnRules.Suggest([hk, direct]).SequenceEqual([Site.HongKong]));
+    Check(VpnRules.Suggest([hk with {Tunnel=false}, direct]).Length == 0);
+    Check(VpnRules.Suggest([hk, direct with {Error=Failure.NoPublicAddress}]).Length == 0);
+    var sites = Enum.GetValues<Site>();
+    var domains = VpnRules.Hosts(sites);
+    string[] lines = sites.Select(ClashProfile.Rule).ToArray();
+    var script = VpnRules.Export(VpnKind.FlClash, sites);
+    Check(script.Contains("function main(config)") && lines.All(script.Contains));
+    var yaml = VpnRules.Export(VpnKind.Nyanpasu, sites);
+    Check(ClashProfile.Values(ClashProfile.Map(yaml), "prepend-rules").SequenceEqual(lines));
+    var xray = JsonSerializer.Deserialize<JsonElement>(VpnRules.Export(VpnKind.V2rayN, sites));
+    Check(xray.GetArrayLength() == 1 && xray[0].GetProperty("outboundTag").GetString() == "direct");
+    Check(xray[0].GetProperty("enabled").GetBoolean() && xray[0].GetProperty("type").GetString() == "field");
+    Check(xray[0].GetProperty("domain").EnumerateArray().Select(d=>d.GetString()).SequenceEqual(domains.Select(d=>"full:"+d)));
+    const string original = """{"1":[{"1":0,"2":true,"3":"builtin:bypassLan","4":1,"13":["192.168.0.0/16"]},{"1":1,"2":false,"3":"custom","4":0,"15":["user.example"],"12":[1,2]}]}""";
+    var merged = VpnRules.Export(VpnKind.Hiddify, sites, original);
+    var rules = JsonSerializer.Deserialize<JsonElement>(merged).GetProperty("1");
+    Check(rules.GetArrayLength() == 3 && rules[0].GetProperty("2").GetBoolean() && rules[0].GetProperty("4").GetInt32()==1);
+    Check(rules[0].GetProperty("15").EnumerateArray().Select(v=>v.GetString()).SequenceEqual(domains));
+    Check(!rules[2].GetProperty("2").GetBoolean() && rules[1].GetProperty("3").GetString()=="builtin:bypassLan");
+    Check(rules[2].GetProperty("1").GetInt32() == 2 && rules[2].GetProperty("12")[1].GetInt32()==2);
+    Check(VpnRules.Export(VpnKind.Hiddify, sites, merged) == merged);
+    foreach (var c in VpnClient.All.Where(c => !c.Managed))
+    {
+        var one = VpnRules.Export(c.Kind, [Site.Germany], merged);
+        Check(one.Contains(domains[1]) && !one.Contains(domains[0]));
+    }
+    foreach (var invalid in new[] { null, "{}", """{"rules":[]}""", """{"1":[{"3":"bad","4":100}]}""",
+        """{"1":[{"3":"XAGT Link Beta DIRECT","4":1,"15":["other.test"]}]}""", """{"1":[],"1":[]}""" })
+    {
+        try { VpnRules.Export(VpnKind.Hiddify, sites, invalid); throw new Exception("invalid export accepted"); }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException) { }
+    }
+    var test = Directory.CreateTempSubdirectory("link-vpn-export-");
+    try
+    {
+        var file = Path.Combine(test.FullName, "rules.json");
+        File.WriteAllText(file,original);
+        try { VpnRules.SaveNew(file,"json",merged); throw new Exception("backup overwritten"); }
+        catch(IOException) { }
+        Check(File.ReadAllText(file) == original);
+        var output = Path.Combine(test.FullName, "merged.json");
+        VpnRules.SaveNew(output, "json", merged);
+        Check(File.ReadAllText(output) == merged);
+        try { VpnRules.SaveNew(output+".txt","json",merged); throw new Exception("extension changed"); }
+        catch(InvalidDataException) { }
+    }
+    finally { test.Delete(true); }
+    Console.WriteLine("PASS: six clients, ambiguity, route suggestions, region scope, JS/YAML/JSON, Hiddify merge and backup protection.");
+}
 
 static async Task CheckVerge(Result hk, Result de)
 {

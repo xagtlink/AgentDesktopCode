@@ -22,25 +22,11 @@ internal sealed record ClashClient(ClashKind Kind, string DirectoryPath, string?
     // indication that a particular app currently owns the running core.
     internal static ClashClient? Running()
     {
-        using var self = Process.GetCurrentProcess();
-        HashSet<int> ProcessIds(string name)
-        {
-            var ids = new HashSet<int>();
-            foreach (var process in Process.GetProcessesByName(name))
-            {
-                using (process)
-                {
-                    try { if (process.SessionId == self.SessionId) ids.Add(process.Id); }
-                    catch (InvalidOperationException) { }
-                }
-            }
-            return ids;
-        }
-
-        var party = ProcessIds("Clash Party");
-        bool verge = ProcessIds("clash-verge").Count > 0 || ProcessIds("clash-verge-rev").Count > 0;
-        if (verge) return party.Count == 0 ? new(ClashKind.Verge, Root) : null;
-        if (party.Count == 0) return null;
+        var running = VpnClient.Running();
+        var selected = VpnClient.Unique(running.Keys);
+        if (selected?.Kind == VpnKind.Verge) return new(ClashKind.Verge, Root);
+        if (selected?.Kind != VpnKind.Party) return null;
+        var party = running[VpnKind.Party];
         const string prefix = @"\\.\pipe\";
         var pipes = Directory.GetFiles(prefix, "MihomoParty*")
             .Where(p => p.StartsWith(prefix, StringComparison.Ordinal))

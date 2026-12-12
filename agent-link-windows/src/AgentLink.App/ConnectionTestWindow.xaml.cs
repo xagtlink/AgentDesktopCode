@@ -12,6 +12,8 @@ internal partial class ConnectionTestWindow : Window
     private string? report;
     private string? last;
     private DirectPlan? plan;
+    private VpnClient? detected;
+    private Site[] suggested = [];
     private bool changing;
     internal static string Label => T("连接测试", "Connection test");
 
@@ -29,6 +31,7 @@ internal partial class ConnectionTestWindow : Window
             "Setup includes DNS, TCP, TLS and the WebSocket upgrade. RTT is the median of three pings. Lower is better.");
         Note.Text = T("仅测电脑到节点的延迟。测速不改配置，优化前可预览规则。",
             "PC to relay only. Tests are read-only. Review the rules before applying.");
+        VpnOptions.Content = T("VPN 规则…", "VPN rules…");
         Copy.Content = T("复制结果", "Copy results");
         Closed += (_, _) => running?.Cancel();
         Closing += (_, e) => e.Cancel = changing;
@@ -49,10 +52,12 @@ internal partial class ConnectionTestWindow : Window
         running = source;
         report = null;
         Copy.IsEnabled = false;
-        Optimize.IsEnabled = false;
+        Optimize.IsEnabled = VpnOptions.IsEnabled = false;
+        detected = null;
+        suggested = [];
         Optimize.Content = T("查看优化", "Review");
         plan = null;
-        ClientTitle.Text = T("正在识别 Clash 客户端…", "Checking Clash client…");
+        ClientTitle.Text = T("正在识别 VPN 客户端…", "Checking VPN client…");
         ClientNote.Text = T("比较直连与默认路径，检查当前配置。", "Comparing direct and default routes against the active profile.");
         Run.Content = T("取消测试", "Cancel");
         Progress.Text = T("正在检查本机和 Beta 节点…", "Checking this PC and Beta nodes…");
@@ -85,6 +90,9 @@ internal partial class ConnectionTestWindow : Window
             }
             var ready = await readyTask;
             plan = await Task.Run(() => ClashOptimizer.PreviewAsync(results, token), token);
+            try { detected = VpnClient.Unique(VpnClient.Running().Keys); }
+            catch (Exception) { detected = null; }
+            if (detected?.Name != plan?.Client.Name) plan = null;
             token.ThrowIfCancellationRequested();
             Service.Text = ready ? T("服务就绪", "Ready") : T("未确认就绪", "Not ready or unreachable");
             Service.SetResourceReference(ForegroundProperty, ready ? "LinkReady" : "LinkWarn");
@@ -103,6 +111,7 @@ internal partial class ConnectionTestWindow : Window
             running = null;
             Run.Content = T("重新测试", "Test again");
             Copy.IsEnabled = report != null;
+            VpnOptions.IsEnabled = true;
         }
     }
 
@@ -112,7 +121,7 @@ internal partial class ConnectionTestWindow : Window
         Advice.Text = T("本轮不参与比较。", "This run is excluded from comparisons.");
         EnvironmentNote.Text = "";
         Lan.Text = Tail.Text = Service.Text = "—";
-        ClientTitle.Text = "Clash Verge / Clash Party";
+        ClientTitle.Text = T("VPN 直连规则", "VPN direct rules");
         ClientNote.Text = reason;
         DrawRows([], stopped: true);
     }
@@ -145,6 +154,7 @@ internal partial class ConnectionTestWindow : Window
     private static string ErrorText(Failure error) => error switch
     {
         Failure.NoProxy => T("无适用代理", "No proxy"),
+        Failure.NoPublicAddress => T("无真实地址", "No public IP"),
         Failure.NoAdapter => T("网卡不明确", "No unique NIC"),
         Failure.Dns => T("DNS 失败", "DNS failed"),
         Failure.Tcp => T("TCP 失败", "TCP failed"),
@@ -166,7 +176,7 @@ internal partial class ConnectionTestWindow : Window
             var label = result == null ? (stopped ? "—" : "…") :
                 result.Median.HasValue ? Ms(result.Median) : ErrorText(result.Error);
             var values = result?.Samples is { Length: > 0 } samples ? string.Join("  /  ", samples) : "—";
-            var style = result == null || result.Error == Failure.NoProxy ? "LinkSecondary" :
+            var style = result == null || result.Error is Failure.NoProxy or Failure.NoPublicAddress ? "LinkSecondary" :
                 result.Error == Failure.None ? "LinkReady" : "LinkWarn";
             AddRow([$"{Region(site)} · {Endpoint(site).Port}", PathName(path, result?.Tunnel == true), Ms(result?.ConnectMs), values, label], false, style);
             ((Border)Rows.Children[^1]).ToolTip = Endpoint(site).ToString();
@@ -230,11 +240,24 @@ internal partial class ConnectionTestWindow : Window
 
     private void ShowPlan(List<Result> results)
     {
-        ClientTitle.Text = "Clash Verge / Clash Party";
+        ClientTitle.Text = T("VPN 直连规则", "VPN direct rules");
         if (plan == null)
         {
-            ClientNote.Text = T("请只运行一款客户端并使用规则模式。未核对当前配置时仅测速。",
-                "Run one client in Rule mode. Without a verified profile, only measurements are available.");
+            ClientTitle.Text = detected?.Name ?? T("VPN 直连规则", "VPN direct rules");
+            if (detected is { Managed: false })
+            {
+                suggested = VpnRules.Suggest(results);
+                var namesToTry = string.Join(" / ", suggested.Select(Region));
+                ClientNote.Text = suggested.Length == 0
+                    ? T("可导出客户端专用规则。请在导入后重测。", "Export rules for this client and retest after import.")
+                    : T($"物理直连更快 · {namesToTry}。导入后请重测。", $"Direct was faster for {namesToTry}. Retest after import.");
+                Optimize.Content = T("预览规则…", "Preview rules…");
+                Optimize.IsEnabled = true;
+            }
+            else
+                ClientNote.Text = T("可在“VPN 规则”选择客户端。自动优化要求只运行一款受支持的客户端并使用规则模式。",
+                    "Choose a client in VPN rules. Automatic changes require a single supported client in Rule mode.");
+            report += Environment.NewLine + ClientTitle.Text + Environment.NewLine + ClientNote.Text;
             return;
         }
         ClientTitle.Text = plan.Client.Name + (plan.Tun ? T(" · TUN 已开启", " · TUN on") : T(" · TUN 已关闭", " · TUN off"));
@@ -268,7 +291,22 @@ internal partial class ConnectionTestWindow : Window
         report += Environment.NewLine + ClientTitle.Text + Environment.NewLine + ClientNote.Text + Environment.NewLine + plan.Preview;
     }
 
+    private async void VpnOptions_Click(object sender, RoutedEventArgs e)
+    {
+        if (changing || running != null) return;
+        var picker = new VpnRulesWindow(plan, detected, suggested) { Owner = this };
+        picker.ShowDialog();
+        if (picker.TestAgain) await RunAsync();
+        else if (picker.ReviewManaged) await ReviewAsync();
+    }
+
     private async void Optimize_Click(object sender, RoutedEventArgs e)
+    {
+        if (detected is { Managed: false }) VpnOptions_Click(sender, e);
+        else await ReviewAsync();
+    }
+
+    private async Task ReviewAsync()
     {
         if (plan is not { Sites.Length: > 0 } selected || changing || running != null) return;
         var title = selected.Client.Name + (selected.Restore
@@ -283,7 +321,7 @@ internal partial class ConnectionTestWindow : Window
         if (MessageBox.Show(this, action + "\n\n" + selected.Preview + "\n\n" + scope, title,
             MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         changing = true;
-        Optimize.IsEnabled = Run.IsEnabled = Copy.IsEnabled = false;
+        Optimize.IsEnabled = Run.IsEnabled = Copy.IsEnabled = VpnOptions.IsEnabled = false;
         Progress.Text = T("正在更新并核对 Clash 规则，请稍候…", "Updating and checking Clash rules…");
         DirectOutcome outcome;
         try { outcome = await Task.Run(() => ClashOptimizer.ChangeAsync(selected)); }
@@ -293,8 +331,8 @@ internal partial class ConnectionTestWindow : Window
         {
             var error = outcome switch
             {
-                DirectOutcome.RecoveryRequired => T("未能确认恢复结果。已保留备份，请检查 Clash Verge 当前规则。",
-                    "Recovery could not be confirmed. The backup was kept. Check the active rules in Clash Verge."),
+                DirectOutcome.RecoveryRequired => T("未能确认恢复结果。已保留备份，请检查当前客户端的规则。",
+                    "Recovery could not be confirmed. The backup was kept. Check the active client rules."),
                 DirectOutcome.RolledBack => T("本次验证失败，已撤销本次更改。", "Verification failed. This change was rolled back."),
                 _ => T("配置有变动或当前无法更新，请重新检查。", "The profile changed or could not be updated. Review it again.")
             };
