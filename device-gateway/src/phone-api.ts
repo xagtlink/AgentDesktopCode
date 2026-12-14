@@ -1,3 +1,4 @@
+import { privateWorkspaceIds, workspacePhone } from './workspace-groups.js';
 /**
  * Phone API — the device-facing `/personal/v1` route table, ported branch by
  * branch from PersonalAccessServer.remote(). Route order, validation order,
@@ -213,6 +214,7 @@ const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
   // The wire scope is bounded: engines outside the protocol set cannot be
   // expressed, and a catalog may hold more project × engine combinations than
   // SCOPE_RESOURCE_LIMIT — dedupe and take the first that fit.
+  const restricted = privateWorkspaceIds();
   outer: for (const c of catalogs) {
     const backend = asText(c.backendStoreId);
     if (backend === '') continue;
@@ -220,7 +222,7 @@ const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
       .map((e) => asText(e.engineId)).filter((e) => e !== '');
     for (const p of asArr(c.projects).map(asObj)) {
       const project = asText(p.projectId);
-      if (project === '') continue;
+      if (project === '' || restricted.has(project)) continue;
       for (const engineId of engines) {
         const launch = { backendStoreId: backend, projectId: project, engineId };
         if (!validLaunchScope(launch)) continue;
@@ -651,6 +653,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // the granted set, and proposals waiting on the computer. Proposing is a
   // LAUNCH-scoped write; win32 applies immediately, elsewhere the request
   // parks until someone decides at the owner listener.
+  if (path === '/personal/v1/workspace-groups' && (method === 'POST' || method === 'GET')) {
+    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED',403);
+    if (method === 'POST') rate(ctx,req);
+    return {status:200,body:workspacePhone(ctx.auth,device.id,method === 'POST' ? jsonBody(req) : undefined)};
+  }
   if (path === '/personal/v1/launch-workspaces' && method === 'GET') {
     if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
     if (ctx.cloudLaunchWorkspaces === undefined) fail('OPERATION_NOT_ALLOWED', 403);

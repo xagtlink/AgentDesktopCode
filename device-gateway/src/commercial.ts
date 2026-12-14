@@ -34,6 +34,7 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     // The relay checks transport entitlement. Workspace requests still need
     // owner approval, and the review routes still require APPROVE.
     if (req.method === 'POST' && (req.path === '/personal/v1/bot-tasks'
+        || req.path === '/personal/v1/workspace-groups'
         || req.path === '/personal/v1/bot-workspace-request'
         || /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}\/(?:references|review-answer)$/.test(req.path))) return false;
     if (req.method === 'PUT' && /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}(?:\/(?:category|review-owner))?$/.test(req.path)) return false;

@@ -1,3 +1,4 @@
+import { privateWorkspaceIds, workspaceOwner } from './workspace-groups.js';
 /**
  * Owner API — Java ownerHandler() ported under /api/v2/personal-access on a
  * dedicated loopback listener:
@@ -162,7 +163,8 @@ const launchScopes = async (ctx: GatewayContext, value: unknown): Promise<Launch
         }
       }
     }
-    return checkedLaunchScopes(refs);
+    const restricted = privateWorkspaceIds();
+    return checkedLaunchScopes(refs.filter(r=>!restricted.has(r.projectId)));
   }
   const refs: LaunchScope[] = [];
   if (value !== undefined && value !== null) {
@@ -704,6 +706,9 @@ export async function handleOwnerRoute(
       return { status: 200, body: { required: auth.pairingApprovalRequired() } };
     }
 
+    if (path === `${ROOT}/workspace-groups` && (method === 'GET' || method === 'POST')) {
+      return {status:200,body:workspaceOwner(ctx.auth,method === 'POST' ? jsonBody(req) : undefined)};
+    }
     if (method === 'GET' && path === `${ROOT}/bot-workspace-requests` && ctx.botTasks) {
       return { status: 200, body: await ctx.botTasks.pendingWorkspaces() };
     }
