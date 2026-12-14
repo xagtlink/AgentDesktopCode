@@ -13,7 +13,7 @@ export function requiresMembershipIngress(req: Pick<HttpRequest,'method'|'path'>
 }
 
 /** Device-local actions, reads and safety exceptions. Unknown mutations require online rights. */
-export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'body'|'rawBody'>, localCliOnly = false): boolean {
+export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'body'|'rawBody'> & Partial<Pick<HttpRequest, 'rawQuery'>>, localCliOnly = false): boolean {
   if (req.method === 'GET' || req.method === 'HEAD') return false;
   // Screen control belongs to the paired device's INTERACT grant. Relay
   // tickets and byte leases already govern paid transport for both reads
@@ -38,6 +38,13 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
         || /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}\/(?:references|review-answer)$/.test(req.path))) return false;
     if (req.method === 'PUT' && /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}(?:\/(?:category|review-owner))?$/.test(req.path)) return false;
     const id = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
+    // Scoped PTYs still pass through LocalTaskAccess.authorizeLaunch and
+    // the device/workspace principal check, including over a metered relay.
+    if (req.method === 'POST' && new RegExp(`^/personal/v1/local-tasks/${id}/terminals(?:/${id}/(?:input|resize|close))?$`).test(req.path)) {
+      const query = new URLSearchParams(req.rawQuery ?? '');
+      const valid = new RegExp(`^${id}$`);
+      if (['projectId', 'engineId'].every(k => query.getAll(k).length === 1 && valid.test(query.get(k)!))) return false;
+    }
     if (req.method === 'POST' && /^\/personal\/v1\/workgroups\/[a-f0-9]{64}\/messages$/.test(req.path)) return false;
     if (new RegExp(`^/personal/v1/local-tasks/${id}/(?:task-preflights|tasks|history/questions(?:/${id})?|tasks/${id}/(?:messages|commands|questions(?:/${id})?))$`).test(req.path)
         || new RegExp(`^/personal/v1/approvals/${id}/decision$`).test(req.path)) return false;

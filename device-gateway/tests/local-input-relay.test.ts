@@ -39,3 +39,44 @@ it('routes a relayed answer through task authorization and preserves scope rejec
   expect(result).toMatchObject({status:403, body:{code:'DEVICE_SCOPE_DENIED'}});
   expect(calls).toBe(1);
 });
+
+it('only scoped local PTY writes use device grants instead of desktop billing', () => {
+  const root = '/personal/v1/local-tasks/worker-1/terminals';
+  const rawQuery = 'engineId=codex-desktop&projectId=project-1';
+  for (const suffix of ['', '/t1/input', '/t1/resize', '/t1/close']) {
+    const req = {method:'POST', path:root + suffix, rawQuery};
+    expect(requiresCommercialAccess(req, true)).toBe(false);
+    expect(requiresCommercialAccess(req, false)).toBe(true);
+    for (const q of [null, '', 'projectId=a', 'engineId=a', rawQuery+'&engineId=b', 'projectId=&engineId=b']) {
+      expect(requiresCommercialAccess({...req, rawQuery:q}, true)).toBe(true);
+    }
+    expect(requiresCommercialAccess({...req, method:'PUT'}, true)).toBe(true);
+  }
+  expect(requiresCommercialAccess({method:'POST', path:root+'/t1/exec', rawQuery}, true)).toBe(true);
+});
+
+it('forwards the original PTY scope over relay and respects the local authorization decision', async () => {
+  const path = '/personal/v1/local-tasks/worker-1/terminals';
+  const rawQuery = 'projectId=workspace&engineId=codex-desktop';
+  const body = {requestKey:'terminal-1', mode:'pty', cols:80, rows:24};
+  let calls = 0;
+  const ctx = {
+    config:{localCliOnly:true},
+    auth:{authenticate:async () => ({id:'phone', actions:['LAUNCH']})},
+    commercial:{authorize:async () => fail('CONTROL_AUTHORIZATION_REQUIRED',403)},
+    localTasks:{remote:async (...args:unknown[]) => {
+      expect(args).toEqual(['phone','POST',path,body,body.requestKey,rawQuery]);
+      if (++calls === 1) fail('DEVICE_SCOPE_DENIED',403);
+      return {status:200, body:{terminalId:'pty-1'}};
+    }},
+  } as unknown as GatewayContext;
+  const req = {
+    method:'POST', path, relayIngress:true, accessToken:'phone', authorizationCount:1,
+    authorization:'Bearer phone', idempotencyKeyCount:1, idempotencyKey:body.requestKey,
+    clientIp:'127.0.0.1', query:new URLSearchParams(rawQuery), rawQuery, body,
+    rawBody:Buffer.from(JSON.stringify(body)),
+  };
+  expect(await handlePhoneRoute(ctx, req)).toMatchObject({status:403, body:{code:'DEVICE_SCOPE_DENIED'}});
+  expect(await handlePhoneRoute(ctx, req)).toMatchObject({status:200, body:{terminalId:'pty-1'}});
+  expect(calls).toBe(2);
+});
