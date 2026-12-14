@@ -176,6 +176,11 @@ describe('screen access follows device consent on direct and metered connections
   const context = ctx();
   const calls: { path: string; body: unknown }[] = [];
   const screen = http.createServer(async (req, res) => {
+    if (req.url?.startsWith('/video/') || req.url?.startsWith('/relay-video/')) {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.end(req.url);
+      return;
+    }
     if (req.url === '/frame') {
       res.writeHead(200, { 'content-type': 'image/jpeg' });
       res.end(req.headers['x-screen-preview'] === '1' ? 'small' : 'full');
@@ -244,6 +249,20 @@ describe('screen access follows device consent on direct and metered connections
     expect(await frame(ports[1]!, '')).toBe('full');
     expect(await frame(ports[1]!, '?preview=1')).toBe('small');
     expect(await frame(ports[1]!, '?preview=1&extra=2')).toBe('full');
+  });
+
+  it('forwards only authorized, single-cursor video reads on both listeners', async () => {
+    for (const port of ports) {
+      const video = (query: string, role = 'viewer') => httpsRequest(port, ca, {
+        path: '/personal/v1/screen/video?' + query, headers: { authorization: 'Bearer ' + role },
+      });
+      expect((await video('after=0', 'revoked')).status).toBe(401);
+      const prefix = port === ports[1] ? '/relay-video/' : '/video/';
+      expect((await video('after=0')).body).toBe(prefix + '0');
+      expect((await video('after=123')).body).toBe(prefix + '123');
+      expect((await video('after=1&after=2')).status).toBe(400);
+      expect((await video('after=-1')).status).toBe(400);
+    }
   });
 
   it('keeps other relay mutations and transcription behind their existing gate', async () => {

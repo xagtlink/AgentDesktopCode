@@ -678,6 +678,12 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // JSON error codes like SCREEN_CAPTURE_PERMISSION_REQUIRED pass through so
   // the phone can name the missing TCC grant). OBSERVE reads frames; INTERACT
   // injects pointer events. Unconfigured → 503.
+  if (path === '/personal/v1/screen/video' && method === 'GET') {
+    if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    const cursor = /^after=(0|[1-9][0-9]{0,18})$/.exec(req.rawQuery ?? '');
+    if (!cursor) fail('INVALID_REQUEST', 400);
+    return screenProxy(ctx, 'GET', (req.relayIngress ? '/relay-video/' : '/video/') + cursor[1]);
+  }
   if (path === '/personal/v1/screen/frame' && method === 'GET') {
     if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
     // Forward a single opt-in hint. Old screen services ignore the header.
