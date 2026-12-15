@@ -11,6 +11,11 @@ internal sealed class LocalScheduleGrantWindow : Window
 {
     private readonly string deviceId;
     private readonly StackPanel choices = new();
+    private readonly CheckBox follow = new()
+    {
+        Content = Ui.T("跟随这部手机当前和以后获准的工作区", "Follow current and future approved workspaces"),
+        Margin = new(0, 8, 0, 0)
+    };
     private readonly List<(LaunchScope Scope, CheckBox Box)> options = [];
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, MinHeight = 24 };
     private readonly Button save = new() { Content = "保存授权", Padding = new(12, 5, 12, 5), IsEnabled = false };
@@ -53,6 +58,9 @@ internal sealed class LocalScheduleGrantWindow : Window
         };
         help.SetResourceReference(TextBlock.ForegroundProperty, "LinkSecondary");
         header.Children.Add(help);
+        header.Children.Add(follow);
+        follow.Checked += (_, _) => choices.IsEnabled = false;
+        follow.Unchecked += (_, _) => choices.IsEnabled = !busy;
         DockPanel.SetDock(header, Dock.Top);
         body.Children.Add(header);
         var footer = new StackPanel { Margin = new(0, 12, 0, 0) };
@@ -75,6 +83,7 @@ internal sealed class LocalScheduleGrantWindow : Window
         save.Click += async (_, _) => await RunAsync(SaveAsync);
         clear.Click += (_, _) =>
         {
+            follow.IsChecked = false;
             foreach (var (_, box) in options) box.IsChecked = false;
         };
     }
@@ -83,6 +92,7 @@ internal sealed class LocalScheduleGrantWindow : Window
     {
         if (busy) return;
         busy = true;
+        follow.IsEnabled = false;
         save.IsEnabled = clear.IsEnabled = refresh.IsEnabled = choices.IsEnabled = false;
         status.Text = "正在核对授权…";
         try { await action(); }
@@ -94,15 +104,18 @@ internal sealed class LocalScheduleGrantWindow : Window
         finally
         {
             busy = false;
-            refresh.IsEnabled = choices.IsEnabled = true;
+            refresh.IsEnabled = true;
+            follow.IsEnabled = revision.HasValue;
+            choices.IsEnabled = follow.IsChecked != true;
             save.IsEnabled = revision.HasValue && canSave;
-            clear.IsEnabled = save.IsEnabled && options.Count > 0;
+            clear.IsEnabled = save.IsEnabled;
         }
     }
 
     private void ResetView()
     {
         revision = null;
+        follow.IsChecked = false;
         canSave = false;
         options.Clear();
         choices.Children.Clear();
@@ -136,7 +149,8 @@ internal sealed class LocalScheduleGrantWindow : Window
             options.Add((scope, box));
         }
         revision = version;
-        canSave = options.Count > 0 || existing.Length > 0;
+        follow.IsChecked = grant["followWorkspaces"]?.GetValue<bool>() == true;
+        canSave = true;
         status.Text = notice ?? (options.Count == 0 ? "这部手机当前没有可授权的工作区和引擎。" : "");
     }
 
@@ -146,7 +160,9 @@ internal sealed class LocalScheduleGrantWindow : Window
         var body = JsonSerializer.SerializeToNode(new
         {
             expectedRevision = version,
-            launchScopes = options.Where(option => option.Box.IsChecked == true).Select(option => option.Scope).ToArray(),
+            followWorkspaces = follow.IsChecked == true,
+            launchScopes = options.Where(option => follow.IsChecked != true && option.Box.IsChecked == true)
+                .Select(option => option.Scope).ToArray(),
         }, LinkProtocol.Json);
         LinkReply reply;
         try { reply = await LinkProtocol.CallAsync(new("setLocalScheduleGrant", deviceId, body)); }

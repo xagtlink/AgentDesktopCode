@@ -16,7 +16,7 @@ internal static class LocalScheduleGrantCheck
               {"deviceGrantId":"revoked","state":"REVOKED","actions":["LAUNCH"],"launchScopes":[]}
             ]
             """);
-        var grant = JsonNode.Parse("""{"revision":7,"launchScopes":[]}""");
+        var grant = JsonNode.Parse("""{"revision":7,"launchScopes":[],"followWorkspaces":true}""");
         var calls = new List<(HttpMethod Method, string Route, object? Body)>();
         Task<JsonNode?> Owner(HttpMethod method, string path, object? body, CancellationToken _)
         {
@@ -32,6 +32,7 @@ internal static class LocalScheduleGrantCheck
         var result = await LocalScheduleGrantRequests.HandleAsync(new("localScheduleGrant", "phone-a"),
             Owner, CancellationToken.None);
         if (!result.Ok || result.Data?["revision"]?.GetValue<long>() != 7 ||
+            result.Data["followWorkspaces"]?.GetValue<bool>() != true ||
             result.Data["allowedLaunchScopes"] is not JsonArray { Count: 1 } options ||
             options[0]?["backendStoreId"]?.GetValue<string>() != "worker-a" ||
             calls.Count != 2 || calls[1] != (HttpMethod.Get, route, null))

@@ -10,6 +10,7 @@ internal static class ContractChecks
             case "contract-relay-lines": RelayLines(); break;
             case "contract-relay-invite": RelayInvite(); break;
             case "contract-launch-scopes": LaunchScopesCheck(); break;
+            case "contract-phone-workspaces": PhoneWorkspaceCheck.Run(); break;
             case "contract-local-schedule-grant": LocalScheduleGrantCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-schedule-transfer": ScheduleTransferCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-menu-model": MenuModel(); break;

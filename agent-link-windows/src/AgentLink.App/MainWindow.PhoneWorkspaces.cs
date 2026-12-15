@@ -53,6 +53,7 @@ public partial class MainWindow
         };
         var refresh = LibraryButton("刷新", () => { notice = null; _ = RenderAsync(force: true); });
         var body = SetPage("手机工作区", "从本机 Agent 发现工作区，也可以添加文件夹。开启手机控制后，已配对的手机即可使用。", refresh, add);
+        body.Children.Add(LibraryButton("查看手机目录和 Bot 工作区申请", () => _ = ShowWorkspaceRequestsAsync()));
         if (notice is not null || data is null || catalog.Current.Errors.Length > 0)
             body.Children.Add(Text(notice ?? (data is null ? "暂时无法读取手机授权，请刷新重试。" : "部分 Agent 的本地索引暂不可用。"), 13, "LinkSecondary"));
         var toolbar = new DockPanel { Margin = new(0, 10, 0, 8) };

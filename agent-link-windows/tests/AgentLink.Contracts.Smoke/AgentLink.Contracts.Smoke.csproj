@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AgentLink.Host/DeviceScopeSync.cs" Link="DeviceScopeSync.cs"/>
     <ProjectReference Include="../../src/AgentLink.Contracts/AgentLink.Contracts.csproj"/>
     <Compile Include="../../src/AgentLink.Host/MemberLogoutFiles.cs" Link="MemberLogoutFiles.cs"/>
     <Compile Include="../../src/AgentLink.Host/LocalScheduleGrantRequests.cs" Link="LocalScheduleGrantRequests.cs"/>

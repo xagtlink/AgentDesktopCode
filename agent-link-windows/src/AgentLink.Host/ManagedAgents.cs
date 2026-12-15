@@ -258,12 +258,15 @@ internal sealed class ManagedAgents : IDisposable
 
     internal string IncludeWorkspace(string engine, string project)
     {
-        if (engine is not ("claude" or "codex" or "opencode")) throw new IOException("此 Agent 暂无可自动配置的 Windows Worker。");
+        if (engine is not ("claude" or "codex" or "opencode" or "claude-desktop" or "codex-desktop"))
+            throw new IOException("此 Agent 暂无可自动配置的 Windows Worker。");
         if (!Path.IsPathFullyQualified(project)) throw new IOException("工作区目录无效。");
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project));
         var matching = entries.FirstOrDefault(row => row.Enabled && row.Engine == engine &&
             string.Equals(Path.TrimEndingDirectorySeparator(row.Project), full, StringComparison.OrdinalIgnoreCase));
         if (matching is not null) return matching.Key;
+        if (engine is "claude-desktop" or "codex-desktop")
+            throw new IOException("请先在电脑上启用此目录的桌面 Agent。");
         return Add(engine, null, full, null, skipPermissions: false, workspaceOnly: true).Key;
     }
 

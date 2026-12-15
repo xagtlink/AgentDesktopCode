@@ -55,7 +55,7 @@ internal static class Program
     }
 }
 
-internal sealed class LinkHost : IDisposable
+internal sealed partial class LinkHost : IDisposable
 {
     private const string OwnerRoot = "/api/v2/personal-access/";
     private static string InstallRoot => Path.GetFullPath(AppContext.BaseDirectory);
@@ -180,6 +180,7 @@ internal sealed class LinkHost : IDisposable
 
     private async Task RunGatewayAsync(CancellationToken cancellation)
     {
+        lastDirectoryCatalog = null;
         var data = Path.Combine(LinkProtocol.Root, "gateway");
         Directory.CreateDirectory(data);
         var portsFile = Path.Combine(LinkProtocol.Root, "ports.json");
@@ -249,6 +250,7 @@ internal sealed class LinkHost : IDisposable
                 variables["DEVICE_GATEWAY_DAILY_ORIGIN"] = dailyOrigin;
         }
         variables["DEVICE_GATEWAY_DATA_DIR"] = data;
+        variables["DEVICE_GATEWAY_PHONE_GROUPS"] = phoneGroups.FileName;
         variables["DEVICE_GATEWAY_WINDOWS_CLOUD_ORIGIN"] = MemberOrigin.TrimEnd('/');
         variables["DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION"] = MemberCredentials.EnvFilePath;
         variables["DEVICE_GATEWAY_BIND"] = "::";
@@ -460,6 +462,7 @@ internal sealed class LinkHost : IDisposable
         var devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
         var workspaceCatalog = cap?["localSource"];
         var available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
+        RefreshPhoneGroups(workspaceCatalog, available, devices);
         foreach (var key in workspaceAccess.Pending.ToArray())
         {
             var agent = managed.List().FirstOrDefault(row => row.Key == key);
@@ -469,6 +472,7 @@ internal sealed class LinkHost : IDisposable
             workspaceAccess.SetPending(key, false);
         }
         var scopesSynced = await SyncWorkspaceAccessAsync(available, devices, cancellation);
+        if (scopesSynced && devices != null) await PublishPhoneGroupsAsync(cancellation);
         var requests = await OwnerAsync(HttpMethod.Get, "pairing-requests", null, cancellation) as JsonArray;
         var member = connector.GetSnapshot();
         var message = !enabled ? "手机连接已关闭" : scopesSynced ? "后台已就绪" : "手机授权同步暂未完成";
@@ -489,7 +493,7 @@ internal sealed class LinkHost : IDisposable
     {
         var selected = workspaceAccess.Read(devices);
         var synced = true;
-        foreach (var (deviceId, body) in DeviceScopeSync.Changes(selected, available, devices))
+        foreach (var (deviceId, body) in DeviceScopeSync.Changes(selected, available, devices, phoneGroups.Scopes))
         {
             try
             {
@@ -936,6 +940,10 @@ internal sealed class LinkHost : IDisposable
             if (request.Operation == "prepare-update") return await PrepareUpdateAsync(request.Id, cancellation);
             switch (request.Operation)
             {
+                case "phoneWorkspaceRequests":
+                    return await PhoneRequestsAsync(cancellation);
+                case "decidePhoneWorkspace":
+                    return await DecidePhoneWorkspaceAsync(request, cancellation);
                 case "handoffSigningKey":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "work-handoffs/signing-key", null, cancellation));
                 case "handoffPeers":

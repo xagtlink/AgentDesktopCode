@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 // Transient mailbox shared by the two listeners of a single gateway.
 // Durable groups and decisions belong to Link. Restart drops pending writes.
-type Row = { device:string, id:string, state:string, expires:number, request:Record<string,unknown> };
+type Row = { device:string, id:string, state:string, expires:number, request:Record<string,unknown>, waitForCatalog?:boolean };
 const catalogs = new WeakMap<object,Record<string,unknown>>();
 const boxes = new WeakMap<object, Map<string,Row>>();
 function box(key:object) {
@@ -22,7 +22,8 @@ export function workspacePhone(key:object, device:string, body?:unknown) {
   const clean = (s:unknown,n:number) => typeof s === 'string' && s.trim().length > 0 && s.length <= n && !/[\p{Cc}\p{Cf}]/u.test(s);
   if (!clean(requestId,80) || !clean(group,80) || !clean(name,80)
       || (operation!=='save' && operation!=='remove')
-      || !Array.isArray(paths) || !paths.length || paths.length>12 || !paths.every(p=>clean(p,1024) && p.startsWith('/'))
+      || !Array.isArray(paths) || !paths.length || paths.length>12 || !paths.every(p=>clean(p,1024) &&
+          (p.startsWith('/') || (process.platform === 'win32' && /^[a-z]:[\\/]/i.test(p))))
       || !Array.isArray(engines) || !engines.length || engines.length>4
       || !engines.every(e=>['claude','codex','claude-desktop','codex-desktop'].includes(e))
       || paths.length * engines.length>32) fail('INVALID_REQUEST',400);
@@ -38,12 +39,24 @@ export function workspaceOwner(key:object, body?:unknown) {
   if(body===undefined) return {requests:[...rows.values()].filter(r=>r.state==='PENDING')};
   if(isRecord(body) && isRecord(body.catalogs)) {
     catalogs.set(key,body.catalogs);
+    if (body.synced === true) {
+      for (const row of rows.values()) {
+        if (row.state !== 'SYNCING') continue;
+        const groups = body.catalogs[row.device];
+        const current = Array.isArray(groups) && groups.find(
+          item => isRecord(item) && item.group === row.request.group);
+        if (row.request.operation === 'remove' ? !current : current?.ready === true) {
+          row.state = 'APPLIED';
+        }
+      }
+    }
     return {ok:true};
   }
   if(!isRecord(body) || typeof body.device!=='string') fail('INVALID_REQUEST',400);
   const row=rows.get(body.device);
   if(!row || row.id!==body.id || row.state!=='PENDING') fail('NOT_FOUND',404);
   row.state=String(body.state);
+  if (body.waitForCatalog === true) row.waitForCatalog = true;
   return {ok:true};
 }
 

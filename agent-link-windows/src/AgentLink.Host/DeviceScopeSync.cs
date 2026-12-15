@@ -6,7 +6,8 @@ namespace AgentLink;
 internal static class DeviceScopeSync
 {
     internal static IEnumerable<(string DeviceId, object Body)> Changes(IReadOnlySet<LaunchScope> selected,
-        IReadOnlySet<LaunchScope> available, JsonArray? devices)
+        IReadOnlySet<LaunchScope> available, JsonArray? devices,
+        Func<string, IEnumerable<LaunchScope>>? privateScopes = null)
     {
         if (devices is null) yield break;
 
@@ -18,6 +19,8 @@ internal static class DeviceScopeSync
             var existing = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
             var wanted = selected.Where(available.Contains).ToHashSet();
             wanted.UnionWith(existing.Where(selected.Contains));
+            if (privateScopes != null)
+                wanted.UnionWith(privateScopes(id).Where(scope => available.Contains(scope) || existing.Contains(scope)));
             var actions = currentActions.Select(value => value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
             var changed = wanted.Count > 0 ? actions.Add("LAUNCH") : actions.Remove("LAUNCH");
             if (!changed && wanted.SetEquals(existing)) continue;

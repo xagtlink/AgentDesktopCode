@@ -311,6 +311,7 @@ public partial class MainWindow : Window
             notice = !reply.Ok ? reply.Error ?? "无法保存手机工作区授权。" : request.Operation switch
             {
                 "addPhoneWorkspace" => "工作区已添加。",
+                "decidePhoneWorkspace" => "已处理申请，手机权限将在同步后更新。",
                 "enableDiscoveredWorkspace" => "已加入手机控制，正在准备工作区。",
                 "cancelDiscoveredWorkspace" => reply.Data?["synced"]?.GetValue<bool>() == true ? "已关闭手机控制。" : "已关闭，后台正在重试同步。",
                 _ => reply.Data?["synced"]?.GetValue<bool>() == true ? "手机工作区授权已更新。" : "已保存，后台正在重试同步。",

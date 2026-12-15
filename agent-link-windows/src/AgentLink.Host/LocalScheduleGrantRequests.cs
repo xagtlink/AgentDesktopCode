@@ -40,6 +40,7 @@ internal static class LocalScheduleGrantRequests
         return new(true, Data: new JsonObject
         {
             ["revision"] = number,
+            ["followWorkspaces"] = grant["followWorkspaces"]?.GetValue<bool>() ?? false,
             ["launchScopes"] = selected.DeepClone(),
             ["allowedLaunchScopes"] = options,
         });
