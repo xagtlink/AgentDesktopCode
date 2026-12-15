@@ -14,7 +14,7 @@ internal partial class VpnRulesWindow : Window
     private readonly DirectPlan? plan;
     private readonly Site[] defaults;
     private readonly bool compared;
-    internal bool ReviewManaged { get; private set; }
+    internal DirectPlan? ReviewManaged { get; private set; }
     internal bool TestAgain { get; private set; }
     private VpnClient SelectedClient => (VpnClient)Clients.SelectedItem;
     private Site[] Sites => Enum.GetValues<Site>().Where(s =>
@@ -44,7 +44,9 @@ internal partial class VpnRulesWindow : Window
     {
         if (Clients.SelectedItem == null) return;
         var managed = SelectedClient.Managed;
-        RelayNode.IsEnabled = ServiceNode.IsEnabled = !managed;
+        bool Selectable(Site site) => !managed || CanReview && !plan!.Restore && plan.Sites.Contains(site);
+        RelayNode.IsEnabled = Selectable(Site.Relay);
+        ServiceNode.IsEnabled = Selectable(Site.Service);
         var sites = CanReview ? plan!.Sites : defaults;
         RelayNode.IsChecked = sites.Contains(Site.Relay);
         ServiceNode.IsChecked = sites.Contains(Site.Service);
@@ -94,10 +96,12 @@ internal partial class VpnRulesWindow : Window
             _ => (client.Name + T(" · 本机规则", " · Local rules"),
                 CanReview ? T("确认弹窗中的域名后，Link 会备份并重载当前规则。可能需要重新连接。",
                     "Review the domains before confirming. Link backs up changes and reloads the profile. Connections may restart.") :
+                    plan == null ? T("无法核对当前订阅和运行规则。请确认仅运行此客户端、已开启规则模式，然后返回重测。",
+                        "Could not verify the profile and active rules. Run only this client in Rule mode, then retest.") :
                     !compared ? T("点“返回并重测”比较直连和代理，再预览可用的优化方案。",
                         "Select Retest to compare direct and proxy connections before reviewing changes.") :
-                    T("仅运行这款客户端，启用规则模式并重新测试。确认有可优化的路径或已有备份后，才能应用或恢复。",
-                      "Run only this client in Rule mode and retest. A verified improvement or an existing backup is required."),
+                    T("未找到可应用的直连优化。请检查直连测速结果、当前出口和代理接管状态。",
+                      "No eligible direct route. Check the direct test, current exit and proxy coverage."),
                 T("恢复时请选择同一客户端和订阅，点“预览恢复”。", "Use Restore with the same client and subscription to undo."))
         };
     }
@@ -127,7 +131,11 @@ internal partial class VpnRulesWindow : Window
         if (Sites.Length == 0) return;
         if (client.Managed)
         {
-            if (CanReview) { ReviewManaged = true; Close(); }
+            if (CanReview)
+            {
+                ReviewManaged = plan! with { Sites = Sites };
+                Close();
+            }
             return;
         }
         try

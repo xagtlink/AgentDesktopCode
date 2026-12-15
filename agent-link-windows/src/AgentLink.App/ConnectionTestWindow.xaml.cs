@@ -326,12 +326,12 @@ internal partial class ConnectionTestWindow : Window
         var picker = new VpnRulesWindow(plan, detected, suggested, current.Count > 0 && comparisons.Count > 0 && currentVersion == comparisonVersion) { Owner = this };
         picker.ShowDialog();
         if (picker.TestAgain) await RetestAsync();
-        else if (picker.ReviewManaged) await ReviewAsync();
+        else if (picker.ReviewManaged is { } selected) await ReviewAsync(selected);
     }
 
-    private async Task ReviewAsync()
+    private async Task ReviewAsync(DirectPlan selected)
     {
-        if (plan is not { Sites.Length: > 0 } selected || changing || running != null) return;
+        if (selected.Sites.Length == 0 || changing || running != null) return;
         var title = selected.Client.Name + (selected.Restore
             ? T(" · 恢复原配置", " · Restore rules") : T(" · 为 Beta 域名启用直连", " · Use DIRECT for Beta domains"));
         var action = selected.Restore
@@ -360,6 +360,13 @@ internal partial class ConnectionTestWindow : Window
                 _ => T("配置有变动或当前无法更新，请重新检查。", "The profile changed or could not be updated. Review it again.")
             };
             MessageBox.Show(this, error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        else
+        {
+            var message = outcome == DirectOutcome.Applied
+                ? T("规则已应用，新测试连接已确认直连。原有长连接可能需要重新连接。", "Rules applied. New test connections are direct. Existing connections may need to reconnect.")
+                : T("已恢复原有规则。", "Original rules restored.");
+            MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         await RetestAsync();
     }

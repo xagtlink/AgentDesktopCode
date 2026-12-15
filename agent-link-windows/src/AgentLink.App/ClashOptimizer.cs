@@ -118,7 +118,7 @@ internal static class ClashOptimizer
             {
                 var api = ReadyAsync(token);
                 var checks = await Task.WhenAll(plan.Sites.Select(s => MeasureAsync(s, plan.Path, token)));
-                return await api && checks.All(r => r.Median is int ms && (plan.Before[(int)r.Site] is not int before
+                return await api && checks.All(r => r.Direct == true && r.Median is int ms && (plan.Before[(int)r.Site] is not int before
                     || ms < before || Similar(ms, before)));
             });
     }
@@ -137,7 +137,8 @@ internal static class ClashOptimizer
         var source = Load(plan.Client, backups);
         if (plan.Version != source.Version || plan.Restore != (source.Saved != null) || plan.Sites.Length == 0 ||
             (!plan.Restore && (!plan.Tun && !plan.HandlesProxy || plan.Path != (plan.Tun ? Route.Default : Route.Proxy))) ||
-            !plan.Sites.SequenceEqual(source.Saved?.Sites ?? Candidates(plan.Before, plan.Physical, plan.Tun, plan.HandlesProxy)))
+            !plan.Sites.SequenceEqual(source.Saved?.Sites ??
+                Candidates(plan.Before, plan.Physical, plan.Tun, plan.HandlesProxy).Where(plan.Sites.Contains)))
             return DirectOutcome.Changed;
 
         var overlay = plan.Restore ? source.Saved!.Original : WithRules(source.Overlay, plan.Sites);

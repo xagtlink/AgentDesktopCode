@@ -10,6 +10,16 @@ static void Check(bool ok)
     if (!ok) throw new Exception("Connection probe assertion failed");
 }
 
+if (args is ["--profile-check"])
+{
+    var client = ClashClient.Running() ?? throw new InvalidOperationException();
+    using var controller = new ClashController(client);
+    await controller.CheckAsync(ClashProfile.Read(client.Paths().Runtime), CancellationToken.None);
+    Console.WriteLine("Profile and controller match.");
+    var testPlan = ClashOptimizer.Inspect(client, client.BackupDirectory, []);
+    Console.WriteLine("Overlay readable. Restore: " + testPlan.Restore);
+    return;
+}
 if (args is ["--live"])
 {
     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -42,6 +52,14 @@ if (args is ["--live"])
     Console.WriteLine(plan == null ? "No compatible profile." :
         $"Would restore={plan.Restore} active={plan.Active} rules={plan.Preview}");
     return;
+}
+
+using (var domain = JsonDocument.Parse("""[{"type":"DomainSuffix","payload":"xn--fsqu00a.example","proxy":"Demo"}]"""))
+{
+    Check(ClashController.SameRules(["DOMAIN-SUFFIX,例子.example,Demo"], domain.RootElement));
+    Check(!ClashController.SameRules(["DOMAIN-SUFFIX,例子.example,Other"], domain.RootElement));
+    Check(!ClashController.SameRules(["DOMAIN-SUFFIX,例子.test,Demo"], domain.RootElement));
+    Check(!ClashController.SameRules(["DOMAIN,例子.example,Demo"], domain.RootElement));
 }
 
 var hk = new Result(Site.Relay, Route.Default, Failure.None, 200, [70, 420, 80]);
@@ -209,6 +227,12 @@ static async Task CheckVerge(Result hk, Result de)
         Check(ClashOptimizer.Inspect(new(ClashKind.Verge, dir), store, proxy, false, true)
             is { Sites.Length: 2, Path: Route.Proxy });
         Check(!plan.Restore && plan.Sites.Length == 2);
+        var onlyRelay = plan with { Sites = [Site.Relay] };
+        Check(await Change(onlyRelay) == DirectOutcome.Applied);
+        Check(Plan() is { Restore: true, Active: true, Sites: [Site.Relay] });
+        Check(!File.ReadAllText(gate).Contains(ClashProfile.Rule(Site.Service)));
+        Check(await Change(Plan()) == DirectOutcome.Restored && File.ReadAllText(gate) == runtime);
+        Check(await Change(plan with { Sites = [Site.Relay, Site.Relay] }) == DirectOutcome.Changed);
         File.AppendAllText(gate, "# later\n");
         Check(await Change(plan) == DirectOutcome.Changed);
         File.WriteAllText(gate, runtime);

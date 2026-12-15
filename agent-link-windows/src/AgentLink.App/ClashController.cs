@@ -131,6 +131,20 @@ internal sealed class ClashController : IDisposable
             && live.GetProperty("proxy").GetString() == match.Groups[3].Value;
     }
 
+    // Mihomo converts IDNs to ASCII when compiling domain rules. Compare
+    // those payloads only. Rule order, rule kind and proxy still have to match.
+    private static bool SamePayload(string kind, string file, string? live)
+    {
+        if (string.Equals(file, live, StringComparison.OrdinalIgnoreCase)) return true;
+        if (kind is not ("DOMAIN" or "DOMAINSUFFIX") || file.All(char.IsAscii)) return false;
+        try
+        {
+            var ascii = new System.Globalization.IdnMapping().GetAscii(file);
+            return string.Equals(ascii, live, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException) { return false; }
+    }
+
     internal static bool SameRules(string[] file, JsonElement live)
     {
         if (file.Length != live.GetArrayLength()) return false;
@@ -148,7 +162,7 @@ internal sealed class ClashController : IDisposable
             if (kind == "IPCIDR6") kind = "IPCIDR";
             int proxyIndex = kind == "MATCH" ? 1 : 2;
             if (fields.Length <= proxyIndex || !string.Equals(rule.GetProperty("type").GetString(), kind, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(rule.GetProperty("payload").GetString(), kind == "MATCH" ? "" : fields[1], StringComparison.OrdinalIgnoreCase)
+                !SamePayload(kind, kind == "MATCH" ? "" : fields[1], rule.GetProperty("payload").GetString())
                 || rule.GetProperty("proxy").GetString() != fields[proxyIndex]) return false;
         }
         return true;
