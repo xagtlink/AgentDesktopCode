@@ -110,6 +110,7 @@ export interface LaunchScope {
 }
 
 export interface LocalScheduleGrant {
+  followWorkspaces?: boolean;
   revision: number;
   launchScopes: LaunchScope[];
 }

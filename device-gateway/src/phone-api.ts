@@ -621,7 +621,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     capabilities.manageExecutionPolicy = actions.has('POLICY');
     capabilities.localTasks = ctx.localTasks !== undefined;
     capabilities.launch = ctx.localTasks !== undefined && actions.has('LAUNCH');
-    if (ctx.localSchedules) capabilities.localSchedules = ctx.localSchedules.hasPhoneGrant(device.id);
+    if (ctx.localSchedules) {
+      const targets = ctx.localSchedules.phoneTargets(device.id);
+      capabilities.localSchedules = targets.length > 0;
+      view.localScheduleTargets = targets;
+    }
     capabilities.create = ctx.agentSessions !== undefined && actions.has('CREATE');
     capabilities.sessionModelSelection = ctx.agentSessions !== undefined
       && (actions.has('CREATE') || (device.sessions ?? []).length > 0);

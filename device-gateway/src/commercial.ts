@@ -39,6 +39,11 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
         || /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}\/(?:references|review-answer)$/.test(req.path))) return false;
     if (req.method === 'PUT' && /^\/personal\/v1\/bot-tasks\/[a-f0-9]{64}(?:\/(?:category|review-owner))?$/.test(req.path)) return false;
     const id = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
+    // Local schedules require a live phone grant and target checks in LocalSchedules.
+    // The relay still enforces the ticket and metering for transport.
+    if (req.method === 'POST' && (req.path === '/personal/v1/local-schedules'
+        || /^\/personal\/v1\/local-schedules\/local-sched-[a-f0-9]{64}\/remove$/.test(req.path))) return false;
+    if (req.method === 'PUT' && /^\/personal\/v1\/local-schedules\/local-sched-[a-f0-9]{64}$/.test(req.path)) return false;
     // Scoped PTYs still pass through LocalTaskAccess.authorizeLaunch and
     // the device/workspace principal check, including over a metered relay.
     if (req.method === 'POST' && new RegExp(`^/personal/v1/local-tasks/${id}/terminals(?:/${id}/(?:input|resize|close))?$`).test(req.path)) {

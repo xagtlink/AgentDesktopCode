@@ -231,7 +231,11 @@ it('enforces explicit per-phone schedule grants through native dispatch and rece
     built!.store.put('device', second.id, { ...beforeDowngrade, revision: beforeDowngrade.revision + 1 });
     expect((await phoneCall('GET', '/host', second.token)).body.capabilities).toMatchObject({ localSchedules: false });
     expect((await ownerCall('GET', grantPath(second))).body).toEqual({ revision: 1, launchScopes: [] });
-    expect((await putGrant(second, 1)).status).toBe(200);
+    const followed = await ownerCall('PUT', grantPath(second), {
+      expectedRevision: 1, followWorkspaces: true, launchScopes: [],
+    });
+    expect(followed.body).toMatchObject({ followWorkspaces: true, launchScopes: [target] });
+    expect((await phoneCall('GET', '/host', second.token)).body.localScheduleTargets).toEqual([target]);
     expect((await phoneCall('PUT', secondPath, second.token, { expectedRevision: 2, paused: false })).status).toBe(200);
     // Exercise desktop owner commands against the same running gateway as both phones.
     const access = await ownerCall('GET', '/agent-access');
@@ -244,6 +248,12 @@ it('enforces explicit per-phone schedule grants through native dispatch and rece
     expect((await phoneCall('POST', preflightPath, second.token, choice)).status).toBe(403);
     expect((await phoneCall('POST', preflightPath, first.token, choice)).status).toBe(200);
     expect((await phoneCall('GET', rulePath, second.token)).status).toBe(403);
+    expect((await ownerCall('GET', grantPath(second))).body).toMatchObject({ followWorkspaces: true, launchScopes: [] });
+    const reenable = { ...control, enabled: true, expectedGrantRevision: String(Number(control.expectedGrantRevision) + 1) };
+    expect((await ownerCall('PUT', `/devices/${second.id}/agent-control`, reenable)).status).toBe(200);
+    expect((await phoneCall('GET', '/host', second.token)).body.localScheduleTargets).toEqual([target]);
+    expect((await putGrant(second, 2, [])).status).toBe(200);
+    expect((await phoneCall('GET', '/host', second.token)).body.localScheduleTargets).toEqual([]);
     expect((await ownerCall('DELETE', `/devices/${second.id}`)).status).toBe(204);
     now += 300_000;
     await scheduler().tick();

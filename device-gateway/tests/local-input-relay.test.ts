@@ -80,3 +80,32 @@ it('forwards the original PTY scope over relay and respects the local authorizat
   expect(await handlePhoneRoute(ctx, req)).toMatchObject({status:200, body:{terminalId:'pty-1'}});
   expect(calls).toBe(2);
 });
+
+it('keeps relay schedule writes scoped to local mode and the paired scheduler', async () => {
+  const root = '/personal/v1/local-schedules';
+  const rule = root + '/local-sched-' + 'a'.repeat(64);
+  for (const [method, path] of [['POST',root], ['PUT',rule], ['POST',rule+'/remove']] as const) {
+    expect(requiresCommercialAccess({method,path},true)).toBe(false);
+    expect(requiresCommercialAccess({method,path},false)).toBe(true);
+  }
+  for (const path of [root+'/', rule, rule+'/other', rule+'/remove/extra', root+'/invalid/remove']) {
+    expect(requiresCommercialAccess({method:'POST',path},true)).toBe(true);
+  }
+  let checked = false;
+  const ctx = {
+    config:{localCliOnly:true},
+    auth:{authenticate:async()=>({id:'phone',actions:['OBSERVE']})},
+    commercial:{authorize:async()=>fail('CONTROL_AUTHORIZATION_REQUIRED',403)},
+    localSchedules:{create:async (_body:unknown,device:string)=>{
+      checked = device === 'phone';
+      fail('SCHEDULE_GRANT_REQUIRED',403);
+    }},
+  } as unknown as GatewayContext;
+  const result = await handlePhoneRoute(ctx, {
+    method:'POST', path:root, relayIngress:true, accessToken:'phone', authorizationCount:1,
+    authorization:'Bearer phone', idempotencyKeyCount:1, idempotencyKey:'request-1',
+    clientIp:'127.0.0.1', query:new URLSearchParams(), rawQuery:null, body:{}, rawBody:Buffer.from('{}'),
+  });
+  expect(result).toMatchObject({status:403, body:{code:'SCHEDULE_GRANT_REQUIRED'}});
+  expect(checked).toBe(true);
+});

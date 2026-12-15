@@ -249,6 +249,10 @@ export class LocalSchedules {
     return access.grant;
   }
 
+  phoneTargets(deviceId: string): LaunchScope[] {
+    return this.phoneGrant(deviceId)?.grant.launchScopes ?? [];
+  }
+
   hasPhoneGrant(deviceId: string): boolean {
     return this.phoneGrant(deviceId) !== undefined;
   }

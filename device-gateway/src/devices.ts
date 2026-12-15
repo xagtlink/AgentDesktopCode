@@ -863,26 +863,33 @@ export class Devices {
     if (!device) fail('NOT_FOUND', 404);
     const grant = device.localScheduleGrant;
     return { revision: grant?.revision ?? 0,
+      ...(grant?.deviceRevision === device.revision && grant.followWorkspaces && { followWorkspaces: true }),
       launchScopes: grant?.deviceRevision === device.revision ? grant.launchScopes : [] };
   }
 
   setLocalScheduleGrant(deviceId: string, value: Json): LocalScheduleGrant {
-    const body = exact(value, 'expectedRevision', 'launchScopes');
+    const body = exact(value, 'expectedRevision', 'launchScopes', 'followWorkspaces');
+    const follows = body.followWorkspaces === true;
+    if (body.followWorkspaces !== undefined && typeof body.followWorkspaces !== 'boolean') fail('INVALID_REQUEST', 400);
     const revision = body.expectedRevision;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) fail('INVALID_REQUEST', 400);
     if (!Array.isArray(body.launchScopes) || body.launchScopes.length > SCOPE_RESOURCE_LIMIT
         || !body.launchScopes.every(validLaunchScope)) fail('INVALID_SCOPE', 400);
-    const launchScopes = checkedLaunchScopes(body.launchScopes);
+    const selected = checkedLaunchScopes(body.launchScopes);
+    if (follows && selected.length) fail('INVALID_SCOPE', 400);
     return this.store.transaction(() => {
       const current = this.localScheduleGrant(deviceId);
       if (current.revision !== revision) fail('REVISION_CONFLICT', 409);
       const device = this.activeDevice(deviceId);
+      const launchScopes = follows
+        ? (device.actions?.includes('LAUNCH') ? (device.launchScopes ?? []).filter(t => t.engineId !== 'macos' && permitsLaunchTarget(device, t)) : [])
+        : selected;
       if (launchScopes.some(target => target.engineId === 'macos'
           || !device.actions?.includes('LAUNCH') || !permitsLaunchTarget(device, target))) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
-      if (JSON.stringify(launchScopes) === JSON.stringify(current.launchScopes)) return current;
-      const grant = { revision: revision + 1, launchScopes };
+      if (follows === !!current.followWorkspaces && JSON.stringify(launchScopes) === JSON.stringify(current.launchScopes)) return current;
+      const grant = { revision: revision + 1, launchScopes, ...(follows && { followWorkspaces: true }) };
       device.localScheduleGrant = { ...grant, deviceRevision: device.revision };
       this.putScope('device', deviceId, device);
       return grant;
@@ -1189,10 +1196,15 @@ export class Devices {
     // A previous binary can update device scope without understanding this grant.
     // Leave any untracked revision unusable until the owner explicitly regrants.
     if (grant?.deviceRevision === device.revision) {
-      const launchScopes = device.state === 'ACTIVE' && device.actions?.includes('LAUNCH')
-        ? grant.launchScopes.filter(target => permitsLaunchTarget({ launchScopes: device.launchScopes }, target)) : [];
+      const follows = grant.followWorkspaces && device.state === 'ACTIVE';
+      const allowed = device.state === 'ACTIVE' && device.actions?.includes('LAUNCH')
+        ? (device.launchScopes ?? []).filter(scope => scope.engineId !== 'macos') : [];
+      const launchScopes = follows ? allowed.filter(t => permitsLaunchTarget(device, t)) : grant.launchScopes.filter(target =>
+        permitsLaunchTarget({ launchScopes: allowed }, target));
+      // Phone-wide rules still check the live target on every trigger.
+      const narrowed = !follows && launchScopes.length !== grant.launchScopes.length;
       device.localScheduleGrant = { launchScopes, deviceRevision: device.revision + 1,
-        revision: grant.revision + Number(launchScopes.length !== grant.launchScopes.length) };
+        ...(follows && { followWorkspaces: true }), revision: grant.revision + Number(narrowed) };
     }
     device.revision++;
   }
