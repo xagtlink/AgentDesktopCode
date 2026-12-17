@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 if (
   !process.env.QA_ENGINE ||
   process.env.PATH !== process.env.HOME ||
@@ -54,20 +55,49 @@ record('user', prompt);
 if (action === 'FAIL') process.exitCode = 1;
 else if (action === 'STOP') setTimeout(() => process.exit(1), 30000);
 else {
+  const partial = engine + '/SIDE/';
+  // Let the phone API observe the draft before completing the provider turn.
+  const pause = async () => {
+    const gate = join(home, 'finish-' + engine);
+    for (let i = 0; i < 400; ++i) {
+      if (existsSync(gate)) return;
+      await delay(10);
+    }
+    throw Error('No partial answer observed');
+  };
   record('assistant', text);
   if (!codex) {
     emit({ type: 'system', subtype: 'init', session_id: sessionId, model });
+    if (action === 'SIDE') {
+      emit({
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: partial },
+        },
+      });
+      await pause();
+    }
     emit({ type: 'assistant', message: { model, content: [{ type: 'text', text }] } });
     emit({ type: 'result', subtype: 'success', session_id: sessionId, result: text });
   } else if (desktop) {
     emit({ type: 'init', session_id: sessionId });
     emit({ type: 'queued' });
     emit({ type: 'turn_started' });
-    emit({ type: 'delta', text });
+    if (action === 'SIDE') {
+      emit({ type: 'delta', text: partial });
+      await pause();
+      emit({ type: 'delta', text: text.slice(partial.length) });
+    } else emit({ type: 'delta', text });
     emit({ type: 'result', subtype: 'success', session_id: sessionId, result: text });
   } else {
     emit({ type: 'thread.started', thread_id: sessionId });
-    emit({ type: 'item.completed', item: { type: 'agent_message', text } });
+    if (action === 'SIDE') {
+      emit({ type: 'item.updated', item: { type: 'agent_message', id: 'side', text: partial } });
+      await pause();
+      emit({ type: 'item.completed', item: { type: 'agent_message', id: 'side', text } });
+    } else emit({ type: 'item.completed', item: { type: 'agent_message', text } });
     emit({ type: 'turn.completed' });
   }
 }

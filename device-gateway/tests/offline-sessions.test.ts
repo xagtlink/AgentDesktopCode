@@ -287,8 +287,10 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       if (engineId === 'claude-desktop') {
         // Claude.app registers an otherwise indistinguishable CLI transcript.
         const directory = join(root, 'Library/Application Support/Claude/claude-code-sessions/test/offline');
-        writeFileSync(join(directory, 'local_' + sessionId + '.json'),
-          JSON.stringify({ cliSessionId: sessionId, cwd: join(root, 'work'), lastActivityAt: Date.now() }));
+        writeFileSync(
+          join(directory, 'local_' + sessionId + '.json'),
+          JSON.stringify({ cliSessionId: sessionId, cwd: join(root, 'work'), lastActivityAt: Date.now() }),
+        );
       }
       const page = await ok(
         path + '/history/sessions/' + sessionId + '?engine=' + engineId + '&limit=20&continuation=1',
@@ -351,7 +353,19 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       engine: engineId,
       ...selection(engineId),
     });
-    const answer = await finished(path + '/history/questions/' + question.result.questionId);
+    const questionId = question.result.questionId;
+    await expect
+      .poll(
+        async () => {
+          const page = await ok(path + '/history/questions?sessionId=' + sessionId);
+          return page.items.find((q: Json) => q.questionId === questionId);
+        },
+        { timeout: 3000, interval: 40 },
+      )
+      .toMatchObject({ state: 'RUNNING', progress: engineId + '/SIDE/' });
+    writeFileSync(join(root, 'finish-' + engineId), '');
+    const answer = await finished(path + '/history/questions/' + questionId);
+    expect(answer.progress).toBeUndefined();
     expect(answer.answer).toBe(engineId + '/SIDE/' + marker);
     expect((await ok(history)).items).toEqual(prior);
   });
