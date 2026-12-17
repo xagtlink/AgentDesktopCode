@@ -347,6 +347,7 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       requestKey: key(),
       sessionId,
       question: 'QA_SIDE',
+      questionTarget: scopes.find(s=>s.engineId===engineId),
       engine: engineId,
       ...selection(engineId),
     });
@@ -391,6 +392,16 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
     ] as const) {
       const rejected = await call(path + '/tasks', { ...body, ...change, requestKey: key() });
       expect(rejected).toMatchObject({ status: 200, body: { state: 'REJECTED', code } });
+    }
+    const scope=scopes.find(s=>s.engineId===engineId)!;
+    const question={sessionId,engine:engineId,question:'QA_SIDE',requestKey:key()};
+    for(const [fields,status] of [
+      [{questionTarget:{...scope,root}},400],
+      [{resolvedQuestionWorkspace:{...scope,root}},400],
+      [{questionTarget:{...scope,projectId:'ungranted'}},403],
+      [{questionTarget:{...scope,engineId:'claude'}},409],
+    ] as const) {
+      expect((await call(path+'/history/questions',{...question,...fields})).status).toBe(status);
     }
     const other = pair();
     expect((await call(path + '/tasks', body, other)).status).toBe(403);

@@ -1749,3 +1749,49 @@ it('reserves workspace edits and grants for the owner even for paired phones', a
   const pending = await handleOwnerRoute(ctx, ownerReq('GET', '/api/v2/personal-access/workspace-groups'), creds);
   expect(pending.body).toMatchObject({requests: []});
 });
+
+it('allows only device-specific delegated groups and keeps the owner in charge of launch scopes',async()=>{
+  const fs=await import('node:fs');
+  const {join}=await import('node:path');
+  const folder=fs.realpathSync(fs.mkdtempSync(join((await import('node:os')).tmpdir(),'groups-')));
+  const original=process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+  const file=join(folder,'groups.json');
+  try {
+    const ctx=fakeCtx();
+    process.env.DEVICE_GATEWAY_PHONE_GROUPS=file;
+    const path='/personal/v1/workspace-groups';
+    const root=join(folder,'code');
+    const project=join(root,'DailyServer');
+    fs.mkdirSync(project,{recursive:true});
+    const policy=[{path:root,engines:['codex'],exclude:[],system:false,create:false}];
+    const request=(fields:JsonObject)=>handlePhoneRoute(ctx,jsonReq('POST',path,fields,authed()));
+    const search={operation:'browse',query:'Daily'};
+    fs.writeFileSync(file+'.roots.json',JSON.stringify({other:policy}));
+    expect((await request(search)).status).toBe(403);
+    fs.writeFileSync(file+'.roots.json',JSON.stringify({'dev-1':policy}));
+    expect((await request(search)).body).toMatchObject({items:[{path:project}]});
+    const oldActions=ctx.device.actions, oldScopes=ctx.device.launchScopes;
+    ctx.device.actions=['OBSERVE'];
+    ctx.device.launchScopes=[];
+    expect((await request(search)).status).toBe(403);
+    ctx.device.actions=['OBSERVE','INTERACT'];
+    expect((await request(search)).body).toMatchObject({items:[{path:project}]});
+    ctx.device.actions=oldActions;
+    ctx.device.launchScopes=oldScopes;
+    expect((await request({operation:'mkdir',path:root,name:'extra'})).status).toBe(403);
+    const save={operation:'save',paths:[project],name:'Daily',engines:['codex'],requestId:'r',group:'g'};
+    expect((await request({...save,paths:[folder]})).status).toBe(403);
+    expect((await request({...save,engines:['claude']})).status).toBe(403);
+    expect((await request(save)).body).toMatchObject({state:'PENDING'});
+    expect(ctx.device.launchScopes).toEqual(makeDevice().launchScopes);
+    const pending=await handleOwnerRoute(ctx,ownerReq('GET','/api/v2/personal-access/workspace-groups'),creds);
+    expect(pending.body).toMatchObject({requests:[{delegated:true,request:save}]});
+    fs.unlinkSync(file+'.roots.json');
+    const revoked=await handleOwnerRoute(ctx,ownerReq('GET','/api/v2/personal-access/workspace-groups'),creds);
+    expect(revoked.body).toMatchObject({requests:[]});
+  } finally {
+    if(original===undefined) delete process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+    else process.env.DEVICE_GATEWAY_PHONE_GROUPS=original;
+    fs.rmSync(folder,{recursive:true,force:true});
+  }
+});

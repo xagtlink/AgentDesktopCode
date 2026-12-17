@@ -1,4 +1,5 @@
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
+import { privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 /**
@@ -235,6 +236,9 @@ function validateNativeWorkSpec(spec: unknown): void {
 export class LocalTaskAccess {
   controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
   botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
+  // Only list snapshots, never messages or continuation handles. A hit still
+  // requires a live worker identity and the same authenticated grant revision.
+  private readonly historyPages = new Map<string,{until:number, page:Json}>();
   private readonly flights = new Set<string>();
   private namespaceCache: string | undefined;
   /** Resolved storeId → connectionId routing table; rebuilt opportunistically. */
@@ -495,9 +499,33 @@ export class LocalTaskAccess {
     return LocalTaskAccess.fields(value, ['id', 'displayName', 'bundleID', 'windowTitle', 'allowedActions', 'allowedElementIdentifiers']);
   }
 
+  // The phone supplies identifiers only. Resolve the working directory from
+  // a live, authorized worker, never from user text or a stale directory list.
+  private async questionWorkspace(token:string, source:string, payload:Json, revision:number):Promise<Json> {
+    const target = exact(payload.questionTarget,'backendStoreId','projectId','engineId');
+    const backend=text(target,'backendStoreId'), project=text(target,'projectId'), engine=text(target,'engineId');
+    id(backend); id(project); id(engine);
+    if (engine!==payload.engine && engine.replace(/-desktop$/,'')!==payload.engine)
+      fail('LOCAL_BINDING_MISMATCH',409);
+    await this.auth.authorizeLaunch(token,backend,project,engine);
+    const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
+    if(info.available===false || info.projectId!==project || info.engineId!==engine || typeof info.workspaceRoot!=='string'
+       || !isAbsolute(info.workspaceRoot)) fail('LOCAL_BINDING_MISMATCH',409);
+    const identity=this.ok(await this.source(source,'GET','/identity'));
+    if(identity.questionWorkspaceVersion!==1) fail('LOCAL_SOURCE_UPGRADE_REQUIRED',409);
+    if((await this.auth.authenticate(token)).revision!==revision) fail('GRANT_REVISION_CONFLICT',409);
+    return {...target,root:info.workspaceRoot,isolated:info.isolatedPhoneWorkspace===true};
+  }
+
   private preflightView(value: Json, project: string, engine: string): Json {
     const out = this.visible(value);
-    if (engine !== 'macos') return out;
+    if (engine !== 'macos') {
+      if (privateWorkspaceIds().has(project)) {
+        const roots=typeof value.workspaceRoot==='string' ? [value.workspaceRoot] : [];
+        return {...out,workspaces:roots,botWorkspaces:roots};
+      }
+      return out;
+    }
     if (value.engineId !== engine || value.projectId !== project || value.profileId !== 'MAC_MANAGED'
         || !isPresentNull(value, 'profileHome')
         || typeof value.loadsUserExtensions !== 'boolean' || value.loadsUserExtensions === true
@@ -969,6 +997,12 @@ export class LocalTaskAccess {
       }
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
       const suffix = params.toString();
+      const pageKey = historyPage ? JSON.stringify([d.id,d.revision,backend,binding.connectionId,suffix]) : undefined;
+      const cached = pageKey ? this.historyPages.get(pageKey) : undefined;
+      if (cached && cached.until > Date.now()) {
+        if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT',409);
+        return {status:200,body:structuredClone(cached.page)};
+      }
       const out = this.ok(await this.source(backend, 'GET', route + (suffix ? '?' + suffix : '')));
       if (historyTranscript && (out.schemaVersion !== 'worker-vendor-transcript/1'
           || out.sessionId !== p[3] || out.engine !== engine)) {
@@ -1004,7 +1038,12 @@ export class LocalTaskAccess {
             ...(count(usage.windowTokens) ? { windowTokens: usage.windowTokens } : {}) } } : {}) } };
       }
       const {continuation: _ignored, ...history} = out;
-      return { status: 200, body: { ...history, backendStoreId: backend } };
+      const page = { ...history, backendStoreId: backend };
+      if (pageKey && Array.isArray(history.items) && Buffer.byteLength(JSON.stringify(page)) <= 256_000) {
+        if (this.historyPages.size >= 64) this.historyPages.delete(this.historyPages.keys().next().value!);
+        this.historyPages.set(pageKey,{until:Date.now()+1500,page:structuredClone(page)});
+      }
+      return { status: 200, body: page };
     }
 
     // Discovered-session signals: pause/resume/stop the live CLI process
@@ -1061,7 +1100,7 @@ export class LocalTaskAccess {
       if (method === 'POST' && p.length === 3) {
         const stopping = isRecord(body) && 'stopAttemptId' in body;
         const parsed = stopping ? exact(body, 'requestKey', 'sessionId', 'stopAttemptId')
-          : exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort', 'parentQuestionId');
+          : exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort', 'parentQuestionId', 'questionTarget');
         if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
         const sessionId = text(parsed, 'sessionId');
         id(sessionId);
@@ -1083,6 +1122,7 @@ export class LocalTaskAccess {
           if ('model' in parsed) text(parsed, 'model');
           if ('effort' in parsed) text(parsed, 'effort');
         }
+        if ('questionTarget' in parsed) parsed.resolvedQuestionWorkspace = await this.questionWorkspace(token,backend,parsed,d.revision);
         const out = this.ok(await this.source(backend, 'POST', '/history/questions', parsed, key ?? undefined));
         return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
       }
@@ -1986,6 +2026,11 @@ export class LocalTaskAccess {
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
     let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+    if (typeof parsed.cwd==='string' && privateWorkspaceIds().has(project)) {
+      const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
+      if (info.projectId!==project || info.engineId!==engine || parsed.cwd!==info.workspaceRoot)
+        fail('DEVICE_SCOPE_DENIED',403);
+    }
     if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(device, parsed.adoptEngine)) fail('DEVICE_SCOPE_DENIED', 403);
     const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
       ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
@@ -2314,7 +2359,7 @@ export class LocalTaskAccess {
     const parsed = exact(rest,
       ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys', 'accessMode']
         : response ? ['requestKey', 'response', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']
-        : question ? ['requestKey', 'question', 'engine', 'parentQuestionId', 'stopAttemptId']
+        : question ? ['requestKey', 'question', 'engine', 'parentQuestionId', 'stopAttemptId', 'questionTarget']
         : ['requestKey', 'kind', 'content', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']));
     if (isRecord(body) && !stop && !response) {
       // model/effort pass on both messages and side questions (the worker or
@@ -2419,6 +2464,10 @@ export class LocalTaskAccess {
     let device = await this.auth.authorizeLocal(token, backend, task, action);
     const fingerprint = `${LocalTaskAccess.digest(parsed)}:${operation}:${response ? p[4] : ''}`;
     const mappedBody = deepCopy(parsed);
+    if (question && 'questionTarget' in parsed) {
+      if ('stopAttemptId' in parsed) fail('INVALID_REQUEST',400);
+      mappedBody.resolvedQuestionWorkspace = await this.questionWorkspace(token,backend,parsed,device.revision);
+    }
     let materialProject: string | undefined;
     let materialRevision = device.revision;
     let botToolResponse = false;
@@ -2431,8 +2480,11 @@ export class LocalTaskAccess {
       }
       const facts = this.ok(await this.source(backend, 'GET', `/tasks/${task}`));
       if (facts.taskId !== task) fail('LOCAL_BINDING_MISMATCH', 409);
-      // A question never steers: it carries no target pins and needs no
-      // session capability — existence of the task + INTERACT action suffice.
+      // Use the facts already fetched for this mutation, including tasks created
+      // before delegated folders existed. A stop must still work after revocation.
+      if (operation !== 'STOP' && !('stopAttemptId' in parsed) &&
+          typeof facts.projectId === 'string' && typeof facts.engineId === 'string' &&
+          !workspaceAllowed(device.id,backend,facts.projectId,facts.engineId)) fail('DEVICE_SCOPE_DENIED',403);
       if (!question) for (const field of ['generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']) {
         const sourceField = field === 'targetCommandId' ? 'currentCommandId' : field;
         const bodyValue = field in parsed && parsed[field] !== null ? asText(parsed[field]) : null;

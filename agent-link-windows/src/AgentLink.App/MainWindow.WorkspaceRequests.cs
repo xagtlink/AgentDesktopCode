@@ -47,8 +47,59 @@ public partial class MainWindow
             await SetScopeAsync(new("decidePhoneWorkspace", device, args));
         }
 
+        foreach (var device in phones.Keys)
+        {
+            ShowDetails(device,"授权后，此手机可在指定目录下搜索、添加工作区和执行读写任务。");
+            if (data["roots"]?[device] is JsonArray roots)
+            {
+                foreach (var root in roots.OfType<JsonObject>())
+                {
+                    var path = (string)root["path"]!;
+                    list.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap });
+                    list.Children.Add(LibraryButton("移除目录授权", async () => {
+                        dialog.Close();
+                        await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject { ["path"]=path, ["remove"]=true }));
+                    }));
+                }
+            }
+            var codex = new CheckBox { Content="Codex CLI", IsChecked=true };
+            var claude = new CheckBox { Content="Claude CLI" };
+            var browseOnly = new CheckBox { Content="仅浏览目录，不允许添加工作区" };
+            var create = new CheckBox { Content="允许新建子目录" };
+            var exclude = new TextBox { ToolTip="排除目录名，英文逗号分隔" };
+            list.Children.Add(codex);
+            list.Children.Add(claude);
+            var codexDesktop = new CheckBox { Content="Codex Desktop" };
+            var claudeDesktop = new CheckBox { Content="Claude Desktop" };
+            list.Children.Add(codexDesktop);
+            list.Children.Add(claudeDesktop);
+            list.Children.Add(browseOnly);
+            list.Children.Add(create);
+            list.Children.Add(SectionLabel("排除目录名，英文逗号分隔"));
+            list.Children.Add(exclude);
+            async void AddRoot(bool system)
+            {
+                var picker = new Microsoft.Win32.OpenFolderDialog();
+                if (!system && picker.ShowDialog(dialog) != true) return;
+                var engines = new JsonArray();
+                if (codex.IsChecked==true) engines.Add("codex");
+                if (claude.IsChecked==true) engines.Add("claude");
+                if (codexDesktop.IsChecked==true) engines.Add("codex-desktop");
+                if (claudeDesktop.IsChecked==true) engines.Add("claude-desktop");
+                if (engines.Count==0 && browseOnly.IsChecked!=true) return;
+                dialog.Close();
+                await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject {
+                    ["system"]=system, ["path"]=system?"":picker.FolderName, ["engines"]=engines,
+                    ["browseOnly"]=browseOnly.IsChecked==true, ["create"]=create.IsChecked==true, ["exclude"]=exclude.Text
+                }));
+            }
+            list.Children.Add(LibraryButton("授权顶层目录…",()=>AddRoot(false)));
+            list.Children.Add(LibraryButton("添加默认工作区",()=>AddRoot(true)));
+        }
+
         foreach (var item in data["directories"]!.AsArray().OfType<JsonObject>())
         {
+            if ((bool?)item["delegated"] == true) continue;
             var device = (string)item["device"]!;
             var id = (string)item["id"]!;
             var request = item["request"]!;

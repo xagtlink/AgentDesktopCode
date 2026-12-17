@@ -1,10 +1,11 @@
+import { approved } from './phone-directories.js';
 import { readFileSync } from 'node:fs';
 import { fail, isRecord } from './protocol.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 // Transient mailbox shared by the two listeners of a single gateway.
 // Durable groups and decisions belong to Link. Restart drops pending writes.
-type Row = { device:string, id:string, state:string, expires:number, request:Record<string,unknown>, waitForCatalog?:boolean };
+type Row = { delegated?:boolean, device:string, id:string, state:string, expires:number, request:Record<string,unknown>, waitForCatalog?:boolean };
 const catalogs = new WeakMap<object,Record<string,unknown>>();
 const boxes = new WeakMap<object, Map<string,Row>>();
 function box(key:object) {
@@ -13,10 +14,15 @@ function box(key:object) {
   for (const [k,v] of rows) if(v.expires <= Date.now()) rows.delete(k);
   return rows;
 }
-export function workspacePhone(key:object, device:string, body?:unknown) {
+export function workspacePhone(key:object, device:string, body?:unknown, delegated=false) {
   const rows = box(key);
   const current = rows.get(device);
-  if (body === undefined) return {...(current ?? {state:'IDLE'}),groups:catalogs.get(key)?.[device] ?? []};
+  if(current?.delegated && ['PENDING','SYNCING'].includes(current.state) && !approved(device,current.request)) current.state='REJECTED';
+  if (body === undefined) {
+    const catalog=catalogs.get(key)?.[device];
+    const groups=Array.isArray(catalog)?catalog.filter(row=>isRecord(row) && (!row.delegated || approved(device,row))):[];
+    return {...(current ?? {state:'IDLE'}),groups};
+  }
   if (!isRecord(body)) fail('INVALID_REQUEST',400);
   const {name, paths, engines, group, operation, requestId} = body;
   const clean = (s:unknown,n:number) => typeof s === 'string' && s.trim().length > 0 && s.length <= n && !/[\p{Cc}\p{Cf}]/u.test(s);
@@ -27,16 +33,26 @@ export function workspacePhone(key:object, device:string, body?:unknown) {
       || !Array.isArray(engines) || !engines.length || engines.length>4
       || !engines.every(e=>['claude','codex','claude-desktop','codex-desktop'].includes(e))
       || paths.length * engines.length>32) fail('INVALID_REQUEST',400);
-  if (current && current.request.requestId===requestId) return current;
-  if (current?.state==='PENDING') fail('WORKSPACE_PENDING',409);
+  const request={requestId,operation,name,paths,engines,group};
+  if (current && current.request.requestId===requestId) {
+    if (JSON.stringify(current.request)!==JSON.stringify(request)) fail('IDEMPOTENCY_PAYLOAD_MISMATCH',409);
+    return current;
+  }
+  if (current?.state==='PENDING'||current?.state==='SYNCING') fail('WORKSPACE_PENDING',409);
   const row = {device,id:randomUUID(),state:'PENDING',expires:Date.now()+300000,
-    request:{requestId,operation,name,paths,engines,group}};
+    request};
+  if(delegated) Object.assign(row,{delegated:true});
   rows.set(device,row);
   return row;
 }
 export function workspaceOwner(key:object, body?:unknown) {
   const rows=box(key);
-  if(body===undefined) return {requests:[...rows.values()].filter(r=>r.state==='PENDING')};
+  if(body===undefined) {
+    for(const row of rows.values()) {
+      if(row.state==='PENDING' && row.delegated && !approved(row.device,row.request)) row.state='REJECTED';
+    }
+    return {requests:[...rows.values()].filter(r=>r.state==='PENDING')};
+  }
   if(isRecord(body) && isRecord(body.catalogs)) {
     catalogs.set(key,body.catalogs);
     if (body.synced === true) {
@@ -45,7 +61,8 @@ export function workspaceOwner(key:object, body?:unknown) {
         const groups = body.catalogs[row.device];
         const current = Array.isArray(groups) && groups.find(
           item => isRecord(item) && item.group === row.request.group);
-        if (row.request.operation === 'remove' ? !current : current?.ready === true) {
+        if (row.request.operation === 'remove' ? !current : current?.ready === true &&
+            (!row.delegated || current.requestId === row.request.requestId)) {
           row.state = 'APPLIED';
         }
       }
@@ -72,4 +89,26 @@ export function privateWorkspaceIds():Set<string> {
     if ((e as NodeJS.ErrnoException).code==='ENOENT') return new Set();
     fail('INVALID_SCOPE',409);
   }
+}
+
+// Close the interval between a local policy edit and the next Link catalog sync.
+// Unmanaged host projects keep their normal grant semantics.
+export function workspaceAllowed(device:string, backend:string, project:string, engine:string):boolean {
+  const file=process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+  if (!file) return true;
+  try {
+    const book=JSON.parse(readFileSync(file,'utf8'));
+    if (!Array.isArray(book.restricted)) return false;
+    if (!book.restricted.includes(project)) return true;
+    const windows=Array.isArray(book.groups);
+    const groups=windows ? book.groups : book.groups[device] ?? [];
+    return groups.some((group:Record<string,unknown>)=>{
+      if (!Array.isArray(group.paths) || !Array.isArray(group.engines) || !group.engines.includes(engine)) return false;
+      if (windows) {
+        if(group.device!==device || !Array.isArray(group.grants) ||
+          !group.grants.some(s=>s.backendStoreId===backend && s.projectId===project && s.engineId===engine)) return false;
+      } else if(!group.paths.some(path=>'workspace-'+createHash('sha256').update(engine+'\0'+path).digest('hex').slice(0,10)===project)) return false;
+      return group.delegated!==true || approved(device,group);
+    });
+  } catch(error) { return (error as NodeJS.ErrnoException).code==='ENOENT'; }
 }

@@ -1060,6 +1060,30 @@ describe('LocalTaskAccess launches', () => {
       { ...launchBody, phoneTools: true }, 'key-9'))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
+  it('limits an older phone directory pick to the delegated worker root',async()=>{
+    const {access}=harness();
+    const fs=await import('node:fs');
+    const dir=fs.mkdtempSync(resolve((await import('node:os')).tmpdir(),'private-worker-'));
+    const old=process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+    const file=resolve(dir,'groups.json');
+    try {
+      fs.writeFileSync(file,JSON.stringify({restricted:['p1'],groups:{}}));
+      process.env.DEVICE_GATEWAY_PHONE_GROUPS=file;
+      fx.preflightReplies['p1|pi']={status:200,body:{projectId:'p1',engineId:'pi',
+        workspaceRoot:dir,workspaces:[dir,resolve('other')]}};
+      const pre=await remote(access,'POST',ROOT+'/'+STORE+'/task-preflights',{projectId:'p1',engineId:'pi'});
+      expect(pre.body).toMatchObject({workspaces:[dir]});
+      const path=ROOT+'/'+STORE+'/tasks';
+      expect((await codeOf(remote(access,'POST',path,{...launchBody,cwd:resolve('other')},'key-1'))).status).toBe(403);
+      expect((await remote(access,'POST',path,{...launchBody,cwd:dir},'key-1')).status).toBe(200);
+    } finally {
+      delete fx.preflightReplies['p1|pi'];
+      if(old===undefined) delete process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+      else process.env.DEVICE_GATEWAY_PHONE_GROUPS=old;
+      fs.rmSync(dir,{recursive:true,force:true});
+    }
+  });
+
   it('forwards a launch cwd pick and rejects non-absolute dirs', async () => {
     const { access } = harness();
     const dir = resolve('picked-workspace');

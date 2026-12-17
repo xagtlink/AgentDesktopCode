@@ -8,9 +8,31 @@ namespace AgentLink;
 internal sealed class PhoneWorkspaceGroups(string root)
 {
     internal sealed record Group(string Device, string GroupId, string Name, string[] Paths,
-        string[] Engines, string[] Keys, LaunchScope[] Grants);
+        string[] Engines, string[] Keys, LaunchScope[] Grants, bool Delegated = false, string? RequestId = null);
     private sealed record Book(Group[] Groups, string[] Restricted);
     internal string FileName { get; } = Path.Combine(root, "phone-directory-grants.json");
+    internal sealed record Root(string Path, string[] Engines, bool Create, bool System, string[] Exclude, bool BrowseOnly = false);
+    internal Dictionary<string,Root[]> Policies => File.Exists(FileName + ".roots.json")
+        ? JsonSerializer.Deserialize<Dictionary<string,Root[]>>(File.ReadAllBytes(FileName + ".roots.json"), LinkProtocol.Json)
+            ?? throw new IOException("目录授权损坏")
+        : new();
+    internal void SaveRoots(Dictionary<string,Root[]> policies) =>
+        LinkIdentity.SaveAtomic(FileName + ".roots.json", JsonSerializer.SerializeToUtf8Bytes(policies,LinkProtocol.Json));
+
+    internal static bool Permits(Root[] roots, string path, string[] engines)
+    {
+        var dir = new DirectoryInfo(path);
+        while (dir != null)
+        {
+            if (!dir.Exists || dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            dir = dir.Parent;
+        }
+        return roots.Any(root => !root.BrowseOnly && (path.Equals(root.Path, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(root.Path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            && engines.All(root.Engines.Contains) && !Path.GetRelativePath(root.Path,path)
+                .Split(Path.DirectorySeparatorChar).Any(segment=>root.Exclude.Contains(segment,StringComparer.OrdinalIgnoreCase)));
+    }
+
     private Book? cache;
     private Book Current => cache ??= File.Exists(FileName)
         ? JsonSerializer.Deserialize<Book>(File.ReadAllBytes(FileName), LinkProtocol.Json)
@@ -58,13 +80,85 @@ internal sealed partial class LinkHost
 {
     private readonly PhoneWorkspaceGroups phoneGroups = new(LinkProtocol.Root);
     private string? lastDirectoryCatalog;
+    private async Task<LinkReply> SetPhoneDirectoryAsync(LinkRequest request, CancellationToken cancellation)
+    {
+        if (request.Id is not { Length: > 0 } device || request.Args is not JsonObject args)
+            return new(false,"INVALID_REQUEST");
+        var devices = await OwnerAsync(HttpMethod.Get,"devices",null,cancellation) as JsonArray;
+        if (devices == null || !devices.OfType<JsonObject>().Any(d=>(string?)d["deviceGrantId"] == device &&
+            (string?)d["state"]=="ACTIVE" && (bool?)d["botWorkspaceSelection"]!=true))
+            return new(false,"设备未获授权");
+        var policies = phoneGroups.Policies;
+        var roots = policies.GetValueOrDefault(device,[]);
+        var system = (bool?)args["system"] == true;
+        var path = (string?)args["path"] ?? "";
+        if (system)
+        {
+            var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(device)))[..20];
+            path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"XAGT",key,"Sessions");
+            Directory.CreateDirectory(path);
+        }
+        if ((bool?)args["remove"] == true)
+        {
+            policies[device] = roots.Where(r=>r.Path!=path).ToArray();
+            phoneGroups.SaveRoots(policies);
+            phoneGroups.Save(phoneGroups.Groups.Where(g=>g.Device!=device || !g.Delegated ||
+                g.Paths.All(p=>PhoneWorkspaceGroups.Permits(policies[device],p,g.Engines))).ToArray());
+            lastDirectoryCatalog = null;
+            return new(true);
+        }
+        path = PhoneWorkspaceGroups.Directories([path]).Single();
+        var engines = args["engines"]?.Deserialize<string[]>() ?? [];
+        var browseOnly = (bool?)args["browseOnly"]==true;
+        if (system && browseOnly) return new(false,"默认工作区需要执行权限");
+        if (path.Length <= 3 || path.Equals(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),StringComparison.OrdinalIgnoreCase)
+            || (!browseOnly && engines.Length==0) || engines.Any(e=>e is not ("codex" or "claude" or "codex-desktop" or "claude-desktop"))
+            || roots.Any(r=> (r.Path+"\\").StartsWith(path+"\\",StringComparison.OrdinalIgnoreCase) ||
+                (path+"\\").StartsWith(r.Path+"\\",StringComparison.OrdinalIgnoreCase))) return new(false,"请检查目录和 Agent");
+        var root = new PhoneWorkspaceGroups.Root(path,engines,(bool?)args["create"]==true,system,
+            ((string?)args["exclude"]??"").Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries));
+        if (!PhoneWorkspaceGroups.Permits([root],path,engines)) return new(false,"目录不可用");
+        policies[device] = [..roots,root with { BrowseOnly = browseOnly, Create = root.Create && !browseOnly }];
+        phoneGroups.SaveRoots(policies);
+        if (system)
+        {
+            workspaceAccess.Read(devices);
+            phoneGroups.Save(phoneGroups.Groups,[ManagedAgents.ProjectId(path)]);
+            var keys = engines.Select(engine=>managed.IncludeWorkspace(engine,path)).ToArray();
+            phoneGroups.Replace(device,"dir:system-default",new(device,"dir:system-default","默认工作区",[path],engines,keys,[],true));
+        }
+        lastDirectoryCatalog = null;
+        return new(true);
+    }
+
+    private async Task ApplyPhoneDirectoriesAsync(JsonArray? devices,CancellationToken cancellation)
+    {
+        if (devices == null || !File.Exists(phoneGroups.FileName + ".roots.json")) return;
+        var queue = await OwnerAsync(HttpMethod.Get,"workspace-groups",null,cancellation);
+        if (queue?["requests"] is not JsonArray rows) return;
+        foreach (var item in rows.OfType<JsonObject>().Where(x=>(bool?)x["delegated"]==true))
+        {
+            var device = (string)item["device"]!;
+            var id = (string)item["id"]!;
+            try
+            {
+                var result = await DecidePhoneWorkspaceAsync(new("decidePhoneWorkspace",device,
+                    new JsonObject {["id"]=id,["allow"]=true}),cancellation);
+                if (result.Ok) continue;
+            }
+            catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException) { }
+            await OwnerAsync(HttpMethod.Post,"workspace-groups",new {device,id,state="FAILED"},cancellation);
+        }
+    }
 
     private void RefreshPhoneGroups(JsonNode? source, HashSet<LaunchScope> available, JsonArray? devices)
     {
         if (devices == null) return;
         var active = devices.OfType<JsonObject>().Where(d => (string?)d["state"] == "ACTIVE")
             .Select(d => (string?)d["deviceGrantId"]).ToHashSet();
-        var groups = phoneGroups.Groups.Where(g => active.Contains(g.Device)).ToArray();
+        var policies = phoneGroups.Policies;
+        var groups = phoneGroups.Groups.Where(g => active.Contains(g.Device) && (!g.Delegated ||
+            g.Paths.All(p=>PhoneWorkspaceGroups.Permits(policies.GetValueOrDefault(g.Device,[]),p,g.Engines)))).ToArray();
         var changed = groups.Length != phoneGroups.Groups.Length;
         var agents = managed.List().ToDictionary(a => a.Key);
         for (var i = 0; i < groups.Length; i++)
@@ -93,7 +187,9 @@ internal sealed partial class LinkHost
         var catalogs = phoneGroups.Groups.Where(g => g.Keys.Length > 0).GroupBy(g => g.Device)
             .ToDictionary(rows => rows.Key, rows => rows.Select(g => new
             {
-                group = g.GroupId[4..], g.Name, g.Paths, g.Engines, ready = g.Grants.Length > 0,
+                group = g.GroupId[4..], g.RequestId, g.Delegated, targets = g.Grants.Select((s,i)=>new {
+                    path = g.Paths[i/g.Engines.Length], s.ProjectId, s.EngineId, s.BackendStoreId
+                }).ToArray(), g.Name, g.Paths, g.Engines, projectIds = g.Grants.Select(s=>s.ProjectId).Distinct().ToArray(), ready = g.Grants.Length > 0,
             }).ToArray());
         var json = JsonSerializer.Serialize(catalogs, LinkProtocol.Json);
         if (lastDirectoryCatalog == json) return;
@@ -110,6 +206,7 @@ internal sealed partial class LinkHost
         catch (HttpRequestException) { bot = null; }
         return new(true, Data: new JsonObject
         {
+            ["roots"] = JsonSerializer.SerializeToNode(phoneGroups.Policies, LinkProtocol.Json),
             ["directories"] = directories?["requests"]?.DeepClone(),
             ["phones"] = JsonSerializer.SerializeToNode(devices?.OfType<JsonObject>()
                 .Select(d => new { id = (string?)d["deviceGrantId"], label = (string?)d["label"] })),
@@ -156,16 +253,29 @@ internal sealed partial class LinkHost
         if (row?["request"] is not JsonObject proposal)
             return new(false, "申请已失效，请刷新。");
         var group = "dir:" + (string)proposal["group"]!;
+        var delegated = (bool?)row["delegated"] == true;
+        if (delegated && (group == "dir:system-default" ||
+            phoneGroups.Groups.Any(g=>g.Device==device && g.GroupId==group && !g.Delegated) ||
+            devices.OfType<JsonObject>().Any(d=>(string?)d["deviceGrantId"]==device && (bool?)d["botWorkspaceSelection"]==true)))
+            return new(false,"设备或工作区不可用");
         PhoneWorkspaceGroups.Group? replacement = null;
         if (allow && (string?)proposal["operation"] == "save")
         {
             var paths = PhoneWorkspaceGroups.Directories(proposal["paths"]!.Deserialize<string[]>()!);
             var engines = proposal["engines"]!.Deserialize<string[]>()!.Distinct().ToArray();
+            if (delegated && !paths.All(path=>PhoneWorkspaceGroups.Permits(phoneGroups.Policies.GetValueOrDefault(device,[]),path,engines)))
+                return new(false,"未授权的目录");
+            if (delegated && paths.Select(ManagedAgents.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=paths.Length)
+                return new(false,"目录名称重复，请分别设置唯一名称");
+            if (delegated && paths.Any(path=>managed.List().Any(agent=>
+                ManagedAgents.ProjectId(agent.Project) == ManagedAgents.ProjectId(path) &&
+                !string.Equals(Path.TrimEndingDirectorySeparator(agent.Project),path,StringComparison.OrdinalIgnoreCase))))
+                return new(false,"目录名称与已有工作区冲突");
             // Exclude these projects before starting any new Worker.
             phoneGroups.Save(phoneGroups.Groups, paths.Select(ManagedAgents.ProjectId));
             var keys = paths.SelectMany(path => engines.Select(engine =>
                 managed.IncludeWorkspace(engine, path))).ToArray();
-            replacement = new(device, group, (string)proposal["name"]!, paths, engines, keys, []);
+            replacement = new(device, group, (string)proposal["name"]!, paths, engines, keys, [], delegated, (string?)proposal["requestId"]);
         }
         await OwnerAsync(HttpMethod.Post, "workspace-groups",
             new { device, id, state = allow ? "SYNCING" : "REJECTED", waitForCatalog = allow }, cancellation);

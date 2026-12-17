@@ -1,3 +1,4 @@
+import { approved, browse, policyVersion, rootsFor } from './phone-directories.js';
 import { privateWorkspaceIds, workspacePhone } from './workspace-groups.js';
 /**
  * Phone API — the device-facing `/personal/v1` route table, ported branch by
@@ -617,6 +618,22 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       lanes:{lan:'free',relay:'member',voice:'member'},
       dailyOrigin:ctx.commercial?.dailyOrigin ?? null};
     const capabilities = asObj(view.capabilities);
+    if(actions.has('LAUNCH')) {
+      const groups=workspacePhone(ctx.auth,device.id);
+      const entries='groups' in groups && Array.isArray(groups.groups) ? groups.groups : [];
+      const system=entries.find(group=>group.group==='system-default');
+      if(Array.isArray(system?.projectIds) && Array.isArray(view.launchScopes)) {
+        const ids=new Set(system.projectIds);
+        const preferred=(scope:unknown)=>isRecord(scope) && ids.has(scope.projectId)
+          && (!Array.isArray(system.targets) || system.targets.some((t:unknown)=>isRecord(t) &&
+            t.projectId===scope.projectId && t.engineId===scope.engineId &&
+            (!t.backendStoreId || t.backendStoreId===scope.backendStoreId)));
+        view.phoneDefaultTargets=view.launchScopes.filter(preferred);
+        view.phoneDefaultProjectIds=view.launchScopes.filter(preferred).map((scope:any)=>scope.projectId);
+        view.launchScopes=[...view.launchScopes.filter(preferred),...view.launchScopes.filter(scope=>!preferred(scope))];
+      }
+    }
+    capabilities.questionWorkspace = true;
     capabilities.executionPolicy = true;
     capabilities.manageExecutionPolicy = actions.has('POLICY');
     capabilities.localTasks = ctx.localTasks !== undefined;
@@ -652,10 +669,19 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: view };
   }
 
-  // Only the local owner may change workspace groups and device grants.
+  // Only Link may delegate directories. A phone can request a subset.
   if (path === '/personal/v1/workspace-groups') {
-    if (method !== 'GET' || !actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
-    return {status:200,body:workspacePhone(ctx.auth,device.id)};
+    const roots=rootsFor(device.id);
+    // A newly paired interactive phone may have no launch scope yet. Only
+    // the host owner's explicit per-device policy can bootstrap its first one.
+    const firstScope=roots.length>0 && actions.has('INTERACT') && !device.launchScopes?.length;
+    if ((!actions.has('LAUNCH') && !firstScope) || ctx.botTasks?.selectsWorkspaces(device.id)) fail('DEVICE_SCOPE_DENIED',403);
+    if(method==='GET') return {status:200,body:{...workspacePhone(ctx.auth,device.id),roots,policyVersion:policyVersion(roots)}};
+    if(method!=='POST'||!roots.length) fail('DEVICE_SCOPE_DENIED',403);
+    const body=jsonBody(req);
+    if(body.operation==='browse'||body.operation==='mkdir') return {status:200,body:await browse(device.id,body)};
+    if(body.group==='system-default' || !approved(device.id,body)) fail('DEVICE_SCOPE_DENIED',403);
+    return {status:200,body:workspacePhone(ctx.auth,device.id,body,true)};
   }
   if (path === '/personal/v1/launch-workspaces' && method === 'GET') {
     if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);

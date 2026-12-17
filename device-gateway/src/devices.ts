@@ -13,6 +13,7 @@
  * Record payloads never persist `sessions` (Java write-only field derived on
  * read by normalize()); the personal_scope_v2_* triggers enforce that.
  */
+import { workspaceAllowed } from './workspace-groups.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
@@ -825,7 +826,8 @@ export class Devices {
   authorizeLaunch(token: string, backendStoreId: string, projectId: string, engineId: string): Device {
     const d = this.authenticate(token);
     if (!(d.actions ?? []).includes('LAUNCH')
-      || !permitsLaunch(d, backendStoreId, projectId, engineId)) {
+      || !permitsLaunch(d, backendStoreId, projectId, engineId)
+      || !workspaceAllowed(d.id,backendStoreId,projectId,engineId)) {
       fail('DEVICE_SCOPE_DENIED', 403);
     }
     return d;
@@ -853,7 +855,8 @@ export class Devices {
     return this.store.transaction(() => {
       const d = this.store.get<Device>('device', deviceId);
       this.active(d);
-      return d;
+      if (!process.env.DEVICE_GATEWAY_PHONE_GROUPS || !d.launchScopes) return d;
+      return {...d,launchScopes:d.launchScopes.filter(s=>workspaceAllowed(d.id,s.backendStoreId,s.projectId,s.engineId))};
     });
   }
 
@@ -926,7 +929,8 @@ export class Devices {
       if (scopeContains(d, 'WORKER_LOCAL', backendStoreId, taskId)) return;
       if (d.revision !== expectedRevision
         || !(d.actions ?? []).includes('LAUNCH')
-        || !permitsLaunch(d, backendStoreId, projectId, engineId)) {
+        || !permitsLaunch(d, backendStoreId, projectId, engineId)
+      || !workspaceAllowed(d.id,backendStoreId,projectId,engineId)) {
         fail('GRANT_REVISION_CONFLICT', 409);
       }
       if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) fail('SCOPE_RESOURCE_LIMIT', 429);

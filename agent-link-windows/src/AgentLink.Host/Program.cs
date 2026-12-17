@@ -462,6 +462,7 @@ internal sealed partial class LinkHost : IDisposable
         var devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
         var workspaceCatalog = cap?["localSource"];
         var available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
+        await ApplyPhoneDirectoriesAsync(devices, cancellation);
         RefreshPhoneGroups(workspaceCatalog, available, devices);
         foreach (var key in workspaceAccess.Pending.ToArray())
         {
@@ -940,6 +941,8 @@ internal sealed partial class LinkHost : IDisposable
             if (request.Operation == "prepare-update") return await PrepareUpdateAsync(request.Id, cancellation);
             switch (request.Operation)
             {
+                case "setPhoneDirectory":
+                    return await SetPhoneDirectoryAsync(request, cancellation);
                 case "phoneWorkspaceRequests":
                     return await PhoneRequestsAsync(cancellation);
                 case "decidePhoneWorkspace":

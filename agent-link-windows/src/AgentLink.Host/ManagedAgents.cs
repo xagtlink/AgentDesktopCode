@@ -265,7 +265,7 @@ internal sealed class ManagedAgents : IDisposable
         var matching = entries.FirstOrDefault(row => row.Enabled && row.Engine == engine &&
             string.Equals(Path.TrimEndingDirectorySeparator(row.Project), full, StringComparison.OrdinalIgnoreCase));
         if (matching is not null) return matching.Key;
-        if (engine is "claude-desktop" or "codex-desktop")
+        if ((engine is "claude-desktop" or "codex-desktop") && !detectedStores.Contains(engine))
             throw new IOException("请先在电脑上启用此目录的桌面 Agent。");
         return Add(engine, null, full, null, skipPermissions: false, workspaceOnly: true).Key;
     }
@@ -485,6 +485,11 @@ internal sealed class ManagedAgents : IDisposable
         launch.ArgumentList.Add("--state"); launch.ArgumentList.Add(Path.Combine(stateRoot, entry.Key));
         launch.ArgumentList.Add("--port"); launch.ArgumentList.Add(port.ToString());
         launch.ArgumentList.Add("--project"); launch.ArgumentList.Add(entry.Project);
+        if (new PhoneWorkspaceGroups(LinkProtocol.Root).Policies.Values.SelectMany(r=>r)
+            .Any(r=>r.System && string.Equals(r.Path,entry.Project,StringComparison.OrdinalIgnoreCase)))
+        {
+            launch.ArgumentList.Add("--phone-default"); launch.ArgumentList.Add("1");
+        }
         launch.ArgumentList.Add("--project-id"); launch.ArgumentList.Add(projectId);
         launch.ArgumentList.Add("--project-name"); launch.ArgumentList.Add(projectName);
         if (entry.Executable is { } exe)
