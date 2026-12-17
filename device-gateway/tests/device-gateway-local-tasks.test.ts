@@ -899,6 +899,15 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
+  it('scopes a side answer stop to an attempt and rejects mixed requests', async () => {
+    const { access } = harness();
+    const path = `${ROOT}/${STORE}/history/questions`;
+    const body = { requestKey: 'k-stop', sessionId: 'sess-1', stopAttemptId: 'attempt-1' };
+    expect((await remote(access, 'POST', path, body, body.requestKey)).status).toBe(200);
+    expect(fx.posts('/local/v1/history/questions').at(-1)?.body).toEqual(body);
+    expect(await codeOf(remote(access, 'POST', path, { ...body, question: 'mixed' }, body.requestKey))).toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
   it('POST history/questions rejects an idempotency-key mismatch', async () => {
     const { access } = harness();
     const body = { requestKey: 'k-q2', sessionId: 'sess-1', question: 'x' };
@@ -913,6 +922,9 @@ describe('LocalTaskAccess session history', () => {
       [`${ROOT}/${STORE}/history/questions`, '/local/v1/history/questions', { sessionId: 'sess-1' }],
       [`${ROOT}/${STORE}/tasks/native-t1/questions`, '/local/v1/tasks/native-t1/questions', {}],
     ] as const) {
+      const stop = { ...extra, requestKey: 'k-stop-attempt', stopAttemptId: 'attempt-12' };
+      expect((await remote(access, 'POST', path, stop, stop.requestKey)).status).toBe(200);
+      expect(fx.posts(source).at(-1)?.body).toMatchObject({ stopAttemptId: 'attempt-12' });
       const body = { ...extra, requestKey: 'k-thread', question: 'continue', engine: 'claude', parentQuestionId };
       expect((await remote(access, 'POST', path, body, body.requestKey)).status).toBe(200);
       expect(fx.posts(source).at(-1)?.body).toMatchObject({ parentQuestionId });

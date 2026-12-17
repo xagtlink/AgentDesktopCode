@@ -1049,7 +1049,9 @@ export class LocalTaskAccess {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
       if (method === 'POST' && p.length === 3) {
-        const parsed = exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort', 'parentQuestionId');
+        const stopping = isRecord(body) && 'stopAttemptId' in body;
+        const parsed = stopping ? exact(body, 'requestKey', 'sessionId', 'stopAttemptId')
+          : exact(body, 'requestKey', 'sessionId', 'question', 'engine', 'model', 'effort', 'parentQuestionId');
         if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
         const sessionId = text(parsed, 'sessionId');
         id(sessionId);
@@ -1062,12 +1064,15 @@ export class LocalTaskAccess {
           await this.requireManagedSession(backend, scope.projectId, scope.engineId, sessionId);
           if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
         }
-        if ('parentQuestionId' in parsed) id(text(parsed, 'parentQuestionId'));
-        const q = text(parsed, 'question');
-        if (!q.trim() || Buffer.byteLength(q, 'utf8') > 4096) fail('INVALID_REQUEST', 400);
-        if ('engine' in parsed) text(parsed, 'engine');
-        if ('model' in parsed) text(parsed, 'model');
-        if ('effort' in parsed) text(parsed, 'effort');
+        if (stopping) id(text(parsed, 'stopAttemptId'));
+        else {
+          if ('parentQuestionId' in parsed) id(text(parsed, 'parentQuestionId'));
+          const q = text(parsed, 'question');
+          if (!q.trim() || Buffer.byteLength(q, 'utf8') > 4096) fail('INVALID_REQUEST', 400);
+          if ('engine' in parsed) text(parsed, 'engine');
+          if ('model' in parsed) text(parsed, 'model');
+          if ('effort' in parsed) text(parsed, 'effort');
+        }
         const out = this.ok(await this.source(backend, 'POST', '/history/questions', parsed, key ?? undefined));
         return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
       }
@@ -2241,7 +2246,7 @@ export class LocalTaskAccess {
     const parsed = exact(rest,
       ...(stop ? ['requestKey', 'intent', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId', 'sealedUploadKeys', 'accessMode']
         : response ? ['requestKey', 'response', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']
-        : question ? ['requestKey', 'question', 'engine', 'parentQuestionId']
+        : question ? ['requestKey', 'question', 'engine', 'parentQuestionId', 'stopAttemptId']
         : ['requestKey', 'kind', 'content', 'generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']));
     if (isRecord(body) && !stop && !response) {
       // model/effort pass on both messages and side questions (the worker or
@@ -2271,7 +2276,10 @@ export class LocalTaskAccess {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
     if (question && 'parentQuestionId' in parsed) id(text(parsed, 'parentQuestionId'));
-    if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
+    if (question && 'stopAttemptId' in parsed) {
+      exact(body, 'requestKey', 'stopAttemptId');
+      id(text(parsed, 'stopAttemptId'));
+    } else if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
       fail('INVALID_REQUEST', 400);
     }
     if ('accessMode' in parsed
