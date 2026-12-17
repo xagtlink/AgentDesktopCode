@@ -30,6 +30,7 @@ const ROOT = '/personal/v1/local-tasks';
 interface Req { method: string; url: string; headers: IncomingMessage['headers']; body: unknown }
 
 class Fixture {
+  sharedEngine?: string;
   /** Per-call identity overrides: each /identity read shifts one entry. */
   identityQueue: string[] = [];
   storeId = STORE;
@@ -91,6 +92,7 @@ class Fixture {
     this.launchReply = { status: 200, body: { taskId: 'native-new1', engineId: 'pi' } };
     this.recoveryReplies = {};
     this.preflightReplies = {};
+    this.sharedEngine = undefined;
     this.artifactLists = {};
     this.artifactItems = {};
     this.taskErrors = {};
@@ -157,7 +159,11 @@ class Fixture {
     }
     if (req.method === 'GET' && url === '/local/v1/engines') {
       record(undefined);
-      send(200, { items: [{ engineId: 'pi', engineVersion: '1.0' }, { engineId: 'codex' }] });
+      const items: unknown[] = [{ engineId: 'pi', engineVersion: '1.0' }, { engineId: 'codex' }];
+      if (this.sharedEngine) {
+        items.push({engineId: this.sharedEngine, capabilities: {sharedSessions: true}});
+      }
+      send(200, {items});
       return;
     }
     if (req.method === 'GET' && url === '/local/v1/history') {
@@ -204,6 +210,11 @@ class Fixture {
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
           projectId: params.get('projectId'), projection: 'codex-desktop-timeline/1', items: [],
           ...(turnId ? { review: { turnId } } : {}), ...(ref ? { image: { ref, index: 0 } } : {}) });
+        return;
+      }
+      if (this.sharedEngine && params.get('engine') === this.sharedEngine && params.get('projectId')) {
+        send(200, {schemaVersion: 'worker-vendor-transcript/1', engine: this.sharedEngine,
+          projectId: params.get('projectId'), sessionId: 'sess-1', items: []});
         return;
       }
       send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'devin', sessionId: 'sess-1', items: [] });
@@ -899,6 +910,36 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
+  it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop'])(
+    '%s routes messages to the original session, preserves the model and honors revocation', async engineId => {
+    const options = engineId.startsWith('codex')
+      ? {model: 'gpt-5.6-luna', effort: 'medium'} : {model: 'deepseek-v4.1-flash'};
+    const {access, devices} = harness();
+    fx.sharedEngine = engineId;
+    const device = devices.get('dev1')!;
+    device.launchScopes = [{backendStoreId: STORE, projectId: 'p1', engineId}];
+    fx.preflightReplies['p1|' + engineId] = {status: 200, body: {
+      engineId, projectId: 'p1', engineVersion: '1', optionsRevision: 'v1',
+    }};
+    fx.launchReply = {status: 200, body: {taskId: 'native-new1', engineId, engineVersion: '1'}};
+    const page = await remote(access, 'GET', `${ROOT}/${STORE}/history/sessions/sess-1`, null, null,
+      'engine=' + engineId + '&continuation=1');
+    const route = (page.body as {continuation: {route: string}}).continuation.route;
+    const message = {requestKey: 'message-1', engineId, continueSessionId: 'sess-1',
+      ...options, instruction: 'continue', optionsRevision: 'v1', sessionRoute: route};
+    const send = (changes = {}) => remote(access, 'POST', `${ROOT}/${STORE}/tasks`, {...message, ...changes}, message.requestKey);
+    for (const change of [{projectId: 'other'}, {accessMode: 'open'}, {cwd: '/tmp'}]) {
+      expect(await codeOf(send(change))).toEqual({code: 'INVALID_REQUEST', status: 400});
+    }
+    expect(await codeOf(send({continueSessionId: 'sess-2'}))).toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+    await send();
+    await send();
+    expect(fx.posts('/local/v1/tasks')).toHaveLength(1);
+    expect(fx.posts('/local/v1/tasks')[0]?.body).toMatchObject({...options, engineId, projectId: 'p1', sharedSession: true, adoptSessionId: 'sess-1'});
+    device.launchScopes = [];
+    expect(await codeOf(send())).toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+  });
+
   it('scopes a side answer stop to an attempt and rejects mixed requests', async () => {
     const { access } = harness();
     const path = `${ROOT}/${STORE}/history/questions`;
@@ -1329,6 +1370,17 @@ describe('LocalTaskAccess inputs', () => {
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks/native-t1/questions`,
       { requestKey: 'q-2', question: '  ' }, 'q-2')))
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('rejects legacy phone permission changes before dispatch', async () => {
+    const { access } = harness();
+    const path = `${ROOT}/${STORE}/tasks`;
+    expect(await codeOf(remote(access, 'POST', path, {requestKey: 'legacy', accessMode: 'open'}, 'legacy')))
+      .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+    expect(await codeOf(remote(access, 'POST', path + '/native-t1/commands',
+      inputBody({requestKey: 'mode', intent: 'ACCESS_MODE', accessMode: 'open'}), 'mode')))
+      .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+    expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(0);
   });
 
   it('command requests replay by Idempotency-Key without re-posting', async () => {

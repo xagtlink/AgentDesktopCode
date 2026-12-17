@@ -952,6 +952,15 @@ export class LocalTaskAccess {
         params.set('projectId', matches[0]!.projectId);
         if (historyPage && !params.has('limit')) params.set('limit', '100');
       }
+      if (historyTranscript && params.get('continuation') === '1' && engine) {
+        params.delete('continuation');
+        const candidates = params.has('projectId') ? grants : d.launchScopes ?? [];
+        const found = await this.sessionTranscript(d, backend, engine, p[3]!, candidates, params);
+        if (found) {
+          if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+          return { status: 200, body: found };
+        }
+      }
       const project = params.get('projectId');
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
       if (project !== null && !(d.launchScopes ?? []).some(scope =>
@@ -994,7 +1003,8 @@ export class LocalTaskAccess {
           ...(count(usage.usedTokens) ? { contextUsage: { usedTokens: usage.usedTokens,
             ...(count(usage.windowTokens) ? { windowTokens: usage.windowTokens } : {}) } } : {}) } };
       }
-      return { status: 200, body: { ...out, backendStoreId: backend } };
+      const {continuation: _ignored, ...history} = out;
+      return { status: 200, body: { ...history, backendStoreId: backend } };
     }
 
     // Discovered-session signals: pause/resume/stop the live CLI process
@@ -1230,6 +1240,21 @@ export class LocalTaskAccess {
     }
 
     if (p.length === 2 && p[1] === 'tasks' && method === 'POST') {
+      if (isRecord(body) && 'continueSessionId' in body) {
+        const {continueSessionId, sessionRoute, ...message} = body;
+        if (typeof continueSessionId !== 'string' || typeof sessionRoute !== 'string' ||
+            Object.keys(message).some(k => !['requestKey','instruction','engineId','optionsRevision','model','effort','context','materials'].includes(k))) {
+          fail('INVALID_REQUEST', 400);
+        }
+        id(continueSessionId);
+        const scope = d.launchScopes?.find(s => s.backendStoreId === backend && s.engineId === message.engineId &&
+          this.sessionRoute(d, s, continueSessionId) === sessionRoute);
+        if (!scope) fail('DEVICE_SCOPE_DENIED', 403);
+        // launch() reauthorizes at dispatch and the worker checks the actual session cwd.
+        return this.launch(token, backend, { ...message, projectId: scope.projectId,
+          sharedSession: true, adoptSessionId: continueSessionId }, key);
+      }
+      if (isRecord(body) && body.accessMode !== undefined && body.accessMode !== 'workspace') fail('DEVICE_SCOPE_DENIED', 403);
       return this.launch(token, backend, body, key);
     }
     if (p.length === 3 && p[1] === 'task-requests' && method === 'GET') {
@@ -1720,6 +1745,7 @@ export class LocalTaskAccess {
       if (name === 'engine' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
       if (name === 'projectId' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
       if (name === 'limit' && /^[1-9][0-9]?$/.test(value) && Number(value) <= (transcript ? 20 : 50)) continue;
+      if (transcript && name === 'continuation' && value === '1') continue;
       if (transcript && name === 'before' && /^[1-9][0-9]{0,14}$/.test(value)) continue;
       if (transcript && name === 'after' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       // Long-poll hold (seconds); the bridge caps it at 8 — under the 12 s
@@ -1737,6 +1763,8 @@ export class LocalTaskAccess {
       if (!transcript && name === 'q' && Buffer.byteLength(value) <= 200) continue;
       fail('INVALID_REQUEST', 400);
     }
+    if (seen.has('continuation') && (!seen.has('engine') ||
+        [...seen].some(k => !['engine', 'limit', 'continuation'].includes(k)))) fail('INVALID_REQUEST', 400);
     if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
     if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
     if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
@@ -1771,6 +1799,46 @@ export class LocalTaskAccess {
   }
 
   // ---- launch() / acceptLaunch() / recoverLaunch() ----------------------------------------
+
+  // This identifies a route, never a permission. Only current device scopes are eligible.
+  private sessionRoute(device: Device, scope: LaunchScope, session: string): string {
+    return hash(JSON.stringify([device.id, scope.backendStoreId, scope.projectId, scope.engineId, session]));
+  }
+
+  private async sessionTranscript(device: Device, origin: string, engine: string, session: string,
+                                  scopes: LaunchScope[], params: URLSearchParams): Promise<Json | undefined> {
+    if (!['codex', 'claude', 'codex-desktop', 'claude-desktop'].includes(engine)) return;
+    const candidates = scopes.filter(s => s.engineId === engine &&
+      (!params.has('projectId') || s.projectId === params.get('projectId')))
+      .sort((a, b) => Number(b.backendStoreId === origin) - Number(a.backendStoreId === origin));
+    for (const scope of candidates) {
+      const {backendStoreId, projectId} = scope;
+      const query = new URLSearchParams(params);
+      query.set('projectId', projectId);
+      if (engine === 'codex-desktop') query.set('display', 'control');
+      const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
+      let reply = await read();
+      if (query.has('display') && isRecord(reply.data) &&
+          (reply.data.code === 'DESKTOP_TIMELINE_TOO_LARGE' || reply.data.code === 'INVALID_REQUEST')) {
+        query.delete('display');
+        reply = await read();
+      }
+      if (reply.status === 404 || reply.status === 403 || reply.status === 400) continue;
+      const page = this.ok(reply);
+      if (page.schemaVersion !== 'worker-vendor-transcript/1' || page.engine !== engine ||
+          page.sessionId !== session || page.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
+      const preflight = await this.source(backendStoreId, 'POST', '/task-preflights', {projectId, engineId: engine});
+      // A temporarily unavailable launch must not prevent an authorized history read.
+      if (preflight.status < 200 || preflight.status >= 300) return undefined;
+      const info = this.ok(preflight);
+      if (info.engineId !== engine || info.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
+      return {...page, backendStoreId: origin, continuation: {
+        backendStoreId, projectId, profileId: info.profileId, engineVersion: text(info, 'engineVersion'),
+        optionsRevision: text(info, 'optionsRevision'), route: this.sessionRoute(device, scope, session),
+      }};
+    }
+    return undefined;
+  }
 
   private async requireManagedSession(backend: string, project: string, engine: string, sessionId: string): Promise<void> {
     const query = new URLSearchParams({ engine, projectId: project, limit: '1' });
@@ -2271,7 +2339,8 @@ export class LocalTaskAccess {
     if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
     const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : question ? 'QUESTION' : text(parsed, 'kind');
     const action = stop ? 'CONTROL' : response ? 'APPROVE' : 'INTERACT';
-    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE', 'ACCESS_MODE'].includes(operation))
+    if (operation === 'ACCESS_MODE' || 'accessMode' in parsed) fail('DEVICE_SCOPE_DENIED', 403);
+    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE'].includes(operation))
         || (!stop && !response && !question && !['NATIVE_STEER', 'NATIVE_FOLLOW_UP'].includes(operation))) {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
@@ -2280,11 +2349,6 @@ export class LocalTaskAccess {
       exact(body, 'requestKey', 'stopAttemptId');
       id(text(parsed, 'stopAttemptId'));
     } else if (question && (typeof parsed.question !== 'string' || (parsed.question as string).trim() === '')) {
-      fail('INVALID_REQUEST', 400);
-    }
-    if ('accessMode' in parsed
-        && (operation !== 'ACCESS_MODE'
-            || !['workspace', 'phone', 'open'].includes(parsed.accessMode as string))) {
       fail('INVALID_REQUEST', 400);
     }
     if ('sealedUploadKeys' in parsed

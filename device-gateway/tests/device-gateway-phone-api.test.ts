@@ -1740,18 +1740,12 @@ describe('owner routes', () => {
   });
 });
 
-it('routes directory requests only through a paired device and loopback owner',async()=>{
-  const ctx=fakeCtx();
-  const path='/personal/v1/workspace-groups';
-  const owner='/api/v2/personal-access/workspace-groups';
-  const body={operation:'save',name:'demo',paths:['/projects/demo'],engines:['codex'],group:'g',requestId:'r'};
-  expect((await handlePhoneRoute(ctx,jsonReq('POST',path,body))).status).toBe(401);
-  const result=await handlePhoneRoute(ctx,jsonReq('POST',path,body,authed()));
-  expect(result.body).toMatchObject({state:'PENDING'});
-  const pending=await handleOwnerRoute(ctx,ownerReq('GET',owner),creds);
-  expect(pending.body).toMatchObject({requests:[{state:'PENDING',request:body}]});
-  const {id,device}=result.body as JsonObject;
-  const rawBody=Buffer.from(JSON.stringify({id,device,state:'REJECTED'}));
-  expect((await handleOwnerRoute(ctx,ownerReq('POST',owner,{rawBody}),creds)).status).toBe(200);
-  expect((await handlePhoneRoute(ctx,req('GET',path,authed()))).body).toMatchObject({state:'REJECTED'});
+it('reserves workspace edits and grants for the owner even for paired phones', async () => {
+  const ctx = fakeCtx();
+  for (const path of ['/personal/v1/workspace-groups', '/personal/v1/launch-workspaces/proposals']) {
+    expect((await handlePhoneRoute(ctx, jsonReq('POST', path, {}))).status).toBe(401);
+    expect((await handlePhoneRoute(ctx, jsonReq('POST', path, {}, authed()))).status).toBe(403);
+  }
+  const pending = await handleOwnerRoute(ctx, ownerReq('GET', '/api/v2/personal-access/workspace-groups'), creds);
+  expect(pending.body).toMatchObject({requests: []});
 });

@@ -652,15 +652,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: view };
   }
 
-  // Phone-workspace directory (手机工作区): the member-facing view of the
-  // owner's cloud launch grant — the catalog entries the phone may ask for,
-  // the granted set, and proposals waiting on the computer. Proposing is a
-  // LAUNCH-scoped write; win32 applies immediately, elsewhere the request
-  // parks until someone decides at the owner listener.
-  if (path === '/personal/v1/workspace-groups' && (method === 'POST' || method === 'GET')) {
-    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED',403);
-    if (method === 'POST') rate(ctx,req);
-    return {status:200,body:workspacePhone(ctx.auth,device.id,method === 'POST' ? jsonBody(req) : undefined)};
+  // Only the local owner may change workspace groups and device grants.
+  if (path === '/personal/v1/workspace-groups') {
+    if (method !== 'GET' || !actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
+    return {status:200,body:workspacePhone(ctx.auth,device.id)};
   }
   if (path === '/personal/v1/launch-workspaces' && method === 'GET') {
     if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
@@ -668,13 +663,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     return { status: 200, body: await ctx.cloudLaunchWorkspaces.directory() };
   }
   if (path === '/personal/v1/launch-workspaces/proposals' && method === 'POST') {
-    rate(ctx, req);
-    if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
-    if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);
-    if (ctx.cloudLaunchWorkspaces === undefined) fail('OPERATION_NOT_ALLOWED', 403);
-    const b = exact(jsonBody(req), 'proposalId', 'launchScopes', 'controls', 'approvals');
-    const out = await ctx.cloudLaunchWorkspaces.propose(device, b);
-    return { status: out['state'] === 'APPLIED' ? 200 : 202, body: out };
+    fail('DEVICE_SCOPE_DENIED', 403);
   }
   if (path.startsWith('/personal/v1/launch-workspaces/proposals/') && method === 'GET') {
     if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);

@@ -12,7 +12,8 @@ const initial = Date.parse('2026-11-21T00:00:00Z');
 const request = { requestKey: 'local-test', target, instruction: 'Run only this scheduled instruction',
   timezone: 'UTC', schedule: { kind: 'interval', everySeconds: 300 }, catchUpSeconds: 600 };
 
-function fixture() {
+function fixture(engineId = 'codex') {
+  const target = { ...request.target, engineId };
   const root = mkdtempSync(join(tmpdir(), 'link-local-schedules-'));
   let store = new GatewayStore(root);
   let now = initial;
@@ -58,6 +59,33 @@ function fixture() {
     restart: () => { store.close(); store = new GatewayStore(root); return build(); },
     close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
+
+it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop'])(
+  '%s dispatches a phone schedule once after restart with the saved model', async engineId => {
+    const f = fixture(engineId);
+    try {
+      const launch = engineId.startsWith('codex')
+        ? { model: 'gpt-5.6-luna', effort: 'medium' } : { model: 'deepseek-v4.1-flash' };
+      f.models([{ modelRef: launch.model, efforts: ['medium'] }]);
+      f.expectsLaunch(launch);
+      const body = { ...request, target: { ...target, engineId }, launch,
+        schedule: { kind: 'once', at: new Date(initial + 60_000).toISOString() } };
+      const scheduler = f.build();
+      const rule = await scheduler.create(body);
+      expect(await scheduler.create(body)).toMatchObject({ ruleId: rule.ruleId, launch });
+      await scheduler.tick();
+      expect(f.count()).toBe(0);
+      f.advance(60_000);
+      const recovered = f.restart();
+      await recovered.tick();
+      expect(f.count()).toBe(1);
+      f.reveal();
+      await recovered.tick();
+      await recovered.tick();
+      expect(recovered.occurrences(String(rule.ruleId)).items).toMatchObject([{ state: 'succeeded' }]);
+      expect(f.count()).toBe(1);
+    } finally { f.close(); }
+  });
 
 it('fires a one-time task with its saved model and effort and refuses to substitute an unavailable effort', async () => {
   const f = fixture();
