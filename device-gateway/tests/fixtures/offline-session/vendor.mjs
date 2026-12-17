@@ -34,7 +34,7 @@ const effort =
   bot?.effort ?? flag('--effort') ?? args.find((v) => v.startsWith('model_reasoning_effort='))?.split('=')[1];
 appendFileSync(
   join(home, 'calls.jsonl'),
-  JSON.stringify({ engine, sessionId, action, model, effort, resume }) + '\n',
+  JSON.stringify({ engine, sessionId, action, model, effort, resume, cwd: process.cwd() }) + '\n',
 );
 const cwd = process.cwd();
 const append = (row) =>

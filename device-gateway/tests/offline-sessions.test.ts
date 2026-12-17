@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type Server } from 'node:https';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -201,6 +201,7 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'session-offline-'));
     mkdirSync(join(root, 'work'));
+    mkdirSync(join(root, 'host-only'));
     writeFileSync(join(root, 'calls.jsonl'), '');
     const profiles = join(root, 'Library/Application Support/Claude/claude-code-sessions/test');
     mkdirSync(join(profiles, 'offline'), { recursive: true });
@@ -281,7 +282,7 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       execFileSync(
         process.execPath,
         [join(import.meta.dirname, 'fixtures/offline-session/vendor.mjs'), flag, 'QA_NEW ANCHOR-' + marker],
-        { cwd: join(root, 'work'), env: { HOME: root, PATH: root, QA_ENGINE: engineId } },
+        { cwd: join(root, 'host-only'), env: { HOME: root, PATH: root, QA_ENGINE: engineId } },
       );
       const sessionId = calls().at(-1)!.sessionId;
       if (engineId === 'claude-desktop') {
@@ -289,13 +290,21 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
         const directory = join(root, 'Library/Application Support/Claude/claude-code-sessions/test/offline');
         writeFileSync(
           join(directory, 'local_' + sessionId + '.json'),
-          JSON.stringify({ cliSessionId: sessionId, cwd: join(root, 'work'), lastActivityAt: Date.now() }),
+          JSON.stringify({ cliSessionId: sessionId, cwd: join(root, 'host-only'), lastActivityAt: Date.now() }),
         );
       }
       const page = await ok(
         path + '/history/sessions/' + sessionId + '?engine=' + engineId + '&limit=20&continuation=1',
       );
       expect(page.continuation?.route).toBeTruthy();
+      const poll = await ok(path + '/history/sessions/' + sessionId + '?engine=' + engineId +
+        '&projectId=' + page.continuation.projectId + '&after=0&sessionRoute=' + page.continuation.route);
+      expect(poll.sessionId).toBe(sessionId);
+      const scoped = path + '/history/sessions/' + sessionId + '?engine=' + engineId +
+        '&projectId=' + page.continuation.projectId;
+      expect((await call(scoped)).status).toBe(404);
+      expect((await call(scoped + '&hostSession=1')).status).toBe(400);
+      expect((await call(scoped + '&sessionRoute=' + '0'.repeat(64))).status).toBe(403);
       const before = calls().length;
       for (let turn = 1; turn <= 2; turn++) {
         const receipt = await ok(path + '/tasks', {
@@ -308,6 +317,7 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
           ...selection(engineId),
         });
         const reply = await finished(path + '/tasks/' + receipt.taskId);
+        expect(calls().at(-1)).toMatchObject({cwd: realpathSync(join(root, 'host-only'))});
         expect(reply.nativeSessionId).toBe(sessionId);
         expect(reply.output).toContain(engineId + '/RESUME/' + marker);
       }

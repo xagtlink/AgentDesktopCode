@@ -990,6 +990,13 @@ export class LocalTaskAccess {
         }
       }
       const project = params.get('projectId');
+      const sessionRoute = params.get('sessionRoute');
+      if (historyTranscript && sessionRoute !== null) {
+        const scope = grants.find(s => s.engineId === engine && s.projectId === project);
+        if (!scope || this.sessionRoute(d, scope, p[3]!) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
+        params.delete('sessionRoute');
+        if (!binding.connectionId.startsWith('managed-')) params.set('hostSession', '1');
+      }
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
       if (project !== null && !(d.launchScopes ?? []).some(scope =>
         scope.backendStoreId === backend && scope.projectId === project && scope.engineId === engine)) {
@@ -1290,9 +1297,10 @@ export class LocalTaskAccess {
         const scope = d.launchScopes?.find(s => s.backendStoreId === backend && s.engineId === message.engineId &&
           this.sessionRoute(d, s, continueSessionId) === sessionRoute);
         if (!scope) fail('DEVICE_SCOPE_DENIED', 403);
-        // launch() reauthorizes at dispatch and the worker checks the actual session cwd.
+        // Only this authenticated route may ask the host to resume in its own directory.
+        const hostSession = !(await this.connectionForStore(backend)).connectionId.startsWith('managed-');
         return this.launch(token, backend, { ...message, projectId: scope.projectId,
-          sharedSession: true, adoptSessionId: continueSessionId }, key);
+          sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, hostSession);
       }
       if (isRecord(body) && body.accessMode !== undefined && body.accessMode !== 'workspace') fail('DEVICE_SCOPE_DENIED', 403);
       return this.launch(token, backend, body, key);
@@ -1785,6 +1793,7 @@ export class LocalTaskAccess {
       if (name === 'engine' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
       if (name === 'projectId' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) continue;
       if (name === 'limit' && /^[1-9][0-9]?$/.test(value) && Number(value) <= (transcript ? 20 : 50)) continue;
+      if (transcript && name === 'sessionRoute' && /^[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'continuation' && value === '1') continue;
       if (transcript && name === 'before' && /^[1-9][0-9]{0,14}$/.test(value)) continue;
       if (transcript && name === 'after' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
@@ -1855,6 +1864,8 @@ export class LocalTaskAccess {
       const {backendStoreId, projectId} = scope;
       const query = new URLSearchParams(params);
       query.set('projectId', projectId);
+      const binding = await this.connectionForStore(backendStoreId);
+      if (!binding.connectionId.startsWith('managed-')) query.set('hostSession', '1');
       if (engine === 'codex-desktop') query.set('display', 'control');
       const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
       let reply = await read();
@@ -1896,7 +1907,7 @@ export class LocalTaskAccess {
     return this.launch(token, backend, body, key, botMcp);
   }
 
-  private async launch(token: BotLaunchActor, backend: string, body: unknown, key: string | null, botMcp?: Json): Promise<LocalResult> {
+  private async launch(token: BotLaunchActor, backend: string, body: unknown, key: string | null, botMcp?: Json, hostSession = false): Promise<LocalResult> {
     const office = isRecord(body) && 'nativeWorkSpec' in body;
     // model/effort are optional per-task selections; exact() is strict both
     // ways, so they ride alongside the required envelope and forward verbatim
@@ -2032,6 +2043,7 @@ export class LocalTaskAccess {
         fail('DEVICE_SCOPE_DENIED',403);
     }
     if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(device, parsed.adoptEngine)) fail('DEVICE_SCOPE_DENIED', 403);
+    if (hostSession) parsed.hostSession = true;
     const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
       ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
 
