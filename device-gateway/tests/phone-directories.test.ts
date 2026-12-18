@@ -18,6 +18,13 @@ describe('per-phone directory delegation',()=>{
     writeFileSync(policy,JSON.stringify({phone:[{path,engines:['codex'],exclude:['private'],create:true,system:false}]}));
   });
   afterEach(()=>{vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true});});
+  it('accepts configured ACP engines only under their owner-granted directory',()=>{
+    writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],engines:['acp-example']}]}));
+    expect(approved('phone',{paths:[path],engines:['acp-example']})).toBe(true);
+    expect(approved('phone',{paths:[path],engines:['acp-other']})).toBe(false);
+    expect(approved('other',{paths:[path],engines:['acp-example']})).toBe(false);
+    expect(approved('phone',{paths:[join(path,'private')],engines:['acp-example']})).toBe(false);
+  });
   it('resumes only the same directory query under the same policy',async()=>{
     for(let i=0;i<205;i++) mkdirSync(join(path,'unit-'+i));
     const first=await browse('phone',{query:'unit-'});

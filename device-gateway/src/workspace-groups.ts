@@ -1,4 +1,4 @@
-import { approved } from './phone-directories.js';
+import { approved, delegatedEngine } from './phone-directories.js';
 import { readFileSync } from 'node:fs';
 import { fail, isRecord } from './protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,8 +30,8 @@ export function workspacePhone(key:object, device:string, body?:unknown, delegat
       || (operation!=='save' && operation!=='remove')
       || !Array.isArray(paths) || !paths.length || paths.length>12 || !paths.every(p=>clean(p,1024) &&
           (p.startsWith('/') || (process.platform === 'win32' && /^[a-z]:[\\/]/i.test(p))))
-      || !Array.isArray(engines) || !engines.length || engines.length>4
-      || !engines.every(e=>['claude','codex','claude-desktop','codex-desktop'].includes(e))
+      || !Array.isArray(engines) || !engines.length
+      || !engines.every(delegatedEngine)
       || paths.length * engines.length>32) fail('INVALID_REQUEST',400);
   const request={requestId,operation,name,paths,engines,group};
   if (current && current.request.requestId===requestId) {

@@ -1856,7 +1856,7 @@ export class LocalTaskAccess {
 
   private async sessionTranscript(device: Device, origin: string, engine: string, session: string,
                                   scopes: LaunchScope[], params: URLSearchParams): Promise<Json | undefined> {
-    if (!['codex', 'claude', 'codex-desktop', 'claude-desktop'].includes(engine)) return;
+    if (!['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok'].includes(engine) && !engine.startsWith('acp-')) return;
     const candidates = scopes.filter(s => s.engineId === engine &&
       (!params.has('projectId') || s.projectId === params.get('projectId')))
       .sort((a, b) => Number(b.backendStoreId === origin) - Number(a.backendStoreId === origin));

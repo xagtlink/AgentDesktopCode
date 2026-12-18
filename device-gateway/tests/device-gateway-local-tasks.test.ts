@@ -910,10 +910,10 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
-  it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop'])(
+  it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok', 'acp-example'])(
     '%s routes messages to the original session, preserves the model and honors revocation', async engineId => {
     const options = engineId.startsWith('codex')
-      ? {model: 'gpt-5.6-luna', effort: 'medium'} : {model: 'deepseek-v4.1-flash'};
+      ? {model: 'gpt-5.6-luna', effort: 'medium'} : {model: engineId === 'grok' ? 'grok-4.7' : 'deepseek-v4.1-flash'};
     const {access, devices} = harness();
     fx.sharedEngine = engineId;
     const device = devices.get('dev1')!;
