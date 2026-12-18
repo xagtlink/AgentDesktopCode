@@ -88,6 +88,8 @@ profile uses its own configured provider and remains available.
 |---|---|---|
 | `DEVICE_GATEWAY_ORIGIN` | `https://127.0.0.1:8443` | public https origin in invites + TLS SANs |
 | `GATEWAY_PORT` | `8443` | phone listener port inside the container |
+| `DEVICE_GATEWAY_PROFILE` | unset | Set `LOCAL_CLI` for local owner-managed scheduling. Per-device schedule grants are still required. |
+| `PI_EXTRA_MODEL_NAMES` | empty | Up to 16 comma-separated additional model names on the same local provider. Hosted and fixture modes reject this option. |
 | `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_DEFAULT_MODEL` | — | worker model pool binding |
 | `PI_PROJECT_ID` | `pi-workspace` | launch-scope project id |
 | `INVITE_ACTIONS` | `OBSERVE,CONTROL,INTERACT,LAUNCH` | granted phone actions |

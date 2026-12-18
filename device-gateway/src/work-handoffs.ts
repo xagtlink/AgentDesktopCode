@@ -2882,14 +2882,16 @@ export class WorkHandoffAccess implements GatewayWorkHandoffs {
     return receipts.some((r) => r.effect === effect);
   }
 
-  /** True while staged worker uploads still need the follow-up delivery and
-   *  no bound receipt exists yet — takeover waits on real consumption. */
-  private attachPending(items: Item[], stagedRefs: Record<string, string>, receipts: Receipt[]): boolean {
-    const any = items.some((i) => {
-      const ref = stagedRefs[i.relName];
-      return ref != null && !ref.startsWith('pac-export:');
-    });
-    return any && !this.hasReceipt(receipts, 'MATERIAL_BOUND');
+  // A receipt confirms attachment, not consumption. A launch reply from
+  // before the attachments arrived cannot prove takeover, even after binding.
+  private requiresMaterialTurn(refs: Record<string, string>): boolean {
+    return Object.values(refs).some(ref => !ref.startsWith('pac-export:'));
+  }
+
+  private importLaunchPrompt(imp: HandoffImport, prompt: string): string {
+    if (imp.targetEngineId !== 'sage-pi' || !this.requiresMaterialTurn(imp.stagedRefs)) return prompt;
+    return '交接材料将在下一条消息中附上。当前不要调用工具或寻找文件，仅回复“等待交接材料”。'
+      + '收到材料后再执行以下任务：\n' + prompt;
   }
 
   private async createAcs(d: Device, h: Handoff): Promise<void> {
@@ -3220,7 +3222,7 @@ export class WorkHandoffAccess implements GatewayWorkHandoffs {
       `import:${imp.importId}`, 0, imp.receipts, this.targetRefOfManifest(at(manifest, 'targetAgentRef')), imp.deviceId);
     return this.nativeEvidenceJson(d, imp.targetStoreId!, imp.targetTaskRef,
       this.sourceKey(imp.deviceId, `import-launch:${imp.importId}`), this.sourceKey(imp.deviceId, `import:${imp.importId}`),
-      this.attachPending(items, imp.stagedRefs, imp.receipts));
+      this.requiresMaterialTurn(imp.stagedRefs));
   }
 
   // ---------- cancel ----------
@@ -3952,7 +3954,7 @@ export class WorkHandoffAccess implements GatewayWorkHandoffs {
           if (recovery) this.importRecoveryFor(current, imp);
           imp.targetLaunchWire ??= {
             requestKey: createKey, projectId: imp.targetProjectRef, engineId: imp.targetEngineId,
-            optionsRevision: imp.targetOptionsRevision, instruction: prompt,
+            optionsRevision: imp.targetOptionsRevision, instruction: this.importLaunchPrompt(imp, prompt),
             ...(imp.targetPolicyPresetId ? { policyPresetId: imp.targetPolicyPresetId } : {}),
           };
           this.saveImport(imp);
@@ -3991,7 +3993,7 @@ export class WorkHandoffAccess implements GatewayWorkHandoffs {
         projectId: imp.targetProjectRef,
         engineId: imp.targetEngineId,
         optionsRevision,
-        instruction: prompt,
+        instruction: this.importLaunchPrompt(imp, prompt),
       };
       const reply = await this.local.nativeCall(imp.targetStoreId!, 'POST', '/tasks', wire, createKey);
       if (reply.status < 200 || reply.status >= 300) {

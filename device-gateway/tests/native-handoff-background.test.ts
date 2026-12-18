@@ -71,3 +71,23 @@ it('a restarted native coordinator advances only confirmed work with the origina
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('an imported Pi launch reply cannot stand in for an answer to bound materials', async () => {
+  const messages = {turns:{} as Record<string,unknown>, items:[] as unknown[]};
+  const local = {nativeCall:vi.fn(async () => messages), okNative:() => messages} as unknown as GatewayLocalTasks;
+  const access = new WorkHandoffAccess({} as GatewayStore, {} as GatewayAuth, undefined, local, '', '', 'demo');
+  const imp = {
+    deviceId:'d', importId:'i', targetTaskRef:'task', targetEngineId:'sage-pi', targetStoreId:'s',
+    manifestJson:JSON.stringify({items:[{relName:'conversation.txt',type:'TRANSCRIPT'}],targetAgentRef:{}}),
+    stagedRefs:{'conversation.txt':'matref-1'}, receipts:[{effect:'MATERIAL_BOUND'}],
+  } as unknown as Parameters<typeof access['importEvidenceJson']>[1];
+  expect(access['importLaunchPrompt'](imp,'resume')).toContain('等待交接材料');
+  const launch = access['sourceKey']('d','import-launch:i');
+  const follow = access['sourceKey']('d','import:i');
+  messages.turns[launch] = {state:'SUCCEEDED'};
+  messages.items.push({role:'assistant',commandId:launch});
+  expect(await access['importEvidenceJson']({id:'d'} as Device, imp)).toBeNull();
+  messages.turns[follow] = {state:'SUCCEEDED'};
+  messages.items.push({role:'assistant',commandId:follow});
+  expect(await access['importEvidenceJson']({id:'d'} as Device, imp)).toContain(follow);
+});

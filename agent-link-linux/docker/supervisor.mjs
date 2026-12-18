@@ -164,6 +164,13 @@ process.on('SIGTERM', stopAll);
 process.on('SIGINT', stopAll);
 
 const piMain = '/app/pi/dist/host/main.js';
+// Additional local Pi models share the configured endpoint and credential.
+// Do not accept endpoint overrides or change the hosted member model pool.
+const extraModels = (process.env.PI_EXTRA_MODEL_NAMES ?? '').split(',').map(s => s.trim()).filter(Boolean);
+if (extraModels.length && (hostedPi || fixtureModel || extraModels.length > 16 ||
+    extraModels.some(name => !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(name)))) {
+  throw new Error('Invalid local Pi model list');
+}
 const workerEnv = {
   ...(process.env.SAGE_PI_CLOUD_DEV === '1' ? { SAGE_PI_CLOUD_DEV: '1' } : {}),
   ...(process.env.SAGE_PI_CLOUD_DEV === '1' && process.env.SAGE_CLOUD_DEV_EFFORT
@@ -172,6 +179,7 @@ const workerEnv = {
   MODEL_BASE_URL: modelBase,
   MODEL_API_KEY: modelKey ?? '',
   MODEL_DEFAULT_MODEL: modelName,
+  PI_MODELS: JSON.stringify([...new Set(extraModels)].map(name => ({name}))),
 };
 
 // pi init is idempotent for an unchanged project path — re-run each boot so a
@@ -247,7 +255,9 @@ const gateway = spawnLogged('gateway', 'node', ['/app/device-gateway.mjs'], {
     AGENT_LINK_FILES_STATE: join(dataDir, 'link-files'),
     AGENT_LINK_FILES_NAME: 'Sage Pi',
     ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
-  } : { DEVICE_GATEWAY_ALLOW_UNLICENSED_DEVELOPMENT: '1' }),
+  } : process.env.DEVICE_GATEWAY_PROFILE === 'LOCAL_CLI'
+    ? { DEVICE_GATEWAY_PROFILE: 'LOCAL_CLI' }
+    : { DEVICE_GATEWAY_ALLOW_UNLICENSED_DEVELOPMENT: '1' }),
   WORKER_LOCAL_URL: piOrigin,
   WORKER_LOCAL_TOKEN: workerToken,
   WORKER_LOCAL_CONNECTION_ID: 'sage-pi',

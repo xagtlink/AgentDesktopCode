@@ -509,6 +509,13 @@ export class LocalTaskAccess {
       fail('LOCAL_BINDING_MISMATCH',409);
     await this.auth.authorizeLaunch(token,backend,project,engine);
     const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
+    // Pi answers from a frozen copy of the source task only. Never forward
+    // another project's filesystem path or substitute the default workspace.
+    if (engine === 'sage-pi' && backend === source && info.engineId === engine &&
+        info.projectId === project && info.available !== false) {
+      if ((await this.auth.authenticate(token)).revision !== revision) fail('GRANT_REVISION_CONFLICT',409);
+      return {...target, isolated:true};
+    }
     if(info.available===false || info.projectId!==project || info.engineId!==engine || typeof info.workspaceRoot!=='string'
        || !isAbsolute(info.workspaceRoot)) fail('LOCAL_BINDING_MISMATCH',409);
     const identity=this.ok(await this.source(source,'GET','/identity'));
@@ -1323,8 +1330,8 @@ export class LocalTaskAccess {
         const fileChunk = p.length === 8 && p[3] === 'files' && p[5] === 'chunks';
         const chunkRead = artifactChunk || fileChunk;
         const read = chunkRead || p.length === 3
-          || (p.length === 4 && ['events', 'output', 'metrics', 'messages', 'input-requests', 'artifacts', 'files', 'questions'].includes(p[3]!))
-          || (p.length === 5 && (p[3] === 'artifacts' || p[3] === 'files'));
+          || (p.length === 4 && ['events', 'output', 'metrics', 'messages', 'input-requests', 'artifacts', 'files', 'questions', 'auxiliary-sessions'].includes(p[3]!))
+          || (p.length === 5 && (p[3] === 'artifacts' || p[3] === 'files' || p[3] === 'auxiliary-sessions'));
         if (!read) fail('OPERATION_NOT_ALLOWED', 403);
         let tail = `/tasks/${task}`;
         for (let i = 3; i < p.length; i++) tail += `/${p[i]}`;
@@ -1422,7 +1429,7 @@ export class LocalTaskAccess {
         return { status: 200, body: publicView };
       }
       if (method === 'POST'
-          && ((p.length === 4 && (p[3] === 'commands' || p[3] === 'messages' || p[3] === 'questions'))
+          && ((p.length === 4 && (p[3] === 'commands' || p[3] === 'messages' || p[3] === 'questions' || p[3] === 'auxiliary-sessions'))
             || (p.length === 6 && p[3] === 'input-requests' && p[5] === 'responses'))) {
         return this.input(token, backend, task, p, body, key);
       }
@@ -2363,7 +2370,9 @@ export class LocalTaskAccess {
   ): Promise<LocalResult> {
     const stop = p.length === 4 && p[3] === 'commands';
     const response = p.length === 6;
-    const question = p.length === 4 && p[3] === 'questions';
+    const auxiliary = p.length === 4 && p[3] === 'auxiliary-sessions';
+    const question = auxiliary || (p.length === 4 && p[3] === 'questions');
+    if (auxiliary) exact(body, 'requestKey', 'question');
     // model/effort may ride on follow-up messages (mid-task model switch);
     // they sit outside exact() like on launch and forward verbatim — the
     // worker validates the ref against its advertised catalog.
@@ -2394,7 +2403,7 @@ export class LocalTaskAccess {
     }
     id(key);
     if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
-    const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : question ? 'QUESTION' : text(parsed, 'kind');
+    const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : auxiliary ? 'AUX_SESSION_CREATE' : question ? 'QUESTION' : text(parsed, 'kind');
     const action = stop ? 'CONTROL' : response ? 'APPROVE' : 'INTERACT';
     if (operation === 'ACCESS_MODE' || 'accessMode' in parsed) fail('DEVICE_SCOPE_DENIED', 403);
     if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE'].includes(operation))
@@ -2598,7 +2607,7 @@ export class LocalTaskAccess {
     });
     if (recover) return this.recoverInput(token, backend, task, key!);
 
-    const tail = `/tasks/${task}${stop ? '/commands' : question ? '/questions' : response ? `/input-requests/${p[4]}/responses` : '/messages'}`;
+    const tail = `/tasks/${task}${stop ? '/commands' : auxiliary ? '/auxiliary-sessions' : question ? '/questions' : response ? `/input-requests/${p[4]}/responses` : '/messages'}`;
     try {
       const deadline = this.launchDeadline?.();
       const recheck = botToolResponse && this.controllerHandlesInput ? () => {

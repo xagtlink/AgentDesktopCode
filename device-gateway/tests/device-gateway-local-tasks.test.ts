@@ -353,6 +353,7 @@ class Fixture {
           }
           if (rest === '/commands') { send(200, { state: 'ACCEPTED' }); return; }
           if (rest === '/messages') { send(200, { state: 'SENT' }); return; }
+          if (rest === '/auxiliary-sessions') { send(202, { auxSessionId:'aux-one' }); return; }
           if (rest === '/questions') { send(200, { state: 'ACCEPTED' }); return; }
           if (rest.startsWith('/input-requests/') && rest.endsWith('/responses')) {
             send(200, { accepted: true });
@@ -1361,6 +1362,21 @@ describe('LocalTaskAccess inputs', () => {
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks/native-t1/commands`,
       inputBody({ requestKey: 'c-w', intent: 'STOP' }), 'c-w')))
       .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  });
+
+  it('binds auxiliary questions to INTERACT and rejects cross-route key reuse', async () => {
+    const {access, devices} = harness();
+    const path = `${ROOT}/${STORE}/tasks/native-t1`;
+    const payload = {requestKey:'aux-create',question:'why?'};
+    const create = () => remote(access, 'POST', path+'/auxiliary-sessions', payload, payload.requestKey);
+    expect((await create()).body).toMatchObject({operation:'AUX_SESSION_CREATE', state:'OBSERVED',
+      source:{auxSessionId:'aux-one'}});
+    await create();
+    expect(fx.posts('/local/v1/tasks/native-t1/auxiliary-sessions')).toHaveLength(1);
+    expect(await codeOf(remote(access,'POST',path+'/questions',payload,payload.requestKey)))
+      .toEqual({code:'IDEMPOTENCY_PAYLOAD_MISMATCH',status:409});
+    devices.get('dev1')!.actions = ['OBSERVE'];
+    expect(await codeOf(create())).toEqual({code:'DEVICE_SCOPE_DENIED',status:403});
   });
 
   it('dispatches a side question without target pins or a session capability', async () => {
