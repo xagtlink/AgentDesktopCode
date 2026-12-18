@@ -223,7 +223,9 @@ public static class TrayMenuModel
         "opencode" => "OpenCode",
         "devin" => "Devin",
         "gemini" => "Gemini CLI",
-        "grok" => "Grok Build",
+        "grok" => "Grok Build Desktop",
+        "acp-cursor" or "acp-grok-cli" => "Grok Build CLI",
+        "acp-gemini" => "Gemini CLI",
         _ => engine,
     };
 
