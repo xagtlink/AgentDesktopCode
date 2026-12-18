@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
 import { fail, isRecord } from './protocol.js';
 
-type Root = {path:string; engines:string[]; exclude:string[]; create:boolean; system:boolean; browseOnly?:boolean};
+type Root = {path:string; engines:string[]; exclude:string[]; create:boolean; system:boolean; remark?:string; browseOnly?:boolean};
 const blocked = new Set(['node_modules','build','target','dist','deriveddata','vendor','__pycache__','pods']);
 const deny = ():never => fail('DEVICE_SCOPE_DENIED',403);
 export const delegatedEngine = (engine:unknown):engine is string => typeof engine === 'string' &&

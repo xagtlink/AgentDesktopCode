@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 // Transient mailbox shared by the two listeners of a single gateway.
 // Durable groups and decisions belong to Link. Restart drops pending writes.
-type Row = { delegated?:boolean, device:string, id:string, state:string, expires:number, request:Record<string,unknown>, waitForCatalog?:boolean };
+type Row = { delegated:true, device:string, id:string, state:string, expires:number, request:Record<string,unknown> };
 const catalogs = new WeakMap<object,Record<string,unknown>>();
 const boxes = new WeakMap<object, Map<string,Row>>();
 function box(key:object) {
@@ -14,10 +14,10 @@ function box(key:object) {
   for (const [k,v] of rows) if(v.expires <= Date.now()) rows.delete(k);
   return rows;
 }
-export function workspacePhone(key:object, device:string, body?:unknown, delegated=false) {
+export function workspacePhone(key:object, device:string, body?:unknown) {
   const rows = box(key);
   const current = rows.get(device);
-  if(current?.delegated && ['PENDING','SYNCING'].includes(current.state) && !approved(device,current.request)) current.state='REJECTED';
+  if(current && ['PENDING','SYNCING'].includes(current.state) && !approved(device,current.request)) current.state='REJECTED';
   if (body === undefined) {
     const catalog=catalogs.get(key)?.[device];
     const groups=Array.isArray(catalog)?catalog.filter(row=>isRecord(row) && (!row.delegated || approved(device,row))):[];
@@ -39,9 +39,8 @@ export function workspacePhone(key:object, device:string, body?:unknown, delegat
     return current;
   }
   if (current?.state==='PENDING'||current?.state==='SYNCING') fail('WORKSPACE_PENDING',409);
-  const row = {device,id:randomUUID(),state:'PENDING',expires:Date.now()+300000,
+  const row:Row = {device,delegated:true,id:randomUUID(),state:'PENDING',expires:Date.now()+300000,
     request};
-  if(delegated) Object.assign(row,{delegated:true});
   rows.set(device,row);
   return row;
 }
@@ -49,7 +48,7 @@ export function workspaceOwner(key:object, body?:unknown) {
   const rows=box(key);
   if(body===undefined) {
     for(const row of rows.values()) {
-      if(row.state==='PENDING' && row.delegated && !approved(row.device,row.request)) row.state='REJECTED';
+      if(row.state==='PENDING' && !approved(row.device,row.request)) row.state='REJECTED';
     }
     return {requests:[...rows.values()].filter(r=>r.state==='PENDING')};
   }
@@ -62,7 +61,7 @@ export function workspaceOwner(key:object, body?:unknown) {
         const current = Array.isArray(groups) && groups.find(
           item => isRecord(item) && item.group === row.request.group);
         if (row.request.operation === 'remove' ? !current : current?.ready === true &&
-            (!row.delegated || current.requestId === row.request.requestId)) {
+            current.requestId === row.request.requestId) {
           row.state = 'APPLIED';
         }
       }
@@ -73,7 +72,6 @@ export function workspaceOwner(key:object, body?:unknown) {
   const row=rows.get(body.device);
   if(!row || row.id!==body.id || row.state!=='PENDING') fail('NOT_FOUND',404);
   row.state=String(body.state);
-  if (body.waitForCatalog === true) row.waitForCatalog = true;
   return {ok:true};
 }
 

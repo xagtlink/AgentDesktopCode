@@ -18,6 +18,14 @@ describe('per-phone directory delegation',()=>{
     writeFileSync(policy,JSON.stringify({phone:[{path,engines:['codex'],exclude:['private'],create:true,system:false}]}));
   });
   afterEach(()=>{vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true});});
+  it('keeps display remarks per device without granting paths by label',()=>{
+    writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],remark:'Daily projects',system:true}]}));
+    expect(rootsFor('phone')[0]).toMatchObject({remark:'Daily projects',path,system:true});
+    expect(rootsFor('other')).toEqual([]);
+    expect(approved('phone',{paths:['Daily projects'],engines:['codex']})).toBe(false);
+    expect(approved('phone',{paths:[path],engines:['codex']})).toBe(true);
+    expect(approved('phone',{paths:[path],engines:['claude']})).toBe(false);
+  });
   it('accepts configured ACP engines only under their owner-granted directory',()=>{
     writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],engines:['acp-example']}]}));
     expect(approved('phone',{paths:[path],engines:['acp-example']})).toBe(true);
@@ -55,7 +63,7 @@ describe('per-phone directory delegation',()=>{
   });
   it('does not apply an older catalog while a replacement group syncs',()=>{
     const key={},request={operation:'save',paths:[path],engines:['codex'],group:'group',name:'group',requestId:'new'};
-    const row=workspacePhone(key,'phone',request,true);
+    const row=workspacePhone(key,'phone',request);
     workspaceOwner(key,{device:'phone',id:'id' in row?row.id:'',state:'SYNCING'});
     for(const requestId of ['old','new']) {
       workspaceOwner(key,{synced:true,catalogs:{phone:[{group:'group',requestId,ready:true}]}});
@@ -69,9 +77,9 @@ describe('per-phone directory delegation',()=>{
     const request={operation:'save',group:'g',name:'Demo',requestId:'initial',paths:[folder],engines:['codex']};
     const catalog=(groups:unknown[])=>workspaceOwner(key,{synced:true,catalogs:{phone:groups}});
     const sync=(body:typeof request)=>{
-      const receipt=workspacePhone(key,device,body,true);
-      expect(workspacePhone(key,device,body,true)).toEqual(receipt);
-      expect(()=>workspacePhone(key,device,{...body,name:'changed'},true)).toThrow();
+      const receipt=workspacePhone(key,device,body);
+      expect(workspacePhone(key,device,body)).toEqual(receipt);
+      expect(()=>workspacePhone(key,device,{...body,name:'changed'})).toThrow();
       expect(workspaceOwner(key)).toMatchObject({requests:[{request:body}]});
       workspaceOwner(key,{device,id:'id' in receipt?receipt.id:'',state:'SYNCING'});
       expect(workspacePhone(key,device)).toMatchObject({state:'SYNCING'});
@@ -122,7 +130,7 @@ describe('per-phone directory delegation',()=>{
     for(const p of [dir,join(path,'alias'),join(path,'private'),join(path,'node_modules'),path+'/../repos'])
       expect(approved('phone',{...body,paths:[p]})).toBe(false);
     const key={};
-    workspacePhone(key,'phone',body,true);
+    workspacePhone(key,'phone',body);
     expect(workspaceOwner(key)).toMatchObject({requests:[{delegated:true}]});
     writeFileSync(policy,'{}');
     expect(workspaceOwner(key)).toEqual({requests:[]});

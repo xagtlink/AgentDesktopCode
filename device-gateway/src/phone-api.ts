@@ -681,7 +681,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     const body=jsonBody(req);
     if(body.operation==='browse'||body.operation==='mkdir') return {status:200,body:await browse(device.id,body)};
     if(body.group==='system-default' || !approved(device.id,body)) fail('DEVICE_SCOPE_DENIED',403);
-    return {status:200,body:workspacePhone(ctx.auth,device.id,body,true)};
+    return {status:200,body:workspacePhone(ctx.auth,device.id,body)};
   }
   if (path === '/personal/v1/launch-workspaces' && method === 'GET') {
     if (!actions.has('LAUNCH')) fail('DEVICE_SCOPE_DENIED', 403);

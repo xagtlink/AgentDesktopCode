@@ -56,6 +56,13 @@ public partial class MainWindow
                 {
                     var path = (string)root["path"]!;
                     list.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap });
+                    var label = new TextBox { Text = (string?)root["remark"] ?? "", ToolTip = "显示备注", MaxLength = 60 };
+                    list.Children.Add(label);
+                    list.Children.Add(LibraryButton("保存显示备注", async () => {
+                        dialog.Close();
+                        await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject { ["path"]=path, ["rename"]=true, ["remark"]=label.Text }));
+                    }));
+                    if ((bool?)root["system"] == true) { list.Children.Add(SectionLabel("默认工作区 · 不可移除")); continue; }
                     list.Children.Add(LibraryButton("移除目录授权", async () => {
                         dialog.Close();
                         await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject { ["path"]=path, ["remove"]=true }));
@@ -77,10 +84,10 @@ public partial class MainWindow
             list.Children.Add(create);
             list.Children.Add(SectionLabel("排除目录名，英文逗号分隔"));
             list.Children.Add(exclude);
-            async void AddRoot(bool system)
+            async void AddRoot()
             {
                 var picker = new Microsoft.Win32.OpenFolderDialog();
-                if (!system && picker.ShowDialog(dialog) != true) return;
+                if (picker.ShowDialog(dialog) != true) return;
                 var engines = new JsonArray();
                 if (codex.IsChecked==true) engines.Add("codex");
                 if (claude.IsChecked==true) engines.Add("claude");
@@ -89,29 +96,13 @@ public partial class MainWindow
                 if (engines.Count==0 && browseOnly.IsChecked!=true) return;
                 dialog.Close();
                 await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject {
-                    ["system"]=system, ["path"]=system?"":picker.FolderName, ["engines"]=engines,
+                    ["path"]=picker.FolderName, ["engines"]=engines,
                     ["browseOnly"]=browseOnly.IsChecked==true, ["create"]=create.IsChecked==true, ["exclude"]=exclude.Text
                 }));
             }
-            list.Children.Add(LibraryButton("授权顶层目录…",()=>AddRoot(false)));
-            list.Children.Add(LibraryButton("添加默认工作区",()=>AddRoot(true)));
+            list.Children.Add(LibraryButton("添加授权目录…",AddRoot));
         }
 
-        foreach (var item in data["directories"]!.AsArray().OfType<JsonObject>())
-        {
-            if ((bool?)item["delegated"] == true) continue;
-            var device = (string)item["device"]!;
-            var id = (string)item["id"]!;
-            var request = item["request"]!;
-            var action = (string?)request["operation"] == "remove" ? "移出" : "授权";
-            var paths = string.Join("\n", request["paths"]!.AsArray());
-            var engines = string.Join(", ", request["engines"]!.AsArray());
-            ShowDetails(device, $"{action} · {request["name"]} · {engines}\n{paths}");
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            buttons.Children.Add(LibraryButton("确认" + action, () => Decide(device, id, true)));
-            buttons.Children.Add(LibraryButton("拒绝", () => Decide(device, id, false)));
-            list.Children.Add(buttons);
-        }
         if (data["bot"] is JsonObject bot)
         {
             foreach (var item in bot["requests"]!.AsArray().OfType<JsonObject>())
@@ -144,6 +135,7 @@ public partial class MainWindow
             var state = group["grants"]!.AsArray().Count == 0 ? "等待 Worker 就绪" : "已批准";
             ShowDetails(device, $"{state} · {group["name"]} · {string.Join(", ", group["engines"]!.AsArray())}\n" +
                 string.Join("\n", group["paths"]!.AsArray()));
+            if (key == "dir:system-default") continue;
             list.Children.Add(LibraryButton("撤回此项授权", () => Decide(device, key, false, revoke: true)));
         }
         dialog.ShowDialog();
