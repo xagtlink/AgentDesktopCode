@@ -848,7 +848,8 @@ export class LocalTaskAccess {
       const params = new URLSearchParams(query);
       const engine = params.get('engine'), project = p[2]!;
       const needle = params.get('q'), session = params.get('sessionId'), task = params.get('taskId');
-      const allowed = ['engine', 'q', 'sessionId', 'taskId'];
+      const sessionRoute = params.get('sessionRoute');
+      const allowed = ['engine', 'q', 'sessionId', 'taskId', 'sessionRoute'];
       if ([...params.keys()].some(k => !allowed.includes(k) || params.getAll(k).length !== 1)
           || !engine || !needle?.trim() || Buffer.byteLength(needle) > 256 || /[\x00-\x1f\x7f]/.test(needle)
           || session !== null && task !== null) fail('INVALID_REQUEST', 400);
@@ -857,6 +858,12 @@ export class LocalTaskAccess {
       const revision = d.revision;
       if (task !== null) { id(task); await this.auth.authorizeLocal(token, backend, task, 'OBSERVE'); }
       await this.auth.authorizeLaunch(token, backend, project, engine);
+      if (sessionRoute !== null) {
+        const scope = (d.launchScopes ?? []).find(s => s.backendStoreId === backend && s.projectId === project && s.engineId === engine);
+        if (!session || !scope || this.sessionRoute(d, scope, session) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
+        params.delete('sessionRoute');
+        if (!(await this.connectionForStore(backend)).connectionId.startsWith('managed-')) params.set('hostSession', '1');
+      }
       const result = this.ok(await this.source(backend, 'GET', '/projects/' + project + '/file-search?' + params));
       if (result.schemaVersion !== 'workspace-file-search/1' || result.projectId !== project
           || result.engineId !== engine || result.taskId !== task || result.sessionId !== session
@@ -1070,7 +1077,7 @@ export class LocalTaskAccess {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
       if (isRecord(body) && body.intent === 'COMPACT') {
-        const parsed = exact(body, 'requestKey', 'intent', 'engine', 'projectId');
+        const parsed = exact(body, 'requestKey', 'intent', 'engine', 'projectId', 'sessionRoute');
         const clientKey = text(parsed, 'requestKey');
         id(clientKey);
         if (key !== clientKey) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
@@ -1082,10 +1089,17 @@ export class LocalTaskAccess {
           fail('DEVICE_SCOPE_DENIED', 403);
         }
         await this.auth.authorizeLaunch(token, backend, projectId, engine);
+        const {sessionRoute, ...command} = parsed;
+        let hostSession = false;
+        if (sessionRoute !== undefined) {
+          const scope = (d.launchScopes ?? []).find(s => s.backendStoreId === backend && s.projectId === projectId && s.engineId === engine);
+          if (!scope || this.sessionRoute(d, scope, p[3]!) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
+          hostSession = !(await this.connectionForStore(backend)).connectionId.startsWith('managed-');
+        }
         const sourceKey = await this.sourceKey(d.id, clientKey);
         if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
         const out = this.ok(await this.source(backend, 'POST', `/history/sessions/${p[3]}/commands`,
-          { ...parsed, requestKey: sourceKey }, sourceKey));
+          { ...command, requestKey: sourceKey, ...(hostSession ? {hostSession: true} : {}) }, sourceKey));
         if (!isRecord(out) || out.schemaVersion !== 'codex-context-compaction/1' || out.requestKey !== sourceKey
             || out.sessionId !== p[3] || out.projectId !== projectId || out.engine !== engine
             || !['RUNNING', 'SUCCEEDED', 'FAILED', 'UNKNOWN'].includes(String(out.state))
@@ -1309,7 +1323,6 @@ export class LocalTaskAccess {
         return this.launch(token, backend, { ...message, projectId: scope.projectId,
           sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, hostSession);
       }
-      if (isRecord(body) && body.accessMode !== undefined && body.accessMode !== 'workspace') fail('DEVICE_SCOPE_DENIED', 403);
       return this.launch(token, backend, body, key);
     }
     if (p.length === 3 && p[1] === 'task-requests' && method === 'GET') {
@@ -1824,7 +1837,7 @@ export class LocalTaskAccess {
     if ((seen.has('cursor') || seen.has('projectId')) && !seen.has('engine')) fail('INVALID_REQUEST', 400);
     if (seen.has('after') && (!seen.has('projectId') || seen.has('before'))) fail('INVALID_REQUEST', 400);
     if (seen.has('wait') && !seen.has('after')) fail('INVALID_REQUEST', 400);
-    if ((seen.has('contextOnly') || seen.has('extensionsOnly')) && (!seen.has('projectId') || seen.size !== 3)) fail('INVALID_REQUEST', 400);
+    if ((seen.has('contextOnly') || seen.has('extensionsOnly')) && (!seen.has('projectId') || seen.size !== (seen.has('sessionRoute') ? 4 : 3) || (seen.has('contextOnly') && seen.has('extensionsOnly')))) fail('INVALID_REQUEST', 400);
     if (seen.has('display') && (params.get('engine') !== 'codex-desktop' || !seen.has('projectId'))) {
       fail('INVALID_REQUEST', 400);
     }
@@ -2044,6 +2057,7 @@ export class LocalTaskAccess {
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
     let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+    if (parsed.accessMode === 'phone' && !(device.actions ?? []).includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     if (typeof parsed.cwd==='string' && privateWorkspaceIds().has(project)) {
       const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
       if (info.projectId!==project || info.engineId!==engine || parsed.cwd!==info.workspaceRoot)

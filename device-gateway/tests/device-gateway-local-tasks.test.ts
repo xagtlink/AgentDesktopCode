@@ -1316,6 +1316,13 @@ it('requires the exact Codex launch scope and control permission before forwardi
   expect(requests).toHaveLength(2);
   expect(requests[0]?.body).toMatchObject({ ...body, requestKey: expect.stringMatching(/^mobile-[a-f0-9]{64}$/) });
   expect(requests[0]?.body).toEqual(requests[1]?.body);
+  const hostRoute = hash(JSON.stringify([device.id, STORE, 'p1', 'codex', 'sess-1']));
+  const routed = {...body, requestKey: 'host-compact', sessionRoute: hostRoute};
+  expect(await codeOf(remote(access, 'POST', path, {...routed, sessionRoute: '0'.repeat(64)}, routed.requestKey)))
+    .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+  expect((await remote(access, 'POST', path, routed, routed.requestKey)).status).toBe(200);
+  expect(fx.posts(workerPath).at(-1)?.body).toMatchObject({hostSession: true});
+  expect(fx.posts(workerPath).at(-1)?.body).not.toHaveProperty('sessionRoute');
 });
 
 // ---- commands / messages / input responses -------------------------------------
@@ -1412,14 +1419,27 @@ describe('LocalTaskAccess inputs', () => {
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
-  it('rejects legacy phone permission changes before dispatch', async () => {
-    const { access } = harness();
+  it('forwards launch-picked access modes and rejects legacy permission commands', async () => {
     const path = `${ROOT}/${STORE}/tasks`;
-    expect(await codeOf(remote(access, 'POST', path, {requestKey: 'legacy', accessMode: 'open'}, 'legacy')))
-      .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
-    expect(await codeOf(remote(access, 'POST', path + '/native-t1/commands',
-      inputBody({requestKey: 'mode', intent: 'ACCESS_MODE', accessMode: 'open'}), 'mode')))
-      .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
+    for (const accessMode of ['workspace', 'phone', 'open']) {
+      const { access, devices } = harness();
+      devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'sage-pi' }];
+      fx.launchReply = { status: 200, body: { taskId: 'native-new1', engineId: 'sage-pi' } };
+      const body = { requestKey: 'launch-' + accessMode, projectId: 'p1', engineId: 'sage-pi',
+        optionsRevision: 'r1', instruction: 'Apply the selected mode', accessMode };
+      await remote(access, 'POST', path, body, body.requestKey);
+      expect(fx.posts('/local/v1/tasks').at(-1)?.body).toMatchObject({ accessMode, projectId: 'p1', engineId: 'sage-pi' });
+    }
+    const { access, devices } = harness();
+    const pathWithApproval = `${ROOT}/${STORE}/tasks`;
+    devices.get('dev1')!.actions = ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'];
+    expect(await codeOf(remote(access, 'POST', pathWithApproval,
+      { requestKey: 'no-approve', projectId: 'p1', engineId: 'pi', optionsRevision: 'r1',
+        instruction: 'needs phone approval', accessMode: 'phone' }, 'no-approve')))
+      .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+    expect(await codeOf(remote(access, 'POST', pathWithApproval + '/native-t1/commands',
+      inputBody({ requestKey: 'mode', intent: 'ACCESS_MODE', accessMode: 'open' }), 'mode')))
+      .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
     expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(0);
   });
 

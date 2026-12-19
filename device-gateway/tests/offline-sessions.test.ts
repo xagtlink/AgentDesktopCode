@@ -305,6 +305,17 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       expect((await call(scoped)).status).toBe(404);
       expect((await call(scoped + '&hostSession=1')).status).toBe(400);
       expect((await call(scoped + '&sessionRoute=' + '0'.repeat(64))).status).toBe(403);
+      writeFileSync(join(root, 'host-only', 'route-mention.txt'), 'fixture');
+      const fileSearch = path + '/projects/' + page.continuation.projectId + '/file-search?engine=' + engineId
+        + '&q=route-mention&sessionId=' + sessionId;
+      expect((await ok(fileSearch + '&sessionRoute=' + page.continuation.route)).paths).toContain('route-mention.txt');
+      expect((await call(fileSearch)).status).toBe(409);
+      expect((await call(fileSearch + '&sessionRoute=' + '0'.repeat(64))).status).toBe(403);
+      expect((await call(fileSearch + '&hostSession=1')).status).toBe(400);
+      const context = await ok(scoped + '&contextOnly=1&sessionRoute=' + page.continuation.route);
+      expect(context.contextOnly).toBe(true);
+      const extensions = await ok(scoped + '&extensionsOnly=1&sessionRoute=' + page.continuation.route);
+      expect(extensions.extensionsOnly).toBe(true);
       const before = calls().length;
       for (let turn = 1; turn <= 2; turn++) {
         const receipt = await ok(path + '/tasks', {
