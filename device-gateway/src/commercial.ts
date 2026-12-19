@@ -57,7 +57,7 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     // LocalTaskAccess still enforces CONTROL, launch scope and host session
     // routing. The relay ticket covers transport just as for task commands.
     if (req.method === 'POST' && isRecord(body) && body.intent === 'COMPACT'
-        && (body.engine === 'claude' || body.engine === 'claude-desktop' || body.engine === 'grok')
+        && (body.engine === 'codex' || body.engine === 'codex-desktop' || body.engine === 'claude' || body.engine === 'claude-desktop' || body.engine === 'grok')
         && new RegExp(`^/personal/v1/local-tasks/${id}/history/sessions/${id}/commands$`).test(req.path)) {
       return false;
     }
