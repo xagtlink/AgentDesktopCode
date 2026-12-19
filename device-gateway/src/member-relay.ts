@@ -40,6 +40,13 @@ export interface MemberRelayOptions {
   readonly onError?: (error: unknown) => void;
 }
 
+interface ParallelLane {
+  connected: boolean;
+  assignmentId?: string;
+  endpoint?: string;
+  abort: AbortController;
+}
+
 interface ActiveRelay {
   readonly generation: number;
   identity: CloudMemberIdentity;
@@ -56,6 +63,13 @@ interface ActiveRelay {
   channel?: AbortController;
   checkingRoute?: boolean;
   nextRouteCheckAt?: number;
+  parallel: Map<string, ParallelLane>;
+  syncingParallel?: boolean;
+  nextParallelCheckAt?: number;
+  primaryFailures?: number;
+  lastFailureAt?: number;
+  lastMigrationAt?: number;
+  decidingPrimary?: boolean;
 }
 
 const identityKey = (s: CloudMemberIdentity): string =>
@@ -141,7 +155,11 @@ export class MemberRelay {
     }, 30_000);
     this.refreshTimer.unref?.();
     this.routeTimer = setInterval(() => {
-      if (this.active) void this.checkRoute(this.active).catch(() => { /* next poll retries */ });
+      if (this.active) {
+        void this.checkRoute(this.active).catch(() => { /* next poll retries */ });
+        void this.syncParallel(this.active).catch(() => { /* next poll retries */ });
+        void this.recoverPrimary(this.active).catch(() => { /* next poll retries */ });
+      }
     }, 5_000);
     this.routeTimer.unref?.();
     this.onSession();
@@ -163,9 +181,13 @@ export class MemberRelay {
   status(): Json {
     // Route only while LINKED — invitation injection must never see a
     // dead lane's stale route after the phase dropped to error/retry.
-    const route = this.phase === 'linked' ? this.active?.route : undefined;
+    const active = this.active;
+    const lane = [...(active?.parallel.values() ?? [])].find(row => row.connected && row.assignmentId);
+    const linked = this.phase === 'linked' || lane !== undefined;
+    const route = this.phase === 'linked' ? active?.route : lane && active?.route
+      ? {...active.route, assignmentId: lane.assignmentId!} : undefined;
     return {
-      state: this.phase === 'linked' ? 'LINKED'
+      state: linked ? 'LINKED'
         : this.phase === 'directory' ? 'DIRECTORY'
         : this.phase === 'error' ? 'ERROR' : 'CONNECTING',
       ...(this.detail !== undefined ? { detail: this.detail } : {}),
@@ -193,13 +215,11 @@ export class MemberRelay {
    *  system proxy/TUN for exactly the IP the connector dials. */
   endpoints(): { endpoint: string; host: string }[] {
     const active = this.active;
-    const endpoint = active?.lastEndpoint;
-    if (endpoint === undefined) return [];
-    try {
-      return [{ endpoint, host: new URL(endpoint).host }];
-    } catch {
-      return [];
-    }
+    const endpoints = new Set([active?.lastEndpoint, ...[...(active?.parallel.values() ?? [])].map(lane => lane.endpoint)]);
+    return [...endpoints].flatMap(endpoint => {
+      if (!endpoint) return [];
+      try { return [{ endpoint, host: new URL(endpoint).host }]; } catch { return []; }
+    });
   }
 
   async catalog(): Promise<Json> {
@@ -207,7 +227,8 @@ export class MemberRelay {
     const assignmentId = relay.route?.assignmentId;
     const path = assignmentId ? `?assignmentId=${encodeURIComponent(assignmentId)}` : '';
     const result = await this.request(relay)('GET', '/member/relay/nodes' + path, undefined);
-    return { ...result, connectedNodeId: relay.connectedNodeId ?? null };
+    return { ...result, connectedNodeId: relay.connectedNodeId ?? null,
+      connectedNodeIds: [...new Set([relay.connectedNodeId, ...[...relay.parallel].filter(([, lane]) => lane.connected).map(([node]) => node)].filter(Boolean))] };
   }
 
   async measure(): Promise<Json> {
@@ -246,6 +267,93 @@ export class MemberRelay {
     return this.active;
   }
 
+  private async syncParallel(relay: ActiveRelay): Promise<void> {
+    const binding = relay.binding;
+    if (this.active !== relay || !binding?.serviceId || !binding.assignmentId || relay.abort.signal.aborted ||
+        relay.syncingParallel || Date.now() < (relay.nextParallelCheckAt ?? 0)) return;
+    relay.syncingParallel = true;
+    relay.nextParallelCheckAt = Date.now() + 30_000;
+    try {
+      const catalog = await this.request(relay)('GET', '/member/relay/nodes?assignmentId=' + encodeURIComponent(binding.assignmentId), undefined);
+      if (this.active !== relay || relay.abort.signal.aborted || catalog.parallelRouting !== true || !Array.isArray(catalog.nodes)) return;
+      // Four independent node lanes maximum; the original connector remains
+      // for older phones, and no phone can move a parallel lane to another node.
+      const eligible = catalog.nodes.filter(isRecord).filter(node => node.selectable === true && typeof node.nodeId === 'string');
+      const candidates = eligible.map(node => String(node.nodeId)).slice(0, 4);
+      for (const node of candidates) {
+        if (relay.parallel.has(node)) continue;
+        const lane: ParallelLane = { connected: false, abort: new AbortController() };
+        relay.parallel.set(node, lane);
+        void this.runParallel(relay, binding, node, lane).catch(error => this.opts.onError?.(error)).finally(() => {
+          if (relay.parallel.get(node) === lane) relay.parallel.delete(node);
+        });
+      }
+    } finally { relay.syncingParallel = false; }
+  }
+
+  private async runParallel(relay: ActiveRelay, binding: PacMemberBinding, node: string, lane: ParallelLane): Promise<void> {
+    const stop = AbortSignal.any([relay.abort.signal, lane.abort.signal]);
+    const assignment = await binding.parallelAssignment(node);
+    lane.assignmentId = assignment;
+    if (stop.aborted || this.active !== relay) return;
+    const target = new PacTarget({ baseUrl: this.opts.relayOrigin, certificatePem: this.opts.trust.certificatePem,
+      certificateSha256: this.opts.trust.certificateSha256, personalHostId: this.opts.trust.personalHostId, storeId: this.opts.trust.storeId });
+    await maintainConnector({ target, serviceId: () => binding.serviceId!, stop,
+      ticketProvider: async () => {
+        const ticket = await binding.ticket(assignment);
+        if (typeof ticket.ticket !== 'string' || typeof ticket.endpoint !== 'string' || ticket.nodeId !== node)
+          throw new GatewayError('INVALID_RESPONSE', 502);
+        lane.endpoint = ticket.endpoint;
+        return { ticket: ticket.ticket, endpoint: ticket.endpoint, nodeId: node };
+      },
+      onAuthenticated: () => { lane.connected = !stop.aborted; },
+      onDisconnected: () => { lane.connected = false; },
+      ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
+      ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),
+      onError: this.opts.onError,
+    });
+  }
+
+  private primaryFailed(relay: ActiveRelay): void {
+    if (this.active !== relay || relay.abort.signal.aborted || relay.channel?.signal.aborted) return;
+    const now = Date.now();
+    if (now - (relay.lastFailureAt ?? 0) < 1000) return;
+    relay.lastFailureAt = now;
+    relay.primaryFailures = (relay.primaryFailures ?? 0) + 1;
+    this.detail = 'RELAY_CONNECT_FAILED';
+  }
+
+  private async recoverPrimary(relay: ActiveRelay): Promise<void> {
+    if (this.active !== relay || relay.abort.signal.aborted || relay.connectedNodeId ||
+        (relay.primaryFailures ?? 0) < 3 || relay.decidingPrimary ||
+        Date.now() - (relay.lastMigrationAt ?? 0) < 120_000) return;
+    relay.decidingPrimary = true;
+    try {
+      const catalog = await this.catalog();
+      const assignment = catalog.assignment;
+      if (!isRecord(assignment) || assignment.state !== 'ACTIVE' || assignment.pendingNodeId ||
+          typeof assignment.activeNodeId !== 'string' || typeof assignment.version !== 'number' ||
+          typeof assignment.assignmentId !== 'string') return;
+      const nodes = Array.isArray(catalog.nodes) ? catalog.nodes.filter(isRecord) : [];
+      const current = nodes.find(node => node.nodeId === assignment.activeNodeId);
+      if (typeof current?.endpoint === 'string' && await measureRelayLatency(current.endpoint) !== null) return;
+      const eligible = nodes.filter(node => node.selectable === true && node.nodeId !== assignment.activeNodeId && typeof node.endpoint === 'string');
+      // Prefer an already authenticated parallel lane; otherwise prove the
+      // alternative endpoint once. Never migrate on latency preference alone.
+      let alternate = eligible.find(node => relay.parallel.get(String(node.nodeId))?.connected);
+      if (!alternate) {
+        const probes = await Promise.all(eligible.map(async node => ({node, latency: await measureRelayLatency(String(node.endpoint))})));
+        alternate = probes.filter(row => row.latency !== null).sort((a,b)=>a.latency!-b.latency!)[0]?.node;
+      }
+      if (!alternate || this.active !== relay || relay.connectedNodeId || relay.abort.signal.aborted) return;
+      const path = `/member/relay/assignments/${encodeURIComponent(assignment.assignmentId)}/failover`;
+      relay.lastMigrationAt = Date.now();
+      const next = await this.request(relay)('POST', path, {expectedVersion: assignment.version,
+        candidateNodeIds:[alternate.nodeId], evidence:{reason:'host-connector-failed', consecutiveFailures:relay.primaryFailures}}, randomBytes(16).toString('hex'));
+      if (next.pendingNodeId === alternate.nodeId) { relay.primaryFailures = 0; relay.channel?.abort(); }
+    } finally { relay.decidingPrimary = false; }
+  }
+
   private async checkRoute(relay: ActiveRelay): Promise<void> {
     const id = relay.route?.assignmentId;
     if (!id || !relay.channel || relay.checkingRoute || !relay.dialingNodeId) return;
@@ -281,7 +389,7 @@ export class MemberRelay {
     }
     if (session !== undefined) {
       const relay: ActiveRelay = {
-        generation: this.generation, identity: { ...session }, abort: new AbortController(),
+        generation: this.generation, identity: { ...session }, abort: new AbortController(), parallel: new Map(),
       };
       this.active = relay;
       this.phase = 'connecting';
@@ -364,7 +472,7 @@ export class MemberRelay {
       const generation = relay.generation;
       try {
         const device = this.opts.deviceKeys.identity();
-        const binding = new PacMemberBinding(
+        const binding = relay.binding ?? new PacMemberBinding(
           this.request(relay), device.sign, device.publicKey,
           relay.identity.memberId, relay.identity.workspaceId, relay.identity.instanceId,
           this.opts.trust);
@@ -428,17 +536,20 @@ export class MemberRelay {
             onAuthenticated: (nodeId) => {
               if (this.active !== relay || channel.signal.aborted) return;
               relay.connectedNodeId = nodeId;
+              relay.primaryFailures = 0;
               this.phase = 'linked';
               this.detail = undefined;
+              void this.syncParallel(relay).catch(() => { /* next poll retries */ });
             },
             onDisconnected: () => {
               if (this.active !== relay) return;
               relay.connectedNodeId = undefined;
               this.phase = 'connecting';
+              this.primaryFailed(relay);
             },
             ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
             ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),
-            onError: this.opts.onError,
+            onError: error => { this.primaryFailed(relay); this.opts.onError?.(error); },
           });
         } finally {
           relay.channel = undefined;

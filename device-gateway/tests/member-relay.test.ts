@@ -144,6 +144,7 @@ it('enrolls, proves, registers and holds the relay lane; logout tears it down', 
       '/api/daily/v1/member/relay/tickets',
       '/api/daily/v1/member/relay/nodes',
       '/api/daily/v1/member/relay/nodes',
+      '/api/daily/v1/member/relay/nodes',
     ]);
 
     // Logout revokes the session → the lane aborts and the socket closes.
@@ -310,4 +311,52 @@ it('retries connection-admission failures only — certificate and read errors s
   expect(connectFailure(fetchFailed(undefined))).toBe(false);
   expect(connectFailure(new TypeError('fetch failed'))).toBe(false);
   expect(connectFailure(new Error('boom'))).toBe(false);
+});
+
+it('maintains independent connectors on two relay nodes and revokes all on logout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'member-parallel-relay-'));
+  try {
+    const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir,'pac-device-key.json')));
+    const sockets = new Map<string, FakeSocket[]>();
+    const assignments: string[] = [];
+    let proofs = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const data = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.pathname.endsWith('/devices/challenges')) return Response.json({challengeId:'ch',nonce:'nonce',expiresAt:1735689600});
+      if (url.pathname.endsWith('/devices/proofs')) {proofs++;return Response.json({relayServiceId:'svc',relayTarget:{...pacRelay}});}
+      if (url.pathname.endsWith('/assignments')) {
+        const node = data.parallelNodeId;
+        assignments.push(node ?? 'primary');
+        return Response.json({assignmentId:node?'asg-'+node:'primary',...(node?{parallelNodeId:node}:{})});
+      }
+      if (url.pathname.endsWith('/tickets')) {
+        const node = data.assignmentId === 'primary' ? 'a' : String(data.assignmentId).slice(4);
+        return Response.json({ticket:data.assignmentId,endpoint:`https://${node}.test`,nodeId:node});
+      }
+      if (url.pathname.endsWith('/nodes')) return Response.json({parallelRouting:true,nodes:[{nodeId:'a',selectable:true},{nodeId:'b',selectable:true}]});
+      if (url.pathname.endsWith('/agent/self/revoke')) return Response.json({changed:true});
+      if (url.pathname.endsWith('/agent/self')) return Response.json({agentInstanceId:'inst-1',bindingRevision:1});
+      throw new Error('unexpected member call '+url.pathname);
+    };
+    const member = new MemberEnrollment(sessionFile(dir),'install-1',()=>{},fetcher);
+    const relay = new MemberRelay({member,deviceKeys,relayOrigin:'https://127.0.0.1:9',trust:{...pacRelay,certificatePem:pem},fetcher,
+      connect:async url => {
+        const node = new URL(url).hostname;
+        const socket = new FakeSocket();
+        const list=sockets.get(node)??[];list.push(socket);sockets.set(node,list);
+        setTimeout(()=>socket.feed({type:'AUTH_OK',sessionId:'s-'+node,assignmentId:'asg-'+node,routeEpoch:'1',expiresAt:'9'}),1);
+        return socket;
+      }});
+    relay.start();
+    await until(()=>sockets.get('a.test')?.length===2 && sockets.get('b.test')?.length===1,'three independent lanes');
+    await until(()=>relay.endpoints().length===2,'two endpoints');
+    await until(()=>sockets.get('b.test')?.[0]?.frames().some(f=>f.type==='AUTH')===true,'second AUTH');
+    expect(assignments).toEqual(['primary','a','b']);expect(proofs).toBe(1);
+    const b=sockets.get('b.test')![0]!;sockets.get('a.test')![1]!.close();
+    expect(b.closed).toBe(false);
+    await member.logout();
+    await until(()=>[...sockets.values()].flat().every(socket=>socket.closed),'all lanes closed');
+    relay.stop();
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });

@@ -21,6 +21,7 @@ const idemKey = () => 'pac-relay-' + randomBytes(16).toString('hex');
 export class PacMemberBinding {
   serviceId?: string;
   assignmentId?: string;
+  private proved = false;
 
   constructor(
     private readonly request: MemberRequest,
@@ -79,7 +80,10 @@ export class PacMemberBinding {
 
   /** Agent-only half: phone retains its management session throughout. */
   async prepareDevice(): Promise<Json> {
-    await this.proveDevice();
+    if (!this.proved) {
+      await this.proveDevice();
+      this.proved = true;
+    }
     const assignment = await this.post('/assignments', { connectorInstanceId: this.instanceId });
     if (typeof assignment.assignmentId !== 'string' || !assignment.assignmentId) {
       fail('MEMBER_CLUSTER_UNAVAILABLE', 503);
@@ -119,13 +123,19 @@ export class PacMemberBinding {
       { origins }, idemKey());
   }
 
-  async ticket(): Promise<Json> {
-    if (this.assignmentId === undefined) {
+  async parallelAssignment(nodeId: string): Promise<string> {
+    const assignment = await this.post('/assignments', { connectorInstanceId: this.instanceId, parallelNodeId: nodeId });
+    if (typeof assignment.assignmentId !== 'string' || assignment.parallelNodeId !== nodeId) fail('INVALID_RESPONSE', 502);
+    return assignment.assignmentId;
+  }
+
+  async ticket(assignmentId = this.assignmentId): Promise<Json> {
+    if (assignmentId === undefined) {
       fail('RELAY_ASSIGNMENT_REQUIRED', 409);
     }
     // A new one-time ticket on every connection; never persist or replay.
     return this.post('/tickets', {
-      assignmentId: this.assignmentId, role: 'connector',
+      assignmentId, role: 'connector',
       instanceId: this.instanceId,
       operations: ['pac.read', 'pac.write'],
     });

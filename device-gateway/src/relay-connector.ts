@@ -52,12 +52,21 @@ export const webSocketFactory: RelaySocketFactory = (url) => new Promise((resolv
   const waiters: ((value: string | undefined) => void)[] = [];
   let opened = false;
   let closed = false;
+  const handshake = setTimeout(() => {
+    if (!opened) {
+      closed = true;
+      try { ws.close(); } catch { /* pending upgrade */ }
+      reject(new Error('relay handshake timeout'));
+    }
+  }, 10_000);
   const deliver = (value: string | undefined) => {
     const waiter = waiters.shift();
     if (waiter) waiter(value);
     else if (value !== undefined) pending.push(value);
   };
   ws.onopen = () => {
+    clearTimeout(handshake);
+    if (closed) { try { ws.close(); } catch { /* timed out */ } return; }
     opened = true;
     resolve({
       send: (text) => ws.send(text),
@@ -89,6 +98,7 @@ export const webSocketFactory: RelaySocketFactory = (url) => new Promise((resolv
   };
   ws.onerror = () => { /* close follows; errors carry no detail anyway */ };
   ws.onclose = () => {
+    clearTimeout(handshake);
     closed = true;
     if (!opened) reject(new Error('relay connection failed'));
     deliver(undefined);

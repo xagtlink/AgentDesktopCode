@@ -226,3 +226,38 @@ it('reads the Windows Agent account windows and preserves a zero credit balance'
     expect(JSON.stringify(result)).not.toContain('codex-test');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+describe('Grok Build quota', () => {
+  const identity = { isAuthenticated: true, userInfo: { email: 'same@example.test' } };
+  const quota = { status: 'ok', plan: 'Premium', period: 'weekly', usedPercent: 2.95, resetsAt: '2026-12-25T00:47:00Z' };
+  it('reports the real shared quota for the two distinct engine ids and caches it', async () => {
+    const home = tmp();
+    try {
+      let calls = 0;
+      const usage = new GatewayUsage({ home, env: {}, grokDesktopEmail: () => 'same@example.test',
+        grokProbe: async args => { calls++; return args[0] === 'whoami' ? identity : quota; } });
+      const list = await usage.list();
+      expect(list.reports.map(r => r.sourceId)).toEqual(['acp-grok-cli', 'grok']);
+      for (const entry of list.reports) expect(entry.report).toMatchObject({status: 'available', planLabel: 'Premium', windows: [{remainingPct: 97.05, resetsAt: '2026-12-25T00:47:00.000Z'}]});
+      await usage.list(); expect(calls).toBe(2);
+      await usage.list(true); expect(calls).toBe(4);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+  it('does not attribute CLI usage to an unrelated desktop login', async () => {
+    const home = tmp();
+    try {
+      const usage = new GatewayUsage({ home, env: {}, grokDesktopEmail: () => 'different@example.test',
+        grokProbe: async args => args[0] === 'whoami' ? identity : quota });
+      const list = await usage.list();
+      expect(list.reports[0]?.report.status).toBe('available');
+      expect(list.reports[1]?.report.status).toBe('unavailable');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+  it('rejects absent or malformed quota without inventing a percentage', async () => {
+    const home = tmp();
+    try {
+      const usage = new GatewayUsage({ home, env: {}, grokProbe: async args => args[0] === 'whoami' ? identity : {...quota, usedPercent: -1} });
+      expect((await usage.list()).reports[0]?.report).toEqual({status:'error',error:'GROK_USAGE_UNAVAILABLE'});
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
