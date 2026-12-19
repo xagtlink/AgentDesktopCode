@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { grokUsage, type GrokProbe } from './grok-usage.js';
+import { grokUsage, type GrokProbe, type GrokDesktopProbe } from './grok-usage.js';
 
 export type UsageTone = 'default' | 'ok' | 'warning' | 'danger';
 
@@ -98,7 +98,7 @@ export interface UsageDeps {
   fetchApi?: typeof fetch;
   now?: () => number;
   grokProbe?: GrokProbe;
-  grokDesktopEmail?: (home: string, env: Record<string, string | undefined>) => string | undefined;
+  grokDesktopProbe?: GrokDesktopProbe;
 }
 
 const TTL_MS = 5 * 60_000;
@@ -382,7 +382,7 @@ export class GatewayUsage {
   private grokCache?: { at: number; reports: UsageReportEntry[] };
   private grokPending?: Promise<UsageReportEntry[]>;
   private readonly grokProbe?: GrokProbe;
-  private readonly grokDesktopEmail?: UsageDeps['grokDesktopEmail'];
+  private readonly grokDesktopProbe?: UsageDeps['grokDesktopProbe'];
   private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
 
   constructor(deps: UsageDeps = {}) {
@@ -391,7 +391,7 @@ export class GatewayUsage {
     this.fetchApi = deps.fetchApi ?? fetch;
     this.now = deps.now ?? (() => Date.now());
     this.grokProbe = deps.grokProbe;
-    this.grokDesktopEmail = deps.grokDesktopEmail;
+    this.grokDesktopProbe = deps.grokDesktopProbe;
   }
 
   /** Codex login-store candidates, in precedence order. */
@@ -462,7 +462,7 @@ export class GatewayUsage {
   private async grokEntries(forceRefresh: boolean): Promise<UsageReportEntry[]> {
     if (!forceRefresh && this.grokCache && this.now() - this.grokCache.at < TTL_MS) return this.grokCache.reports;
     if (this.grokPending) return this.grokPending;
-    this.grokPending = grokUsage(this.home, this.env, new Date(this.now()).toISOString(), this.grokProbe, this.grokDesktopEmail)
+    this.grokPending = grokUsage(this.home, this.env, new Date(this.now()).toISOString(), this.grokProbe, this.grokDesktopProbe)
       .then(reports => { this.grokCache = { at: this.now(), reports }; return reports; });
     try { return await this.grokPending; } finally { this.grokPending = undefined; }
   }

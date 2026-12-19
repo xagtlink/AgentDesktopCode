@@ -228,36 +228,56 @@ it('reads the Windows Agent account windows and preserves a zero credit balance'
 });
 
 describe('Grok Build quota', () => {
-  const identity = { isAuthenticated: true, userInfo: { email: 'same@example.test' } };
+  const identity = { isAuthenticated: true, userInfo: { email: 'cli@example.test' } };
   const quota = { status: 'ok', plan: 'Premium', period: 'weekly', usedPercent: 2.95, resetsAt: '2026-12-25T00:47:00Z' };
-  it('reports the real shared quota for the two distinct engine ids and caches it', async () => {
+  const desktopQuota = { summary: { kind: 'KIND_PLAN_USAGE', planName: 'SuperGrok',
+    included: { period: 'PERIOD_MONTHLY', usedPercent: 41, resetsAtMs: String(Date.parse('2027-01-01T00:00:00Z')) } } };
+  it('reads and caches different account quotas independently', async () => {
     const home = tmp();
     try {
-      let calls = 0;
-      const usage = new GatewayUsage({ home, env: {}, grokDesktopEmail: () => 'same@example.test',
-        grokProbe: async args => { calls++; return args[0] === 'whoami' ? identity : quota; } });
+      let cliCalls = 0, desktopCalls = 0;
+      const usage = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => { desktopCalls++; return desktopQuota; },
+        grokProbe: async args => { cliCalls++; return args[0] === 'whoami' ? identity : quota; } });
       const list = await usage.list();
       expect(list.reports.map(r => r.sourceId)).toEqual(['acp-grok-cli', 'grok']);
-      for (const entry of list.reports) expect(entry.report).toMatchObject({status: 'available', planLabel: 'Premium', windows: [{remainingPct: 97.05, resetsAt: '2026-12-25T00:47:00.000Z'}]});
-      await usage.list(); expect(calls).toBe(2);
-      await usage.list(true); expect(calls).toBe(4);
+      expect(list.reports[0]?.report).toMatchObject({status: 'available', planLabel: 'Premium', windows: [{remainingPct: 97.05, resetsAt: '2026-12-25T00:47:00.000Z'}]});
+      expect(list.reports[1]?.report).toMatchObject({status: 'available', planLabel: 'SuperGrok', windows: [{id: 'monthly', remainingPct: 59, resetsAt: '2027-01-01T00:00:00.000Z'}]});
+      await usage.list(); expect([cliCalls, desktopCalls]).toEqual([2, 1]);
+      await usage.list(true); expect([cliCalls, desktopCalls]).toEqual([4, 2]);
+      expect(JSON.stringify(list)).not.toContain('cli@example.test');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
-  it('does not attribute CLI usage to an unrelated desktop login', async () => {
+  it('keeps CLI quota when desktop auth expires, without substituting the CLI account', async () => {
     const home = tmp();
     try {
-      const usage = new GatewayUsage({ home, env: {}, grokDesktopEmail: () => 'different@example.test',
+      const usage = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => ({failure: {connectCode: 16, message: 'private'}}),
         grokProbe: async args => args[0] === 'whoami' ? identity : quota });
       const list = await usage.list();
       expect(list.reports[0]?.report.status).toBe('available');
       expect(list.reports[1]?.report.status).toBe('unavailable');
+      expect(JSON.stringify(list)).not.toContain('private');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+  it('reads Desktop without CLI login or installation', async () => {
+    const home = tmp();
+    try {
+      const desktopOnly = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => desktopQuota });
+      expect((await desktopOnly.list()).reports.map(r => r.sourceId)).toEqual(['grok']);
+      const loggedOut = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => desktopQuota,
+        grokProbe: async () => ({isAuthenticated: false}) });
+      const list = await loggedOut.list();
+      expect(list.reports[0]?.report.status).toBe('unavailable');
+      expect(list.reports[1]?.report.status).toBe('available');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
   it('rejects absent or malformed quota without inventing a percentage', async () => {
     const home = tmp();
     try {
-      const usage = new GatewayUsage({ home, env: {}, grokProbe: async args => args[0] === 'whoami' ? identity : {...quota, usedPercent: -1} });
-      expect((await usage.list()).reports[0]?.report).toEqual({status:'error',error:'GROK_USAGE_UNAVAILABLE'});
+      const usage = new GatewayUsage({ home, env: {}, grokProbe: async args => args[0] === 'whoami' ? identity : {...quota, usedPercent: -1},
+        grokDesktopProbe: async () => ({summary: {...desktopQuota.summary, included: {period: 'PERIOD_MONTHLY', usedPercent: 41, resetsAtMs: 'invalid'}}}) });
+      const reports = (await usage.list()).reports;
+      expect(reports[0]?.report).toEqual({status:'error',error:'GROK_USAGE_UNAVAILABLE'});
+      expect(reports[1]?.report).toEqual({status:'error',error:'GROK_DESKTOP_USAGE_INVALID'});
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });

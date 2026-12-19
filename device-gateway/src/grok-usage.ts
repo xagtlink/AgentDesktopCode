@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, lstat, readFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
+import { connect as connectHttp2 } from 'node:http2';
+import { createConnection } from 'node:net';
 import { delimiter, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { isRecord } from './protocol.js';
 import type { UsageReport, UsageReportEntry, UsageWindow } from './usage.js';
@@ -10,6 +11,7 @@ import type { UsageReport, UsageReportEntry, UsageWindow } from './usage.js';
 const run = promisify(execFile);
 const timeout = 9_000;
 export type GrokProbe = (args: readonly string[]) => Promise<unknown>;
+export type GrokDesktopProbe = () => Promise<unknown>;
 
 async function executable(home: string, env: Record<string, string | undefined>): Promise<string | undefined> {
   const name = process.platform === 'win32' ? 'grok.exe' : 'grok';
@@ -20,20 +22,40 @@ async function executable(home: string, env: Record<string, string | undefined>)
   }
 }
 
-function desktopEmail(home: string, env: Record<string, string | undefined>): string | undefined {
+function desktopClientFile(home: string, env: Record<string, string | undefined>): string | undefined {
   const root = process.platform === 'darwin' ? join(home, 'Library', 'Application Support')
     : process.platform === 'win32' ? env.APPDATA : env.XDG_CONFIG_HOME ?? join(home, '.config');
-  if (!root || !existsSync(join(home, '.grok', 'build-desktop'))) return;
-  let db: DatabaseSync | undefined;
+  return root && join(root, 'Cursor', 'molten', 'client-instance-id');
+}
+
+/** The installed Desktop owns this stable client id and its authenticated
+ * daemon. Read only; no login, auth update, registration or daemon startup. */
+export async function grokDesktopUsage(home: string, clientFile: string): Promise<unknown> {
+  const clientInstanceId = (await readFile(clientFile, 'utf8')).trim();
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(clientInstanceId)) throw new Error('GROK_DESKTOP_CLIENT_INVALID');
+  const socket = join(home, '.grok', 'agent-host-daemon', 'daemon.sock');
+  const stat = await lstat(socket);
+  if (!stat.isSocket() || (process.getuid && stat.uid !== process.getuid())) throw new Error('GROK_DESKTOP_DAEMON_UNAVAILABLE');
+  const client = connectHttp2('http://localhost', { createConnection: () => createConnection(socket) });
+  client.on('error', () => {});
+  // An absolute deadline also covers connecting and a peer that dribbles bytes.
+  const timer = setTimeout(() => client.destroy(new Error('GROK_DESKTOP_TIMEOUT')), timeout);
   try {
-    db = new DatabaseSync(join(root, 'Cursor', 'User', 'globalStorage', 'state.vscdb'), { readOnly: true });
-    const row = db.prepare('SELECT value FROM ItemTable WHERE key=?').get('cursorAuth/cachedEmail');
-    const value = row?.value;
-    if (typeof value !== 'string') return;
-    let email: unknown = value;
-    try { email = JSON.parse(value); } catch { /* plain text */ }
-    return typeof email === 'string' && /^[^\s@]+@[^\s@]+$/.test(email) ? email.toLowerCase() : undefined;
-  } catch { return undefined; } finally { db?.close(); }
+    const stream = client.request({ ':method': 'POST', ':path': '/agent.v1.AgentHostService/GetAccountUsage',
+      'content-type': 'application/json', 'connect-protocol-version': '1' });
+    let status: number | undefined;
+    stream.on('response', headers => { status = headers[':status']; });
+    stream.end(JSON.stringify({ clientInstanceId, maxAgeMs: 0, clientType: 'desktop' }));
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > 128 * 1024) throw new Error('GROK_DESKTOP_RESPONSE_TOO_LARGE');
+      chunks.push(Buffer.from(chunk));
+    }
+    if (status !== 200) throw new Error('GROK_DESKTOP_USAGE_UNAVAILABLE');
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } finally { clearTimeout(timer); client.destroy(); }
 }
 
 export function grokQuotaReport(value: unknown): UsageReport {
@@ -44,20 +66,35 @@ export function grokQuotaReport(value: unknown): UsageReport {
   }
   const used = Math.min(100, value.usedPercent);
   const period = typeof value.period === 'string' ? value.period : 'plan';
-  const window: UsageWindow = { id: period, label: period === 'weekly' ? 'Weekly' : period === 'daily' ? 'Daily' : 'Plan',
+  const window: UsageWindow = { id: period, label: period === 'weekly' ? 'Weekly' : period === 'daily' ? 'Daily' : period === 'monthly' ? 'Monthly' : 'Plan',
     summary: true, usedPct: used, remainingPct: 100 - used, resetsAt: new Date(value.resetsAt).toISOString(),
     tone: used > 90 ? 'danger' : used >= 70 ? 'warning' : 'ok' };
   return { status: 'available', ...(typeof value.plan === 'string' ? { planLabel: value.plan.slice(0, 80) } : {}), windows: [window] };
 }
 
-/** Read the vendor's own CLI quota. Desktop shares that account only when
- * the desktop login identity and CLI's authenticated identity agree. Never
- * report the CLI's plan for an unrelated desktop login. */
+export function grokDesktopQuotaReport(value: unknown): UsageReport {
+  if (!isRecord(value) || value.failure !== undefined || !isRecord(value.summary)) {
+    return { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_DESKTOP_USAGE_UNAVAILABLE' } };
+  }
+  const summary = value.summary;
+  if (summary.kind !== 'KIND_PLAN_USAGE' || !isRecord(summary.included)) {
+    return { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_DESKTOP_NO_PERSONAL_QUOTA' } };
+  }
+  const included = summary.included;
+  const period = included.period === 'PERIOD_WEEKLY' ? 'weekly' : included.period === 'PERIOD_MONTHLY' ? 'monthly' : undefined;
+  const reset = typeof included.resetsAtMs === 'string' && /^\d+$/.test(included.resetsAtMs) ? Number(included.resetsAtMs) : NaN;
+  if (!period || !Number.isSafeInteger(reset) || reset <= 0 || !Number.isFinite(new Date(reset).getTime())) {
+    return { status: 'error', error: 'GROK_DESKTOP_USAGE_INVALID' };
+  }
+  return grokQuotaReport({ status: 'ok', plan: summary.planName, period, usedPercent: included.usedPercent, resetsAt: new Date(reset).toISOString() });
+}
+
+/** Independent authenticated reads; never copy either product's report into the other. */
 export async function grokUsage(home: string, env: Record<string, string | undefined>, fetchedAt: string,
-                                probe?: GrokProbe, readDesktopEmail = desktopEmail): Promise<UsageReportEntry[]> {
-  const desktop = readDesktopEmail(home, env);
+                                probe?: GrokProbe, desktopProbe?: GrokDesktopProbe): Promise<UsageReportEntry[]> {
+  const desktopFile = desktopClientFile(home, env);
+  const hasDesktop = desktopProbe || (desktopFile && existsSync(desktopFile));
   const binary = probe ? undefined : await executable(home, env);
-  if (!probe && !binary && !desktop) return [];
   const safeEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
     ['HOME','USER','LOGNAME','PATH','Path','LANG','LC_ALL','TMPDIR','TEMP','TMP','APPDATA','LOCALAPPDATA','USERPROFILE','SystemRoot','ComSpec','GROK_HOME','CURSOR_CONFIG_DIR','XDG_CONFIG_HOME','XDG_DATA_HOME'].includes(key)));
   const invoke: GrokProbe = probe ?? (async args => {
@@ -65,21 +102,21 @@ export async function grokUsage(home: string, env: Record<string, string | undef
     const { stdout } = await run(binary, [...args], { timeout: args[0] === 'whoami' ? 3_000 : timeout, maxBuffer: 128 * 1024, env: safeEnv, windowsHide: true });
     return JSON.parse(stdout);
   });
-  let email: string | undefined;
-  let report: UsageReport = { status: 'error', error: 'GROK_USAGE_UNAVAILABLE' };
-  if (binary || probe) {
+  const cli = async (): Promise<UsageReport> => {
     try {
       const identity = await invoke(['whoami', '--format', 'json']);
-      if (isRecord(identity) && identity.isAuthenticated === true && isRecord(identity.userInfo) && typeof identity.userInfo.email === 'string') {
-        email = identity.userInfo.email.toLowerCase();
-        report = grokQuotaReport(await invoke(['usage', '--json']));
-      } else { report = { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_LOGIN_REQUIRED' } }; }
-    } catch { /* no raw output, errors can include account credentials */ }
-  }
+      if (isRecord(identity) && identity.isAuthenticated === true) return grokQuotaReport(await invoke(['usage', '--json']));
+      return { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_LOGIN_REQUIRED' } };
+    } catch { return { status: 'error', error: 'GROK_USAGE_UNAVAILABLE' }; }
+  };
+  const desktop = async (): Promise<UsageReport> => {
+    try { return grokDesktopQuotaReport(await (desktopProbe ? desktopProbe() : grokDesktopUsage(home, desktopFile!))); }
+    catch { return { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_DESKTOP_DAEMON_UNAVAILABLE' } }; }
+  };
+  const [cliReport, desktopReport] = await Promise.all([binary || probe ? cli() : undefined, hasDesktop ? desktop() : undefined]);
   const result: UsageReportEntry[] = [];
-  if (probe || binary) result.push(entry('acp-grok-cli', 'Grok Build CLI', report));
-  if (desktop) result.push(entry('grok', 'Grok Build Desktop', desktop === email ? report :
-    { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_DESKTOP_ACCOUNT_UNVERIFIED' } }));
+  if (cliReport) result.push(entry('acp-grok-cli', 'Grok Build CLI', cliReport));
+  if (desktopReport) result.push(entry('grok', 'Grok Build Desktop', desktopReport));
   return result;
 
   function entry(sourceId: string, sourceLabel: string, report: UsageReport): UsageReportEntry {
