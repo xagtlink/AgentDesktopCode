@@ -109,3 +109,22 @@ it.skipIf(process.platform === 'win32')('uses only the Bot gateway and reuses it
   expect(calls[0]).toMatchObject({ path: '/api/xagt/v1/bot-tasks', auth: 'Bearer test-bot-token',
     body: { threadId: 'bot-fixture', operation: 'workspace_approval', arguments: { details: { command: 'echo test' } } } });
 });
+
+it.skipIf(process.platform === 'win32')('binds Codex desktop approval to the waiting hook and denies a cancelled request', async () => {
+  const { home, root, run } = fixture();
+  const cards: Record<string, unknown>[] = [];
+  const port = await gateway((path, body) => {
+    if (path.endsWith('/enabled')) return { enabled: true, monitorHook: true };
+    if (path.endsWith('/approvals')) { cards.push(body); return { state: 'PENDING' }; }
+    return { state: 'CANCELLED' };
+  });
+  const tokenFile = join(root, 'token');
+  writeFileSync(tokenFile, 'local-test-token');
+  writeFileSync(join(root, 'hooks.json'), JSON.stringify({ port, tokenFile }));
+  const result = await run('codex-desktop', {
+    tool_name: 'Bash', tool_input: { command: 'echo test' }, cwd: home,
+    session_id: 'fixture', hook_event_name: 'PreToolUse',
+  }, { AGENT_LINK_MODE: 'phone' });
+  expect(cards[0]?.hookPid).toBeGreaterThan(1);
+  expect(result.hookSpecificOutput.permissionDecision).toBe('deny');
+});

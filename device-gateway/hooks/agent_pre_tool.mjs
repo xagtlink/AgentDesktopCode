@@ -217,7 +217,8 @@ async function handle(payload) {
   let token;
   try { token = readFileSync(config.tokenFile, 'utf8').trim(); } catch { return; }
   const request = (path, method, body, timeout) => call(config.port, token, '/hooks/v1/' + path, method, body, timeout);
-  if (!(await request('enabled', 'GET', undefined, 3000))?.enabled) return;
+  const gateway = await request('enabled', 'GET', undefined, 3000);
+  if (!gateway?.enabled) return;
   const tid = String(payload.tool_use_id || payload.toolUseId || payload.tool_call_id || process.pid);
   const id = (agent + '-' + tid.replace(/[^A-Za-z\d._-]/g, '-') + '-' + Date.now()).slice(0, 128);
   let title = question(tool, details);
@@ -232,6 +233,7 @@ async function handle(payload) {
     toolInput: safeInput(details, true), question: title, options: desktop ? ['本会话允许', '拒绝'] : ['允许一次', '本会话允许', '拒绝'],
     ...(process.env.AGENT_LINK_TASK && requestKey && backendStoreId ? { origin: { requestKey, backendStoreId } } : {}),
     ...(process.env.AGENT_LINK_TASK && sessionTitle ? { sessionTitle } : {}),
+    ...(agent === 'codex-desktop' && gateway.monitorHook ? { hookPid: process.pid } : {}),
     projectDir: cwd, sessionRef: session, ttlMillis: 290000 });
   if (result?.state !== 'PENDING') return;
   log('DECISION phone-ask id=' + id);
@@ -241,6 +243,9 @@ async function handle(payload) {
     const row = await request('approvals/' + id, 'GET', undefined, 3000);
     if (!row || row.state === 'PENDING') continue;
     log('DECISION answered state=' + row.state + ' id=' + id);
+    if (agent === 'codex-desktop' && ['EXPIRED', 'CANCELLED'].includes(row.state)) {
+      return decision(event, false, '本次操作未获得手机授权。');
+    }
     if (row.state === 'DENIED') return decision(event, false, row.reason || '已从手机拒绝。');
     if (row.state === 'APPROVED') {
       if (desktop || (usableSession && row.decision === 'APPROVED_SESSION')) {
@@ -251,6 +256,7 @@ async function handle(payload) {
     return;
   }
   await request('approvals/' + id + '/cancel', 'POST');
+  if (agent === 'codex-desktop') return decision(event, false, '本次操作未获得手机授权。');
 }
 
 let payload;

@@ -53,3 +53,21 @@ it('routes popups to the requesting phone while authorizing manual takeover on a
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it('closes a dead desktop hook without cancelling another request on the same thread', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'approval-waiter-'));
+  const store = new GatewayStore(directory);
+  try {
+    const phone = { id: 'phone' } as Device;
+    const approvals = new GatewayApprovals(store, { activeDevices: () => [phone] });
+    const request = { agent: 'codex-desktop', toolName: 'shell', question: 'allow?', sessionRef: 'one' };
+    approvals.submit({ ...request, approvalId: 'old', hookPid: 0x7fffffff });
+    approvals.submit({ ...request, approvalId: 'live', hookPid: process.pid });
+    approvals.submit({ ...request, approvalId: 'legacy' });
+    await expect(approvals.decide(phone, 'old', { decision: 'APPROVED' })).rejects.toMatchObject({ code: 'APPROVAL_RESOLVED' });
+    expect(approvals.poll('old').state).toBe('CANCELLED');
+    expect(approvals.pending().items.map(r => r.approvalId).sort()).toEqual(['legacy', 'live']);
+    expect(approvals.poll('live')).not.toHaveProperty('hookPid');
+    expect(() => approvals.submit({ ...request, approvalId: 'bad', hookPid: -1 })).toThrow();
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});

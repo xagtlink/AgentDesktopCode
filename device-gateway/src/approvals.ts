@@ -45,6 +45,7 @@ export interface Approval {
   options: string[];
   projectDir?: string;
   sessionRef?: string;
+  hookPid?: number;
   sessionTitle?: string;
   originDeviceId?: string;
   originDeviceLabel?: string;
@@ -72,10 +73,19 @@ export class GatewayApprovals {
     return this.store.get<Approval>(APPROVAL_KIND, idValue);
   }
 
-  /** Lazily settle a pending record past its expiry; returns the effective row. */
+  // An interrupted Codex turn can kill its hook before it can POST /cancel.
+  // Probe only this request's waiter. No signal is delivered, and an access
+  // error is not proof of exit. Never invalidate siblings by session id.
+  private waiterGone(pid: number): boolean {
+    try { process.kill(pid, 0); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  }
+
   private settle(row: Approval | undefined): Approval | undefined {
-    if (row !== undefined && row.state === 'PENDING' && row.expiresAt <= this.now()) {
-      row = { ...row, state: 'EXPIRED', decidedAt: this.now() };
+    if (row?.state === 'PENDING') {
+      const expired = row.expiresAt <= this.now();
+      if (!expired && (!row.hookPid || !this.waiterGone(row.hookPid))) return row;
+      row = { ...row, state: expired ? 'EXPIRED' : 'CANCELLED', decidedAt: this.now() };
       this.store.put(APPROVAL_KIND, row.approvalId, row);
     }
     return row;
@@ -107,7 +117,7 @@ export class GatewayApprovals {
   /** Hook side: create or idempotently return the pending ask. */
   submit(body: unknown, deviceId?: string, botProfile?: Approval['botProfile']): JsonObject {
     const input = exact(body, 'approvalId', 'agent', 'toolName', 'toolInput',
-      'question', 'options', 'projectDir', 'sessionRef', 'sessionTitle', 'origin', 'ttlMillis');
+      'question', 'options', 'projectDir', 'sessionRef', 'sessionTitle', 'origin', 'ttlMillis', 'hookPid');
     id(input.approvalId);
     const agent = text(input, 'agent');
     const toolName = text(input, 'toolName');
@@ -130,7 +140,13 @@ export class GatewayApprovals {
       if (pending.length >= MAX_PENDING) fail('APPROVAL_LIMIT', 429);
       const origin = deviceId === undefined ? this.originDevice(input.origin) : undefined;
       const sessionTitle = typeof input.sessionTitle === 'string' ? input.sessionTitle.trim().slice(0, 160) : '';
+      const hookPid = input.hookPid;
+      if (hookPid !== undefined && (deviceId !== undefined || agent !== 'codex-desktop' ||
+          typeof hookPid !== 'number' || !Number.isSafeInteger(hookPid) || hookPid <= 1 || hookPid > 0x7fffffff)) {
+        fail('INVALID_REQUEST', 400);
+      }
       const row: Approval = {
+        ...(typeof hookPid === 'number' ? { hookPid } : {}),
         approvalId: input.approvalId as string,
         ...(deviceId === undefined ? {} : { deviceId }),
         agent, toolName, question, options,
@@ -237,7 +253,7 @@ export class GatewayApprovals {
     const decision = text(input, 'decision');
     if (!DECISIONS.has(decision)) fail('INVALID_REQUEST', 400);
     const reason = typeof input.reason === 'string' ? input.reason.slice(0, 1024) : undefined;
-    return this.store.transaction(() => {
+    const result = this.store.transaction(() => {
       let row = this.settle(this.get(approvalId));
       if (row === undefined) fail('NOT_FOUND', 404);
       if (row.deviceId !== undefined && row.deviceId !== device.id) fail('NOT_FOUND', 404);
@@ -245,7 +261,8 @@ export class GatewayApprovals {
       if (TERMINAL.has(row.state)) {
         if (row.state === 'APPROVED' && decision !== 'DENIED') return this.view(row, device);
         if (row.state === 'DENIED' && decision === 'DENIED') return this.view(row, device);
-        fail('APPROVAL_RESOLVED', 409);
+        // Commit a newly discovered cancellation before reporting conflict.
+        return undefined;
       }
       const mapped = decision === 'APPROVED_SESSION' ? 'APPROVED' : decision;
       row = {
@@ -256,6 +273,8 @@ export class GatewayApprovals {
       this.store.put(APPROVAL_KIND, row.approvalId, row);
       return this.view(row, device);
     });
+    if (!result) fail('APPROVAL_RESOLVED', 409);
+    return result;
   }
 
   private view(row: Approval, device?: Device): JsonObject {

@@ -36,7 +36,7 @@ export const handleHooksRoute = async (
     if (method !== 'GET') finish = ctx.updatePreparation?.admit();
 
     if (path === '/hooks/v1/enabled' && method === 'GET') {
-      return json({ schemaVersion: 'agent-hooks/1', enabled: await approvals.enabled() });
+      return json({ schemaVersion: 'agent-hooks/1', enabled: await approvals.enabled(), monitorHook: true });
     }
     if (path === '/hooks/v1/approvals' && method === 'GET') {
       return json(approvals.pending());
