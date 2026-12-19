@@ -257,6 +257,30 @@ export interface DeviceRequest {
   targetScope?: unknown;
 }
 
+// A shared turn has its own receipt and task ID, even on continuation.
+// Keep its budget separate from explicit grants. Never infer a grant from
+// this index: only classify an exact resource already owned by the device.
+export const SHARED_TURN_LIMIT = 512;
+export function sharedTaskKeys(deviceId: string, launches: DeviceRequest[]): Set<string> {
+  const keys = new Set<string>();
+  for (const r of launches) {
+    if (r.deviceId === deviceId && r.operation === 'LAUNCH' && r.wire?.sharedSession === true &&
+        (r.state === 'OBSERVED' || r.state === 'ACCEPTED_OWNER_ONLY') && r.backendStoreId && r.taskId) {
+      keys.add(localTaskEngineKey(r.backendStoreId, r.taskId));
+    }
+  }
+  return keys;
+}
+
+export function checkResourceCapacity(device: Device, keys: Set<string>, shared: boolean, ordinaryLimit: number): void {
+  let ordinary = 0, turns = 0;
+  for (const r of device.resources ?? []) {
+    if (r.kind === 'WORKER_LOCAL' && r.taskId && keys.has(localTaskEngineKey(r.backendStoreId, r.taskId))) turns++;
+    else ordinary++;
+  }
+  if (shared ? turns >= SHARED_TURN_LIMIT : ordinary >= ordinaryLimit) fail('SCOPE_RESOURCE_LIMIT', 429);
+}
+
 // ---------------------------------------------------------------------------
 // Inbox projection types (PersonalInboxService port).
 // ---------------------------------------------------------------------------

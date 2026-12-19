@@ -987,6 +987,20 @@ describe('appendLaunchedTask', () => {
       'GRANT_REVISION_CONFLICT', 409);
   });
 
+  it('keeps exact shared turns separate from the 100 ordinary grants', () => {
+    const { issued } = launched();
+    const did = issued.deviceGrantId as string;
+    patch<Device>('device', did, (d) => {
+      d.resources = Array.from({ length: 100 }, (_, i) => localRes(`fill-${i}`));
+    });
+    store.put('local-launch', 'turn', { deviceId: did, backendStoreId: 'wl-1', taskId: 'turn',
+      operation: 'LAUNCH', state: 'ACCEPTED_OWNER_ONLY', wire: { sharedSession: true } });
+    devices.appendLaunchedTask(did, 1, 'wl-1', 'proj-1', 'pi', 'turn');
+    expect(deviceRecord(did).resources).toHaveLength(101);
+    expectFail(() => devices.appendLaunchedTask(did, 2, 'wl-1', 'proj-1', 'pi', 'other'),
+      'SCOPE_RESOURCE_LIMIT', 429);
+  });
+
   it('enforces SCOPE_RESOURCE_LIMIT at 100 resources', () => {
     const { issued } = launched();
     const did = issued.deviceGrantId as string;

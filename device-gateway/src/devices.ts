@@ -35,6 +35,7 @@ import {
   unseal,
   type Device,
   type DeviceRequest,
+  sharedTaskKeys, checkResourceCapacity,
   type Host,
   type Invite,
   type LaunchScope,
@@ -933,7 +934,10 @@ export class Devices {
       || !workspaceAllowed(d.id,backendStoreId,projectId,engineId)) {
         fail('GRANT_REVISION_CONFLICT', 409);
       }
-      if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) fail('SCOPE_RESOURCE_LIMIT', 429);
+      if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) {
+        const keys = sharedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch'));
+        checkResourceCapacity(d, keys, keys.has(localTaskEngineKey(backendStoreId, taskId)), SCOPE_RESOURCE_LIMIT);
+      }
       d.resources = [...(d.resources ?? []), { kind: 'WORKER_LOCAL', backendStoreId, taskId }];
       this.store.put('local-task-engine', localTaskEngineKey(backendStoreId, taskId), engineId);
       this.advanceDeviceRevision(d);
@@ -953,7 +957,9 @@ export class Devices {
       if (d.revision !== expectedRevision || !(d.actions ?? []).includes('CREATE')) {
         fail('GRANT_REVISION_CONFLICT', 409);
       }
-      if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) fail('SCOPE_RESOURCE_LIMIT', 429);
+      if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) {
+        checkResourceCapacity(d, sharedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch')), false, SCOPE_RESOURCE_LIMIT);
+      }
       d.resources = [...(d.resources ?? []), { kind: 'ACS_SESSION', backendStoreId: this.storeId, sessionId }];
       this.advanceDeviceRevision(d);
       this.putScope('device', deviceId, d);

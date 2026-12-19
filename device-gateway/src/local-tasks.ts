@@ -45,6 +45,7 @@ import {
   restrictedControlStore,
   allowsEngineControl,
   localTaskEngineKey,
+  sharedTaskKeys, checkResourceCapacity, SHARED_TURN_LIMIT,
   text,
   type Device,
   type DeviceRequest,
@@ -53,6 +54,7 @@ import {
   type Signal,
   type SourceRead,
 } from './protocol';
+import { SCOPE_RESOURCE_LIMIT } from './scope';
 import { ref as clientRef, VERSION as CLIENT_ACCESS_VERSION } from './client-wire';
 import type { ConnectionRowLite, RawResult } from './local-transport';
 import { LocalTransportError } from './local-transport';
@@ -238,6 +240,7 @@ export class LocalTaskAccess {
   botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
   // Only list snapshots, never messages or continuation handles. A hit still
   // requires a live worker identity and the same authenticated grant revision.
+  private readonly finishedSignals = new Map<string, { until: number; read: SourceRead }>();
   private readonly historyPages = new Map<string,{until:number, page:Json}>();
   private readonly flights = new Set<string>();
   private namespaceCache: string | undefined;
@@ -818,17 +821,22 @@ export class LocalTaskAccess {
     const d = await this.auth.authenticate(token);
     if (path === ROOT && method === 'GET') {
       const requests = this.store.list<DeviceRequest>(LAUNCH);
+      const byTask = new Map<string, DeviceRequest>();
+      for (const request of requests) {
+        if (request.deviceId === d.id && request.backendStoreId && request.taskId) {
+          byTask.set(localTaskEngineKey(request.backendStoreId, request.taskId), request);
+        }
+      }
       const resources: Json[] = [];
       for (const r of d.resources ?? []) {
         if (r.kind !== 'WORKER_LOCAL') continue;
         const ref: Json = { kind: r.kind, backendStoreId: r.backendStoreId };
         if (r.sessionId !== undefined) ref.sessionId = r.sessionId;
         if (r.taskId !== undefined) ref.taskId = r.taskId;
-        for (const request of requests) {
-          if (d.id === request.deviceId && r.backendStoreId === request.backendStoreId && r.taskId === request.taskId) {
-            ref.displayName = LocalTaskAccess.launchTitle(request);
-            break;
-          }
+        const request = r.taskId && byTask.get(localTaskEngineKey(r.backendStoreId, r.taskId));
+        if (request) {
+          ref.displayName = LocalTaskAccess.launchTitle(request);
+          if (request.wire?.sharedSession === true && request.state === 'OBSERVED') ref.sharedSession = true;
         }
         resources.push(ref);
       }
@@ -1679,6 +1687,10 @@ export class LocalTaskAccess {
     const backend = resource.backendStoreId;
     const taskId = resource.taskId as string;
     await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
+    const signalKey = JSON.stringify([device.id, backend, taskId]);
+    const previous = this.finishedSignals.get(signalKey);
+    if (previous && previous.until > Date.now()) return structuredClone(previous.read);
+    this.finishedSignals.delete(signalKey);
     const read: SourceRead = { signals: [], verifiedKinds: new Set(), coverage: 'CURRENT_STATE', truncated: false };
     const task = this.ok(await this.source(backend, 'GET', `/tasks/${taskId}`, undefined, undefined, deadlineMillis));
     if (task.taskId !== taskId) fail('LOCAL_BINDING_MISMATCH', 409);
@@ -1767,6 +1779,12 @@ export class LocalTaskAccess {
       }
     }
     await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
+    if (task.sharedSession === true && state === 'SUCCEEDED' && quiescent &&
+        read.verifiedKinds.has('NEEDS_INPUT') && read.verifiedKinds.has('RESULT_READY') &&
+        read.signals.every(item => item.kind === 'RESULT_READY')) {
+      if (this.finishedSignals.size >= SHARED_TURN_LIMIT) this.finishedSignals.delete(this.finishedSignals.keys().next().value!);
+      this.finishedSignals.set(signalKey, { until: Date.now() + 30_000, read: structuredClone(read) });
+    }
     return read;
   }
 
@@ -2129,7 +2147,12 @@ export class LocalTaskAccess {
           fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
         }
       } else {
-        this.historyLimit(LAUNCH, device.id);
+        const shared = parsed.sharedSession === true;
+        const prior = this.store.list<DeviceRequest>(LAUNCH).filter(row => row.deviceId === device.id);
+        const used = prior.filter(row => (row.wire?.sharedSession === true) === shared).length;
+        if (used >= (shared ? SHARED_TURN_LIMIT : HISTORY_LIMIT)) fail('LOCAL_REQUEST_HISTORY_LIMIT', 429);
+        // Refuse before dispatch, so a full grant cannot strand a running worker.
+        checkResourceCapacity(device, sharedTaskKeys(device.id, prior), shared, SCOPE_RESOURCE_LIMIT);
         const wire = deepCopy(parsed);
         wire.requestKey = sourceKey;
         if (this.cloudCheckout && engine === 'sage-pi' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key!)) {
