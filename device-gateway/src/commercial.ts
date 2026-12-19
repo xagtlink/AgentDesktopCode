@@ -54,6 +54,13 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     if (req.method === 'POST' && /^\/personal\/v1\/workgroups\/[a-f0-9]{64}\/messages$/.test(req.path)) return false;
     if (new RegExp(`^/personal/v1/local-tasks/${id}/(?:task-preflights|tasks|history/questions(?:/${id})?|tasks/${id}/(?:messages|commands|questions(?:/${id})?))$`).test(req.path)
         || new RegExp(`^/personal/v1/approvals/${id}/decision$`).test(req.path)) return false;
+    // LocalTaskAccess still enforces CONTROL, launch scope and host session
+    // routing. The relay ticket covers transport just as for task commands.
+    if (req.method === 'POST' && isRecord(body) && body.intent === 'COMPACT'
+        && (body.engine === 'claude' || body.engine === 'claude-desktop' || body.engine === 'grok')
+        && new RegExp(`^/personal/v1/local-tasks/${id}/history/sessions/${id}/commands$`).test(req.path)) {
+      return false;
+    }
     // Local CLI input cards share the task's relay entitlement. LocalTaskAccess
     // still checks APPROVE, task scope, generation and the pending request.
     if (req.method === 'POST'

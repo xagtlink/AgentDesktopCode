@@ -184,7 +184,7 @@ class Fixture {
       readBody(body => {
         record(body);
         const input = body as Record<string, unknown>;
-        send(200, { schemaVersion: 'codex-context-compaction/1', sessionId: 'sess-1',
+        send(200, { schemaVersion: input.engine === 'grok' ? 'grok-context-compaction/1' : String(input.engine).startsWith('claude') ? 'claude-context-compaction/1' : 'codex-context-compaction/1', sessionId: 'sess-1',
           requestKey: input.requestKey, engine: input.engine, projectId: input.projectId,
           state: 'SUCCEEDED', turnId: 'compact-turn-1' });
       });
@@ -1310,6 +1310,22 @@ describe('LocalTaskAccess task reads', () => {
     expect(await codeOf(remote(access, 'GET', `${ROOT}/${STORE}/tasks/native-t1/events`, null, null, 'limit=200')))
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
+});
+
+it.each(['claude', 'claude-desktop', 'grok'])('forwards authorized %s compaction with the bound receipt', async engine => {
+  const { access, devices } = harness();
+  const device = devices.get('dev1')!;
+  const path = `${ROOT}/${STORE}/history/sessions/sess-1/commands`;
+  const body = { engine, projectId: 'p1', intent: 'COMPACT', requestKey: engine + '-compact' };
+  const submit = () => remote(access, 'POST', path, body, body.requestKey);
+  device.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: engine }];
+  device.actions = ['LAUNCH'];
+  expect(await codeOf(submit())).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  device.actions.push('CONTROL');
+  expect((await submit()).body).toMatchObject({ schemaVersion: engine === 'grok' ? 'grok-context-compaction/1' : 'claude-context-compaction/1',
+    engine, state: 'SUCCEEDED', requestKey: body.requestKey, turnId: 'compact-turn-1' });
+  body.engine = 'acp-grok-cli';
+  expect(await codeOf(submit())).toEqual({ code: 'COMPACTION_UNAVAILABLE', status: 409 });
 });
 
 it('requires the exact Codex launch scope and control permission before forwarding context compaction', async () => {
