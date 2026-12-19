@@ -1145,6 +1145,24 @@ describe('LocalTaskAccess launches', () => {
     expect(view.code).toBe('LOCAL_BINDING_MISMATCH');
   });
 
+  it('recovers a capacity-stranded shared receipt only at its original revision without another dispatch', async () => {
+    const { access, devices, store } = harness();
+    const record = { deviceId: 'dev1', clientKey: 'old', sourceKey: 'old-source', backendStoreId: STORE,
+      projectId: 'p1', engineId: 'pi', taskId: 'native-bound', operation: 'LAUNCH',
+      grantRevision: 7, state: 'ACCEPTED_OWNER_ONLY', code: 'SCOPE_RESOURCE_LIMIT', wire: {sharedSession: true} };
+    store.put('local-launch', 'dev1:old', record);
+    const lookup = () => remote(access, 'GET', `${ROOT}/${STORE}/task-requests/old`);
+    const device = devices.get('dev1')!;
+    device.revision = 8;
+    expect(await codeOf(lookup())).toEqual({code: 'GRANT_REVISION_CONFLICT', status: 409});
+    device.revision = 7;
+    expect((await lookup()).body).toMatchObject({state: 'OBSERVED', taskId: 'native-bound'});
+    expect(scopeContains(device, 'WORKER_LOCAL', STORE, 'native-bound')).toBe(true);
+    expect(fx.posts('/local/v1/tasks')).toHaveLength(0);
+    const index = await remote(access, 'GET', ROOT);
+    expect((index.body as any).resources).toContainEqual(expect.objectContaining({taskId: 'native-bound', sharedSession: true}));
+  });
+
   it('GET task-requests/{key} recovers the launch receipt', async () => {
     const { access } = harness();
     await remote(access, 'POST', `${ROOT}/${STORE}/tasks`, launchBody, 'key-1');

@@ -2262,6 +2262,14 @@ export class LocalTaskAccess {
     }
     try {
       if (r.taskId !== undefined) {
+        // Older gateways could hit the resource cap after worker acceptance.
+        // Complete only that exact grant at its original revision, never POST again.
+        if (r.state === 'ACCEPTED_OWNER_ONLY' && r.code === 'SCOPE_RESOURCE_LIMIT' &&
+            r.wire?.sharedSession === true && r.projectId && r.engineId) {
+          await authorizeBotLaunch(this.auth, token, backend, r.projectId, r.engineId);
+          await this.auth.appendLaunchedTask(r.deviceId, r.grantRevision, backend, r.projectId, r.engineId, r.taskId);
+          r.code = undefined;
+        }
         const view = await this.launchView(token, r);
         if (r.state === 'ACCEPTED_OWNER_ONLY') {
           r.state = 'OBSERVED';
