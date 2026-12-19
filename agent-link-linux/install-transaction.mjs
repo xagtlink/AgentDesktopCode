@@ -12,6 +12,7 @@ import { parseEnv } from 'node:util';
 import { isWithdrawn, pruneVersions, readSlot, setSlot, stageVersion, syncPath, writeAtomic } from './slots.mjs';
 
 const service = 'agent-link.service';
+const channel = 'stable';
 const preparation = '/api/v2/personal-access/update-preparation';
 
 export class InstallationDeferred extends Error {}
@@ -74,6 +75,7 @@ async function defaults({ bind, port }, data, project, prefix) {
     DEVICE_GATEWAY_HOOKS_PORT: await probePort('127.0.0.1'),
     DEVICE_GATEWAY_HOOKS_TOKEN: token(),
     DEVICE_GATEWAY_DISPLAY_NAME: hostname().split('.')[0],
+    AGENT_LINK_INSTALL_CHANNEL: channel,
     DEVICE_GATEWAY_PROFILE: 'LOCAL_CLI',
     CLI_BRIDGE_HOST: join(prefix, 'cli-bridge.mjs'),
     CLI_BRIDGE_PROJECT: project,
@@ -226,6 +228,9 @@ export async function install({ source, args, release, confirmCandidate, authori
   const unit = join(unitDir, service);
   const oldEnv = optionalFile(envFile);
   const prior = oldEnv ? parseEnv(oldEnv.toString()) : undefined;
+  if (prior && (prior.AGENT_LINK_INSTALL_CHANNEL ?? 'stable') !== channel) {
+    throw new Error('Install Link Beta and standard Link in separate Linux user accounts');
+  }
   const configuredData = prior?.DEVICE_GATEWAY_DATA_DIR ?? join(prefix, 'data');
   if (!isAbsolute(configuredData)) throw new Error('Agent Link state needs an absolute directory');
   const data = canonical(configuredData);

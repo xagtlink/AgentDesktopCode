@@ -105,7 +105,7 @@ cp "$PRODUCT/systemd/agent-link.service" "$PRODUCT/systemd/agent-link-update.ser
 cp "$PRODUCT/README.md" "$OUT/payload/README.md" 2>/dev/null || true
 chmod +x "$OUT/payload/install.sh" "$OUT/payload/uninstall.sh" "$OUT/payload/launch.sh"
 
-npm --prefix "$UPDATE_TOOLS" ci --ignore-scripts --no-audit
+(cd "$UPDATE_TOOLS" && npm ci --ignore-scripts --no-audit)
 "$GATEWAY/node_modules/.bin/esbuild" "$UPDATE_TOOLS/src/linux-updater.mjs" \
     --bundle --platform=node --format=cjs --target=node24 --minify --outfile="$OUT/payload/bootstrap/update.cjs"
 node - "$UPDATE_TOOLS" "$OUT/payload/bootstrap/THIRD-PARTY-NOTICES.txt" <<'EOF'
@@ -150,6 +150,10 @@ EOF
     cp "$tuf_root" "$OUT/payload/bootstrap/root.json"
 fi
 
+export LINK_PACKAGE_CHANNEL=stable
+if [ -f "$GATEWAY/src/beta-environment.ts" ]; then
+    export LINK_PACKAGE_CHANNEL=preview
+fi
 GATEWAY_SHA=$(git -C "$REPO" rev-parse HEAD)
 DIRTY=$(git -C "$REPO" status --porcelain -- device-gateway agent-link-linux | wc -l | tr -d ' ')
 WORKER_DIR=$(dirname "$WORKER_BRIDGE")
@@ -172,7 +176,7 @@ const walk = (dir) => {
 walk(root);
 fs.writeFileSync(out, JSON.stringify({
   schemaVersion: 1, product: 'Agent Link', version, buildNumber: Number(buildNumber),
-  build: 'linux-user-service', gatewayBaseRevision: sha,
+  build: 'linux-user-service', channel: process.env.LINK_PACKAGE_CHANNEL, gatewayBaseRevision: sha,
   gatewayWorkingTree: dirty !== '0', platform: 'linux', arch: 'x64', nodeVersion, nodeRequirement: '>=24.18.0',
   workerBaseRevision: workerSha || null, workerWorkingTree: workerSha ? workerDirty !== '0' : null,
   files,
