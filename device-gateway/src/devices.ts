@@ -651,6 +651,48 @@ export class Devices {
   // Tokens
   // -------------------------------------------------------------------------
 
+  // The member store only sees a sealed locator. A phone must independently
+  // prove possession of its vault secret. Never serialize scope or tokens.
+  sealBinding(token: string, body: Json): Json {
+    const proof = text(body, 'proofHash');
+    const binding = text(body, 'binding');
+    id(binding);
+    if (!/^[a-f0-9]{64}$/.test(proof)) fail('INVALID_REQUEST', 400);
+    const d = this.authenticate(token);
+    if (!constantEqual(d.refreshHash!, hash(text(body, 'refreshToken')))) fail('BINDING_CHANGED', 409);
+    return { envelope: this.sealJson({ purpose: 'member-binding/1', grant: d.id, binding, proof }) };
+  }
+
+  recoverBinding(body: Json): Json {
+    const request = text(body, 'requestId');
+    id(request);
+    const envelope = text(body, 'envelope');
+    let locator: Json;
+    try { locator = this.unsealJson<Json>(envelope); }
+    catch { return fail('BINDING_INVALID', 403); }
+    if (locator?.purpose !== 'member-binding/1' || locator.binding !== text(body, 'binding') ||
+        !constantEqual(text(locator, 'proof'), hash(text(body, 'proof')))) fail('BINDING_INVALID', 403);
+    return this.store.transaction(() => {
+      const d = this.store.get<Device>('device', text(locator, 'grant'));
+      this.active(d);
+      // ':' cannot occur in an ordinary refresh request ID.
+      const receipt = 'restore:' + request;
+      if (d.refreshRequestId === receipt && d.envelope && d.recoverUntil > this.now()) {
+        return this.unsealJson<Json>(d.envelope);
+      }
+      if (d.refreshHash) (d.spentRefresh ??= []).push(d.refreshHash);
+      if (d.spentRefresh.length > SPENT_REFRESH_LIMIT) fail('REPAIR_REQUIRED', 409);
+      const issued = this.issue(d);
+      d.previousRefreshHash = undefined;
+      d.refreshRequestId = receipt;
+      d.recoverUntil = this.now() + RECOVERY_TTL;
+      d.envelope = this.sealJson(issued);
+      d.idleExpiry = Math.min(this.now() + IDLE_TTL, d.absoluteExpiry);
+      this.putScope('device', d.id, d);
+      return issued;
+    });
+  }
+
   refresh(token: string, requestId: string): Json {
     id(requestId);
     const digest = hash(token);

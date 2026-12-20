@@ -102,6 +102,8 @@ export interface GatewayAuth {
   observePairing(rid: string, poll: string): MaybePromise<JsonObject>;
   /** POST /pairing-requests/{id}/redemptions → issued credentials object. */
   redeem(rid: string, poll: string, redemptionId: string): MaybePromise<JsonObject>;
+  sealBinding?(token: string, body: JsonObject): MaybePromise<JsonObject>;
+  recoverBinding?(body: JsonObject): MaybePromise<JsonObject>;
   /** POST /personal/v1/access-sessions/refresh → issued credentials object. */
   refresh(token: string, requestId: string): MaybePromise<JsonObject>;
   /** Bearer auth → Device record (throws ACCESS_UNAUTHORIZED/DEVICE_REVOKED/ACCESS_EXPIRED/DEVICE_EXPIRED). */

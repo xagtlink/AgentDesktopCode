@@ -534,6 +534,13 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     fail('NOT_FOUND', 404);
   }
 
+  if (path === '/personal/v1/access-sessions/recover' && method === 'POST') {
+    rate(ctx, req);
+    if (!ctx.auth.recoverBinding) fail('OPERATION_NOT_ALLOWED', 403);
+    const b = exact(jsonBody(req), 'binding', 'envelope', 'proof', 'requestId');
+    return { status: 200, body: await ctx.auth.recoverBinding(b) };
+  }
+
   if (path === '/personal/v1/access-sessions/refresh' && method === 'POST') {
     rate(ctx, req);
     const b = exact(jsonBody(req), 'refreshToken', 'refreshRequestId');
@@ -567,6 +574,12 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   const token = bearer(req);
   const device = await ctx.auth.authenticate(token);
   const actions = new Set(device.actions ?? []);
+  if (path === '/personal/v1/access-sessions/binding' && method === 'POST') {
+    rate(ctx, req);
+    if (!ctx.auth.sealBinding) fail('OPERATION_NOT_ALLOWED', 403);
+    const b = exact(jsonBody(req), 'binding', 'proofHash', 'refreshToken');
+    return { status: 200, body: await ctx.auth.sealBinding(token, b) };
+  }
   if (path === '/personal/v1/commercial/challenge' && method === 'GET') {
     if (!ctx.commercial) fail('DAILY_SERVICE_NOT_CONFIGURED',503);
     return {status:200,body:ctx.commercial.challenge(device)};
@@ -618,6 +631,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       lanes:{lan:'free',relay:'member',voice:'member'},
       dailyOrigin:ctx.commercial?.dailyOrigin ?? null};
     const capabilities = asObj(view.capabilities);
+    if (ctx.auth.sealBinding && ctx.auth.recoverBinding) capabilities.memberBindingRecovery = true;
     if(actions.has('LAUNCH')) {
       const groups=workspacePhone(ctx.auth,device.id);
       const entries='groups' in groups && Array.isArray(groups.groups) ? groups.groups : [];

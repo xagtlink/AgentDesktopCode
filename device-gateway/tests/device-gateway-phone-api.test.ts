@@ -1795,3 +1795,22 @@ it('allows only device-specific delegated groups and keeps the owner in charge o
     fs.rmSync(folder,{recursive:true,force:true});
   }
 });
+
+it('advertises member recovery and authenticates enrollment separately from recovery', async () => {
+  const ctx = fakeCtx();
+  ctx.auth.sealBinding = (token, body) => {
+    expect(token).toBe('tok');
+    expect(body.binding).toBe('slot');
+    return { envelope: 'sealed' };
+  };
+  ctx.auth.recoverBinding = body => ({ deviceGrantId: body.binding });
+  const host = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+  expect((host.body as JsonObject).capabilities).toMatchObject({ memberBindingRecovery: true });
+  const base = '/personal/v1/access-sessions/';
+  const enrolled = await handlePhoneRoute(ctx, jsonReq('POST', base + 'binding',
+    { binding: 'slot', proofHash: 'digest', refreshToken: 'rt' }, authed()));
+  expect(enrolled.body).toEqual({ envelope: 'sealed' });
+  const recovered = await handlePhoneRoute(ctx, jsonReq('POST', base + 'recover',
+    { binding: 'slot', envelope: 'sealed', proof: 'fixture', requestId: 'r' }));
+  expect(recovered.body).toEqual({ deviceGrantId: 'slot' });
+});
