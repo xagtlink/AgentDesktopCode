@@ -19,10 +19,12 @@ import { isRecord, seal, text, unseal } from '../protocol.js';
 import type { GatewayStoreView, JsonObject } from '../context.js';
 import { LIMITS, MESSAGES, READ_API_PATH, READ_RPC_VERSION, XagtError, xfail } from './common.js';
 
+const PRIVATE = 'xagt-selected-peer';
 const KIND = 'xagt-peer';
 const SEAL_AAD = 'xagt-peer';
 
 export interface PeerRecord {
+  sourceReaderId?: string;
   peerId: string;
   name: string;
   /** Exact https://host:port origin — no path/query/userinfo. */
@@ -70,19 +72,24 @@ export class PeerStore {
   ) {}
 
   upsert(body: JsonObject): PeerRecord {
-    if (this.store.list<PeerRecord>(KIND).length >= LIMITS.peersMax) {
+    const sourceReaderId = body.sourceReaderId === undefined ? undefined : text(body, 'sourceReaderId');
+    if (sourceReaderId && (!/^xgrd-[0-9a-f-]{36}$/.test(sourceReaderId) || body.peerId !== undefined)) xfail('INVALID_REQUEST');
+    const kind = sourceReaderId ? PRIVATE : KIND;
+    if (this.store.list<PeerRecord>(kind).length >= LIMITS.peersMax) {
       xfail('INVALID_REQUEST', 'peer 数量已达上限。');
     }
     const origin = normalizeOrigin(body.origin);
     const certSha256 = normalizeFingerprint(body.certSha256);
     const token = text(body, 'token');
     if (token.length > 1024) xfail('INVALID_REQUEST');
-    const peerId = body.peerId === undefined ? `xgp-${randomUUID()}` : text(body, 'peerId');
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(peerId)) xfail('INVALID_REQUEST');
+    // Private entries are immutable. Re-pairing never inherits an earlier grant.
+    const peerId = sourceReaderId ? `xgps-${randomUUID()}` : body.peerId === undefined ? `xgp-${randomUUID()}` : text(body, 'peerId');
+    if ((!sourceReaderId && peerId.startsWith('xgps-')) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(peerId)) xfail('INVALID_REQUEST');
     const existing = this.store.get<PeerRecord>(KIND, peerId);
     const now = new Date().toISOString();
     const peer: PeerRecord = {
       peerId,
+      ...(sourceReaderId ? { sourceReaderId } : {}),
       name: body.name === undefined ? '' : text(body, 'name').slice(0, 128),
       origin,
       certSha256,
@@ -91,7 +98,7 @@ export class PeerStore {
       updatedAt: now,
       revision: (existing?.revision ?? 0) + 1,
     };
-    this.store.put(KIND, peerId, peer);
+    this.store.put(kind, peerId, peer);
     return peer;
   }
 
@@ -100,7 +107,7 @@ export class PeerStore {
   }
 
   listPublic(): JsonObject[] {
-    return this.list().map(({ envelope: _envelope, ...rest }) => rest as unknown as JsonObject);
+    return [...this.list(), ...this.store.list<PeerRecord>(PRIVATE)].map(({ envelope: _envelope, ...rest }) => rest as unknown as JsonObject);
   }
 
   get(peerId: string): PeerRecord | undefined {
@@ -113,7 +120,15 @@ export class PeerStore {
     return peer;
   }
 
+  selected(peerId: string): PeerRecord {
+    return this.store.get<PeerRecord>(PRIVATE, peerId) ?? xfail('SCOPE_DENIED');
+  }
+
   remove(peerId: string): void {
+    if (this.store.get<PeerRecord>(PRIVATE, peerId)) {
+      this.store.delete(PRIVATE, peerId);
+      return;
+    }
     this.require(peerId);
     this.store.delete(KIND, peerId);
   }
@@ -178,7 +193,8 @@ export const peerCall = async (
           const raw = cert?.raw as Buffer | undefined;
           const fingerprint = raw === undefined ? ''
             : createHash('sha256').update(raw).digest('hex');
-          if (fingerprint !== peer.certSha256) {
+          if (!settled && fingerprint === peer.certSha256) req.end(payload);
+          else {
             done(() => {
               req.destroy();
               rejectPromise(new XagtError('PEER_TLS_MISMATCH', MESSAGES.PEER_TLS_MISMATCH!, false));
@@ -236,6 +252,6 @@ export const peerCall = async (
         });
       });
     });
-    req.end(payload);
+
   });
 };

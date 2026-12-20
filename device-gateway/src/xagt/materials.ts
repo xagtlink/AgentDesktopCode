@@ -21,6 +21,7 @@ import type { GatewayStoreView, JsonObject } from '../context.js';
 import { LIMITS, xfail } from './common.js';
 
 const KIND = 'xagt-material';
+const PRIVATE = 'xagt-selected-material';
 
 /** Provenance binding — mirrors the session binding stored under refs. */
 export interface MaterialSessionBinding {
@@ -32,6 +33,7 @@ export interface MaterialSessionBinding {
 }
 
 export interface MaterialEntry {
+  selectedOnly?: true;
   matId: string;
   name: string;
   /** Absolute root on THIS machine — confirmed at the owner entry. */
@@ -100,7 +102,9 @@ export class MaterialStore {
       if (kind === 'MANAGED_TASK') session.taskId = text(sb, 'taskId');
       else { session.engine = text(sb, 'engine'); session.sessionId = text(sb, 'sessionId'); }
     }
+    if (body.selectedOnly !== undefined && (body.selectedOnly !== true || !session)) xfail('INVALID_REQUEST');
     const entry: MaterialEntry = {
+      ...(body.selectedOnly ? {selectedOnly:true} : {}),
       matId: `xgmt-${randomUUID()}`,
       name: body.name === undefined ? '' : text(body, 'name').slice(0, 128),
       root,
@@ -109,16 +113,16 @@ export class MaterialStore {
       createdAt: new Date().toISOString(),
       revision: 1,
     };
-    this.store.put(KIND, entry.matId, entry);
+    this.store.put(entry.selectedOnly ? PRIVATE : KIND, entry.matId, entry);
     return entry;
   }
 
   list(): MaterialEntry[] {
-    return this.store.list<MaterialEntry>(KIND);
+    return [...this.store.list<MaterialEntry>(KIND), ...this.store.list<MaterialEntry>(PRIVATE)];
   }
 
   get(matId: string): MaterialEntry | undefined {
-    return this.store.get<MaterialEntry>(KIND, matId);
+    return this.store.get<MaterialEntry>(KIND, matId) ?? this.store.get<MaterialEntry>(PRIVATE, matId);
   }
 
   require(matId: string): MaterialEntry {
@@ -128,8 +132,8 @@ export class MaterialStore {
   }
 
   remove(matId: string): void {
-    this.require(matId);
-    this.store.delete(KIND, matId);
+    const entry = this.require(matId);
+    this.store.delete(entry.selectedOnly ? PRIVATE : KIND, matId);
   }
 
   /** list_materials metadata for one relative name — stat + sha256. */

@@ -25,6 +25,10 @@ await build({
 });
 await build({
   ...shared,
+  // The Link packager supplies the profile location, never the file contents.
+  define: process.env.LINK_PROFILE_FILE
+    ? { 'process.env.LINK_PROFILE_FILE': JSON.stringify(process.env.LINK_PROFILE_FILE) }
+    : {},
   entryPoints: [resolve(root, 'src/xagt-mcp-main.ts')],
   outfile: resolve(root, 'dist/xagt-collab-mcp.mjs'),
 });

@@ -37,7 +37,7 @@ COPY pi/package.json pi/package-lock.json /app/pi/
 RUN cd /app/pi && npm ci --omit=dev
 COPY pi/dist /app/pi/dist
 
-COPY supervisor.mjs mint-invite.mjs /app/
+COPY supervisor.mjs mint-invite.mjs pair-chatgpt.mjs /app/
 
 ENV NODE_ENV=production \
     DATA_DIR=/data \

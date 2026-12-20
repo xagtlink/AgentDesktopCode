@@ -33,6 +33,9 @@ import { constantEqual, hash, isRecord, text } from '../protocol.js';
 import type { GatewayStoreView, JsonObject } from '../context.js';
 import { LIMITS, xfail } from './common.js';
 
+import { selection, type Selection } from './selected.js';
+// Old gateways must not recognize selected tokens after rollback.
+const PRIVATE = 'xagt-selected-reader';
 const KIND = 'xagt-reader';
 
 export interface VendorSessionScope {
@@ -41,6 +44,7 @@ export interface VendorSessionScope {
 }
 
 export interface ReaderGrant {
+  sharePolicy?: Selection;
   readerId: string;
   name: string;
   tokenHash: string;
@@ -99,9 +103,13 @@ const vendorScopes = (value: unknown): VendorSessionScope[] => {
 export class ReaderAccess {
   constructor(private readonly store: Pick<GatewayStoreView, 'get' | 'put' | 'list' | 'delete'>) {}
 
+  private all() {
+    return [...this.store.list<ReaderGrant>(KIND), ...this.store.list<ReaderGrant>(PRIVATE)];
+  }
+
   /** POST /api/v2/personal-access/mcp-readers */
   create(body: JsonObject): { grant: JsonObject; token: string } {
-    if (this.store.list<ReaderGrant>(KIND).filter((g) => g.state === 'ACTIVE').length >= LIMITS.grantsMax) {
+    if (this.all().filter(g => g.state === 'ACTIVE' && Date.parse(g.expiresAt) > Date.now()).length >= LIMITS.grantsMax) {
       xfail('INVALID_REQUEST', '只读授权数量已达上限。');
     }
     const name = body.name === undefined ? '' : text(body, 'name');
@@ -128,18 +136,19 @@ export class ReaderAccess {
       clusterInstances: strings(body.clusterInstances, 'clusterInstances', 64),
       actions: strings(body.actions, 'actions', 8),
     };
+    if (body.sharePolicy !== undefined) grant.sharePolicy = selection(body.sharePolicy, grant);
     const token = `xgr-${randomBytes(24).toString('base64url')}`;
     grant.tokenHash = hash(`xagt-reader:${token}`);
-    this.store.put(KIND, grant.readerId, grant);
+    this.store.put(grant.sharePolicy ? PRIVATE : KIND, grant.readerId, grant);
     return { grant: publicGrant(grant), token };
   }
 
   list(): JsonObject[] {
-    return this.store.list<ReaderGrant>(KIND).map(publicGrant);
+    return this.all().map(publicGrant);
   }
 
   get(readerId: string): ReaderGrant {
-    const grant = this.store.get<ReaderGrant>(KIND, readerId);
+    const grant = this.store.get<ReaderGrant>(KIND, readerId) ?? this.store.get<ReaderGrant>(PRIVATE, readerId);
     if (grant === undefined) xfail('NOT_FOUND');
     return grant;
   }
@@ -147,7 +156,7 @@ export class ReaderAccess {
   /** Revoke — bump the revision so outstanding cursors die with the grant. */
   revoke(readerId: string): void {
     const grant = this.get(readerId);
-    this.store.put(KIND, grant.readerId, {
+    this.store.put(grant.sharePolicy ? PRIVATE : KIND, grant.readerId, {
       ...grant, state: 'REVOKED', grantRevision: grant.grantRevision + 1,
     } satisfies ReaderGrant);
   }
@@ -159,7 +168,7 @@ export class ReaderAccess {
   authenticate(token: string | undefined): ReaderGrant {
     if (token === undefined || !token.startsWith('xgr-')) xfail('ACCESS_UNAUTHORIZED', undefined, false, 401);
     const tokenHash = hash(`xagt-reader:${token}`);
-    const grant = this.store.list<ReaderGrant>(KIND)
+    const grant = this.all()
       .find((g) => constantEqual(g.tokenHash, tokenHash));
     if (grant === undefined) xfail('ACCESS_UNAUTHORIZED', undefined, false, 401);
     if (grant.state !== 'ACTIVE' || Date.parse(grant.expiresAt) <= Date.now()) {
@@ -183,6 +192,7 @@ export const canUsePeer = (g: ReaderGrant, peerId: string): boolean =>
 
 export const canSeeTask = (g: ReaderGrant, backendStoreId: string, projectId: string, taskId: string): boolean => {
   if (!canSeeBackend(g, backendStoreId)) return false;
+  if (g.sharePolicy) return g.tasks.includes(taskId);
   if (g.tasks.includes(taskId)) return true;
   if (g.tasks.length > 0) return false;
   if (g.projects.length === 0) return true;

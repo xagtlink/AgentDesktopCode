@@ -1266,3 +1266,149 @@ describe('provider usage', () => {
       { forceRefresh: true }, expect.anything());
   });
 });
+
+describe('selected readers for ChatGPT', () => {
+  const tools = ['xagt_list_targets','xagt_list_sessions','xagt_get_activity'];
+  const sharePolicy = {version:1,mode:'selected',tools,includeActivityText:false};
+  const body = {backends:['store-1'],tasks:['task-1'],sharePolicy};
+  async function refs(w: World, r: ReaderGrant) {
+    const result = await w.service.call(r,'xagt_list_targets',{});
+    const targets = result.data.targets as Record<string,unknown>[];
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).not.toHaveProperty('projects');
+    expect(targets[0]).not.toHaveProperty('connectionId');
+    const page = await w.service.call(r,'xagt_list_sessions',{targetRef:targets[0].targetRef});
+    const sessions = page.data.sessions as Record<string,unknown>[];
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).not.toHaveProperty('cwd');
+    return sessions[0];
+  }
+  it('vendor alone does not grant any managed task', async () => {
+    const w = world(standardRoutes);
+    const r = await mkReader(w,{...body,tasks:[],vendorSessions:[{engine:'pi',sessionId:'vs-1'}]});
+    expect((await refs(w,r)).kind).toBe('VENDOR_SESSION');
+    const old = (await refs(w,await mkReader(w,body))).sessionRef;
+    await expect(w.service.call(r,'xagt_get_activity',{sessionRef:old})).rejects.toMatchObject({code:'SCOPE_DENIED'});
+  });
+  it('limits tools and fields, separates grants and rechecks after awaiting source', async () => {
+    const w = world(standardRoutes);
+    const r = await mkReader(w,body);
+    const {sessionRef} = await refs(w,r);
+    const activity = await w.service.call(r,'xagt_get_activity',{sessionRef});
+    expect(activity.data.state).toBe('RUNNING');
+    expect(JSON.stringify(activity)).not.toMatch(/demo task|tail-output|ns1|task-1|events|goal/);
+    for(const t of ['xagt_list_usage','xagt_read_history','xagt_list_materials','xagt_list_cluster'] as const)
+      await expect(w.service.call(r,t,{})).rejects.toMatchObject({code:'SCOPE_DENIED'});
+    await expect(w.service.call(await mkReader(w,body),'xagt_get_activity',{sessionRef})).rejects.toMatchObject({code:'SCOPE_DENIED'});
+    const pending = w.service.call(r,'xagt_get_activity',{sessionRef});
+    w.readers.revoke(r.readerId);
+    await expect(pending).rejects.toMatchObject({code:'GRANT_EXPIRED'});
+  });
+  it('rejects broad, incomplete and unsupported selections', () => {
+    const w = world(standardRoutes);
+    for (const override of [{backends:['*']},{tasks:[]},{tasks:['*']},{allVendorSessions:true},
+      {peers:['a']},{actions:['INTERACT']},{projects:['p1']},{sharePolicy:null},
+      {sharePolicy:{...sharePolicy,version:2}},{sharePolicy:{...sharePolicy,tools:[...tools,'xagt_list_usage']}}])
+      expect(()=>w.readers.create({...body,...override})).toThrow();
+  });
+  it('only reads explicit bound materials and pins digest',async()=>{
+    const dir = mkdtempSync(join(tmpdir(),'xagt-selected-'));
+    try {
+      const w = world(materialRoutes('other'));
+      writeFileSync(join(dir,'demo.txt'),'a');
+      const a = w.materials.create({selectedOnly:true,root:dir,files:['demo.txt'],session:{backendStoreId:'store-1',kind:'MANAGED_TASK',taskId:'task-1'}});
+      const r = await mkReader(w,{...body,materials:[a.matId],sharePolicy:{...sharePolicy,tools:[...tools,'xagt_list_materials','xagt_read_material']}});
+      const {sessionRef} = await refs(w,r);
+      const broad = await mkReader(w,fullScope);
+      const all = await w.service.call(broad,'xagt_list_targets',{});
+      const raw = await w.service.call(broad,'xagt_list_sessions',{targetRef:(all.data.targets as {targetRef:string}[])[0].targetRef});
+      const legacy = await w.service.call(broad,'xagt_list_materials',{sessionRef:(raw.data.sessions as {sessionRef:string}[])[0].sessionRef});
+      expect(JSON.stringify(legacy)).not.toContain('demo.txt');
+      const page = await w.service.call(r,'xagt_list_materials',{sessionRef});
+      const list = page.data.materials as Record<string,unknown>[];
+      expect(list).toHaveLength(1);
+      const args = {materialRef:list[0].materialRef,expectedSha256:list[0].sha256};
+      await w.service.call(r,'xagt_read_material',args);
+      writeFileSync(join(dir,'demo.txt'),'b');
+      await expect(w.service.call(r,'xagt_read_material',args)).rejects.toMatchObject({code:'MATERIAL_CHANGED'});
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+});
+
+describe('ChatGPT owner-only choices and optional fields',()=>{
+  it('exposes selected preview only on opt-in and pins the exact task',async()=>{
+    const w=world(standardRoutes);
+    const directory=await w.service.choices('');
+    expect(JSON.stringify(directory)).toContain('vs-1');
+    const r=await mkReader(w,{backends:['store-1'],tasks:['task-1'],sharePolicy:{
+      version:1,mode:'selected',tools:['xagt_list_targets','xagt_list_sessions','xagt_get_activity','xagt_read_history','xagt_search_history'],includeActivityText:true
+    }});
+    const list=await w.service.call(r,'xagt_list_targets',{});
+    const targetRef=(list.data.targets as {targetRef:string}[])[0].targetRef;
+    const rows=await w.service.call(r,'xagt_list_sessions',{targetRef});
+    const sessionRef=(rows.data.sessions as {sessionRef:string}[])[0].sessionRef;
+    const preview=await w.service.call(r,'xagt_get_activity',{sessionRef});
+    expect(preview.data.outputPreview).toBe('tail-output');
+    expect(preview.data.goal).toBe('demo task');
+    expect(preview.data).not.toHaveProperty('nativeSessionId');
+    const page=await w.service.call(r,'xagt_read_history',{sessionRef,limit:1});
+    expect(page.data).toHaveProperty('messages');
+    w.readers.revoke(r.readerId);
+    await expect(w.service.call(r,'xagt_read_history',{sessionRef,cursor:page.nextCursor})).rejects.toMatchObject({code:'GRANT_EXPIRED'});
+  });
+});
+
+describe('ChatGPT selected peer grants', () => {
+  const policy = {
+    version: 1, mode: 'selected', includeActivityText: false,
+    tools: ['xagt_list_targets', 'xagt_list_sessions', 'xagt_get_activity'],
+  };
+  it('requires explicit export and forbids relay, mixed scopes and activity text', async () => {
+    const w = world(standardRoutes);
+    const source = { backends: ['store-1'], tasks: ['task-1'] };
+    const handlers = createXagtHandlers({ ...w });
+    const read = (sharePolicy: Record<string, unknown>) => handlers.read({
+      query: new URLSearchParams(), rawQuery: null, clientIp: '127.0.0.1',
+      path: '/api/xagt/v1/read', method: 'POST',
+      accessToken: w.readers.create({ ...source, sharePolicy }).token,
+      body: { version: 1, tool: 'xagt_list_targets', arguments: {} },
+    });
+    await expect(read(policy)).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+    const exported = { ...policy, peerExport: true };
+    expect((await read(exported)).body).toMatchObject({ ok: true, selectedReaderId: expect.any(String) });
+    for (const invalid of [{ peerImport: true }, { includeActivityText: true }, { peerExport: 'yes' }]) {
+      expect(() => w.readers.create({ ...source, sharePolicy: { ...exported, ...invalid } })).toThrow();
+    }
+  });
+
+  it('isolates private pairs from wildcard readers and checks source identity on each reply', async () => {
+    peerCallMock.mockReset();
+    const w = world(standardRoutes);
+    const entry = {
+      origin: 'https://127.0.0.1:9443', certSha256: 'a'.repeat(64), token: 'synthetic',
+      sourceReaderId: 'xgrd-11111111-aaaa-4444-bbbb-111111111111',
+    };
+    const peer = w.peers.upsert(entry);
+    expect(w.peers.list()).toHaveLength(0);
+    expect(w.peers.get(peer.peerId)).toBeUndefined();
+    await w.service.call(await mkReader(w, fullScope), 'xagt_list_targets', {});
+    expect(peerCallMock).not.toHaveBeenCalled();
+    const grant = { peers: [peer.peerId], sharePolicy: { ...policy, peerImport: true } };
+    for (const bad of [{ peers: ['*'] }, { tasks: ['task-1'] }, { backends: ['store-1'] }]) {
+      expect(() => w.readers.create({ ...grant, ...bad })).toThrow();
+    }
+    const reader = await mkReader(w, grant);
+    const response = { ok: true, result: { data: { targets: [{ online: true, targetRef: 'other' }] } } };
+    peerCallMock.mockResolvedValueOnce({ status: 200, json: response });
+    await expect(w.service.call(reader, 'xagt_list_targets', {})).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+    peerCallMock.mockResolvedValueOnce({ status: 200, json: { ...response, selectedReaderId: entry.sourceReaderId } });
+    const page = await w.service.call(reader, 'xagt_list_targets', {});
+    const ref = (page.data.targets as { targetRef: string }[])[0]!.targetRef;
+    expect(ref).not.toBe('other');
+    peerCallMock.mockResolvedValueOnce({ status: 200, json: response });
+    await expect(w.service.call(reader, 'xagt_list_sessions', { targetRef: ref })).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+    w.peers.remove(peer.peerId);
+    expect(() => w.peers.upsert({ ...entry, peerId: peer.peerId })).toThrow();
+    await expect(w.service.call(reader, 'xagt_list_targets', {})).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
+  });
+});

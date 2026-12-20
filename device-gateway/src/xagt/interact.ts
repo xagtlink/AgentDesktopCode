@@ -15,7 +15,7 @@ import type { MemberCluster } from '../member-cluster.js';
 import { LIMITS, errorBody, xfail } from './common.js';
 import type { ReaderAccess, ReaderGrant } from './reader-access.js';
 import { canSeeBackend, canSeeTask } from './reader-access.js';
-import { resolveRef } from './refs.js';
+import { issueRef, resolveRef } from './refs.js';
 
 type Json = Record<string, unknown>;
 const KIND = 'xagt-interact';
@@ -25,6 +25,7 @@ const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value);
 
 export interface InteractGrant {
+  draft?: {profile:string; taskState:string};
   interactId: string;
   readerId: string;
   callerInstanceId: string;
@@ -114,7 +115,96 @@ export class XagtInteractService {
     });
   }
 
-  async create(body: JsonObject): Promise<JsonObject> {
+  // Draft-only credentials cannot invoke send. Only an authenticated owner
+  // confirmation can consume the exact in-memory proposal. After a restart,
+  // unconfirmed text disappears and persisted intents are lookup-only.
+  private readonly drafts = new Map<string, { instruction:string; checksum:string }>();
+
+  async draftOwner(body: JsonObject, caller?: string): Promise<JsonObject> {
+    if (body.operation === 'issue') {
+      const profile = boundedId(body.profile, 'profile');
+      const backend = boundedId(body.backendStoreId, 'backendStoreId');
+      const task = boundedId(body.taskId, 'taskId');
+      if (!caller || !/^[A-F0-9]{32}$/.test(profile)) fail('MEMBER_LOGIN_REQUIRED', 401);
+      const deadline = Date.now() + LIMITS.peerDeadlineMillis;
+      const connection = await this.connection(backend, deadline);
+      const r = await this.deps.transport.raw(connection,'GET','/tasks/'+encodeURIComponent(task),
+        undefined,undefined,backend,deadline);
+      const f = r.data;
+      if (r.status !== 200 || !isRecord(f) || f.taskId !== task || f.engineId !== 'sage-pi'
+        || !isRecord(f.capabilities) || f.capabilities.followUp !== true || typeof f.state !== 'string'
+        || !identifier(f.generation) || !identifier(f.currentCommandId) || !identifier(f.projectId)
+        || typeof f.nativeSessionId !== 'string') fail('NATIVE_ACTION_UNSUPPORTED',409);
+      const {grant} = this.deps.readers.create({name:'Draft-'+profile,backends:[backend],tasks:[task],
+        actions:['INTERACT'],expiresInDays:1});
+      const readerId = String(grant.readerId);
+      try {
+        const binding = {v:1,o:'l',c:connection,b:backend,k:'t',t:task};
+        const sessionRef = issueRef(this.deps.store,'session',binding);
+        const expectedStateRef = issueRef(this.deps.store,'state',{...binding,p:f.projectId,g:f.generation,
+          cmd:f.currentCommandId,s:f.nativeSessionId,...(f.nativeTurnId == null ? {} : {turn:f.nativeTurnId}),
+          readerId,revision:grant.grantRevision,expiresAt:this.now()+600000});
+        const result = await this.create({requestId:profile,readerId,callerInstanceId:caller,sessionRef,
+          expectedStateRef,expiresInDays:1},{profile,taskState:f.state});
+        return {token:result.token, readerId, interactId:result.interactId,expiresAt:result.expiresAt};
+      } catch(e) { this.deps.readers.revoke(readerId); throw e; }
+    }
+    if (body.operation === 'list') {
+      const items: Json[] = [];
+      for(const g of this.deps.store.list<InteractGrant>(KIND)){
+        if (!g.draft || g.state !== 'ACTIVE') continue;
+        const expired = this.now() >= g.stateExpiresAt;
+        if (expired) this.drafts.delete(g.interactId);
+        const pending = this.drafts.get(g.interactId);
+        const sent = this.deps.store.get<InteractIntent>(INTENT,keyOf(g.interactId,g.interactId));
+        items.push({profile:g.draft.profile,interactId:g.interactId,taskId:g.taskId,backendStoreId:g.backendStoreId,
+          projectId:g.projectId,generation:g.generation,command:g.targetCommandId,turn:g.nativeTurnId,
+          taskState:g.draft.taskState,deadline:new Date(g.stateExpiresAt).toISOString(),
+          status:sent?.state ?? (expired?'EXPIRED':pending?'PENDING':'EMPTY'),...(!sent && pending?pending:{})});
+      }
+      return {items};
+    }
+    const id = boundedId(body.interactId,'interactId');
+    const g = this.get(id);
+    if(!g.draft) fail('SCOPE_DENIED',403);
+    if(body.operation==='revoke') {
+      this.drafts.delete(id);
+      this.revoke(id);
+      this.deps.readers.revoke(g.readerId);
+      return {state:'REVOKED'};
+    }
+    const pending=this.drafts.get(id);
+    if(body.operation!=='confirm'||!pending||pending.checksum!==body.checksum
+       ||pending.checksum!==digest([g.interactId,g.expectedStateRef,pending.instruction])) fail('TARGET_CHANGED',409);
+    this.drafts.delete(id);
+    return this.dispatch(g,{...this.draftKey(g),mode:'followUp',instruction:pending.instruction});
+  }
+
+  private draftKey(g:InteractGrant) {
+    return {requestKey:g.interactId,sessionRef:g.sessionRef,expectedStateRef:g.expectedStateRef};
+  }
+
+  async draftCall(token:string|undefined, operation:string, args:Json):Promise<JsonObject> {
+    const g=this.authenticate(token,true);
+    this.authorize(g);
+    const id=g.interactId;
+    const intent=this.deps.store.get<InteractIntent>(INTENT,keyOf(id,id));
+    if(operation==='draftStatus'){
+      exact(args,[]);
+      if(intent)return this.lookupGrant(g,this.draftKey(g));
+      return {state:this.now()>=g.stateExpiresAt?'EXPIRED':this.drafts.has(id)?'PENDING_CONFIRMATION':'EMPTY'};
+    }
+    if(operation!=='propose'||intent||this.now()>=g.stateExpiresAt)fail('TARGET_CHANGED',409);
+    const instruction=bodyText({text:exact(args,['instruction']).instruction});
+    if (/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(instruction)) fail('INVALID_REQUEST',400);
+    const checksum=digest([id,g.expectedStateRef,instruction]);
+    const previous=this.drafts.get(id);
+    if(previous && previous.checksum!==checksum)fail('IDEMPOTENCY_PAYLOAD_MISMATCH',409);
+    this.drafts.set(id,{instruction,checksum});
+    return {state:'PENDING_CONFIRMATION',checksum};
+  }
+
+  async create(body: JsonObject, draft?: InteractGrant['draft']): Promise<JsonObject> {
     const parsed = exact(body, ['requestId', 'readerId', 'callerInstanceId', 'sessionRef', 'expectedStateRef', 'expiresInDays']);
     text(parsed, 'requestId');
     const readerId = boundedId(parsed.readerId, 'readerId');
@@ -147,9 +237,10 @@ export class XagtInteractService {
     const currentReader = this.deps.readers.get(readerId);
     this.requireReaderInteract(currentReader);
     if (currentReader.grantRevision !== reader.grantRevision || this.now() >= state.expiresAt) fail('TARGET_CHANGED', 409);
-    const token = `xgi-${randomBytes(24).toString('base64url')}`;
+    const token = `${draft?'xgd':'xgi'}-${randomBytes(24).toString('base64url')}`;
     const createdAt = nowIso(this.now);
     const grant: InteractGrant = {
+      ...(draft ? {draft} : {}),
       interactId: `xint-${randomUUID()}`, readerId, tokenHash: hash(`xagt-interact:${token}`),
       callerInstanceId, memberBinding,
       state: 'ACTIVE', grantRevision: reader.grantRevision, createdAt,
@@ -179,11 +270,11 @@ export class XagtInteractService {
     if (!(reader.actions ?? []).includes('INTERACT')) fail('SCOPE_DENIED', 403);
   }
 
-  private authenticate(token: string | undefined): InteractGrant {
-    if (token === undefined || !token.startsWith('xgi-')) fail('ACCESS_UNAUTHORIZED', 401);
+  private authenticate(token: string | undefined, draft=false): InteractGrant {
+    if (token === undefined || !token.startsWith(draft?'xgd-':'xgi-')) fail('ACCESS_UNAUTHORIZED', 401);
     const tokenHash = hash(`xagt-interact:${token}`);
     const grant = this.deps.store.list<InteractGrant>(KIND)
-      .find(row => constantEqual(row.tokenHash, tokenHash));
+      .find(row => Boolean(row.draft)===draft && constantEqual(row.tokenHash, tokenHash));
     if (grant === undefined) fail('ACCESS_UNAUTHORIZED', 401);
     if (grant.state !== 'ACTIVE' || Date.parse(grant.expiresAt) <= this.now()) fail('GRANT_EXPIRED', 410);
     return grant;
@@ -236,6 +327,8 @@ export class XagtInteractService {
       ['nativeTurnId', grant.nativeTurnId], ['currentCommandId', grant.targetCommandId]] as const) {
       if (value !== undefined && facts[key] !== value) fail('NATIVE_TARGET_CHANGED', 409);
     }
+    if (grant.draft && (facts.state!==grant.draft.taskState ||
+      (facts.nativeTurnId ?? undefined)!==grant.nativeTurnId)) fail('NATIVE_TARGET_CHANGED',409);
     const capabilities = isRecord(facts.capabilities) ? facts.capabilities : {};
     if (facts.engineId !== 'sage-pi' || capabilities.followUp !== true) fail('NATIVE_ACTION_UNSUPPORTED', 409);
     return facts;
@@ -275,7 +368,10 @@ export class XagtInteractService {
   }
 
   async send(token: string | undefined, body: unknown): Promise<JsonObject> {
-    const grant = this.authenticate(token);
+    return this.dispatch(this.authenticate(token),body);
+  }
+
+  private async dispatch(grant:InteractGrant,body:unknown):Promise<JsonObject>{
     return this.lock(grant.interactId, async () => {
       this.authorize(grant);
       const parsed = exact(body, ['requestKey', 'instruction', 'mode', 'sessionRef', 'expectedStateRef']);
@@ -352,7 +448,10 @@ export class XagtInteractService {
   }
 
   async lookup(token: string | undefined, body: unknown): Promise<JsonObject> {
-    const grant = this.authenticate(token);
+    return this.lookupGrant(this.authenticate(token),body);
+  }
+
+  private async lookupGrant(grant:InteractGrant,body:unknown):Promise<JsonObject>{
     return this.lock(grant.interactId, async () => {
       this.authorize(grant);
       const parsed = exact(body, ['requestKey', 'sessionRef', 'expectedStateRef']);
@@ -385,10 +484,12 @@ export class XagtInteractService {
     if (!localCluster && req.path !== '/api/xagt/v1/interact') xfail('NOT_FOUND', undefined, false, 404);
     const body = req.body;
     const parsed = exact(body, ['version', 'operation', 'arguments']);
-    if (parsed.version !== VERSION || (parsed.operation !== 'send' && parsed.operation !== 'lookup')) xfail('INVALID_REQUEST', undefined, false, 400);
+    const draft = localCluster && (parsed.operation==='propose'||parsed.operation==='draftStatus');
+    if (parsed.version !== VERSION || (!draft && parsed.operation !== 'send' && parsed.operation !== 'lookup')) xfail('INVALID_REQUEST', undefined, false, 400);
     const args = isRecord(parsed.arguments) ? parsed.arguments : fail('INVALID_REQUEST', 400);
     try {
-      const result = parsed.operation === 'send' ? await this.send(req.accessToken, args) : await this.lookup(req.accessToken, args);
+      const result = draft ? await this.draftCall(req.accessToken,String(parsed.operation),args)
+        : parsed.operation === 'send' ? await this.send(req.accessToken, args) : await this.lookup(req.accessToken, args);
       return { status: 200, body: { version: VERSION, ok: true, result } };
     } catch (error) {
       return { status: 200, body: { version: VERSION, ok: false, error: errorBody(error) } };

@@ -13,6 +13,8 @@
  *   - concurrency is capped (2/reader, 8 global) with BUSY on overflow;
  *     local reads run under a 5 s deadline, peer reads 10 s.
  */
+import { redact } from './selected.js';
+import { ReaderAccess } from './reader-access.js';
 import { hostname } from 'node:os';
 import { hashBytes, isRecord } from '../protocol.js';
 import type { GatewayStoreView, GatewayUsage } from '../context.js';
@@ -107,8 +109,50 @@ export class XagtReadService {
     this.deviceName = deps.deviceName ?? hostname();
   }
 
+  // Authenticated owner UI only. Never expose this directory as an MCP tool.
+  async choices(query: string): Promise<Json> {
+    const rows = await Promise.all(this.deps.transport.workerLocalRows().map(async row => {
+      const deadline = this.deadlineLocal;
+      const id = row.connectionId;
+      try {
+        const {storeId} = await this.deps.source.catalog(id,deadline);
+        const [tasks, page] = await Promise.all([
+          this.deps.source.listTasks(id,storeId,deadline).catch(() => null),
+          this.deps.source.listVendorSessions(id,{limit:50,q:query},storeId,deadline).catch(() => null)
+        ]);
+        const items: Json[] = [];
+        for (const t of tasks ?? []) {
+          if (query && !t.taskId.toLowerCase().includes(query.toLowerCase())) continue;
+          items.push({backendStoreId:storeId,kind:'MANAGED_TASK',taskId:t.taskId,engine:t.engineId,title:t.taskId});
+        }
+        for (const v of page?.items ?? []) {
+          items.push({backendStoreId:storeId,kind:'VENDOR_SESSION',sessionId:v.id,engine:v.engine,title:v.title.slice(0,160),at:v.at});
+        }
+        return {items,partial:!tasks || !page || Boolean(page.pageCursor)};
+      } catch { return {items:[],partial:true}; }
+    }));
+    return {items:rows.flatMap(r=>r.items), partial:rows.some(r=>r.partial)};
+  }
+
+  private recheck(reader: ReaderGrant) {
+    if (reader.sharePolicy?.peerImport) this.deps.peers.selected(reader.peers[0]!);
+    const current = new ReaderAccess(this.deps.store).get(reader.readerId);
+    if (!current.sharePolicy || current.state !== 'ACTIVE' || current.grantRevision !== reader.grantRevision
+        || !(Date.parse(current.expiresAt) > Date.now())) xfail('GRANT_EXPIRED');
+  }
+
   /** Tool dispatch + concurrency budget. */
   async call(reader: ReaderGrant, tool: XagtTool, args: Json): Promise<Envelope> {
+    if (reader.sharePolicy) {
+      this.recheck(reader);
+      if (!reader.sharePolicy.tools.includes(tool)) xfail('SCOPE_DENIED');
+      for (const kind of ['target','session','material'] as const) {
+        const ref = args[kind+'Ref'];
+        if (ref === undefined) continue;
+        const binding = resolveRef(this.deps.store,ref,kind);
+        if (binding.reader !== reader.readerId || binding.rev !== reader.grantRevision) xfail('SCOPE_DENIED');
+      }
+    }
     const inFlight = this.perReader.get(reader.readerId) ?? 0;
     if (inFlight >= LIMITS.perReaderInflight || this.globalInflight >= LIMITS.globalInflight) {
       xfail('BUSY', undefined, true);
@@ -136,12 +180,27 @@ export class XagtReadService {
           case 'xagt_list_usage': return this.listUsage(reader, args);
         }
       })();
+      if (reader.sharePolicy) {
+        this.recheck(reader);
+        envelope = redact(envelope,tool,reader.sharePolicy);
+        for (const kind of ['target','session','material'] as const) {
+          const items = envelope.data[kind+'s'];
+          if (!Array.isArray(items)) continue;
+          for (const item of items) {
+            const key = kind+'Ref';
+            const binding = resolveRef(this.deps.store,item[key],kind);
+            item[key] = issueRef(this.deps.store,kind,{...binding,reader:reader.readerId,rev:reader.grantRevision});
+          }
+        }
+      }
       return envelope;
     } catch (error) {
       outcome = error instanceof XagtError ? error.code : 'SOURCE_UNAVAILABLE';
       throw error;
     } finally {
-      this.perReader.set(reader.readerId, inFlight);
+      const remaining = (this.perReader.get(reader.readerId) ?? 1) - 1;
+      if (remaining) this.perReader.set(reader.readerId, remaining);
+      else this.perReader.delete(reader.readerId);
       this.globalInflight--;
       // Access audit — metadata only (design §13): never bodies or tokens.
       const ref = ['targetRef', 'sessionRef', 'materialRef']
@@ -149,7 +208,7 @@ export class XagtReadService {
       const bytes = envelope === undefined ? 0 : JSON.stringify(envelope.data).length;
       console.error(`[xagt-audit] ${JSON.stringify({
         at: new Date(this.now()).toISOString(), reader: reader.readerId, tool,
-        ref, code: outcome, bytes,
+        ref: reader.sharePolicy ? undefined : ref, code: outcome, bytes,
       })}`);
     }
   }
@@ -362,7 +421,7 @@ export class XagtReadService {
     if (!canUsePeer(reader, peerId)) xfail('SCOPE_DENIED');
     const originRef = typeof binding.originHandoffRef === 'string' ? binding.originHandoffRef : undefined;
     if (originRef !== undefined && (await this.deps.origins?.resolve(reader, originRef))?.peerId !== peerId) xfail('SCOPE_DENIED');
-    const peer = this.deps.peers.require(peerId);
+    const peer = reader.sharePolicy?.peerImport ? this.deps.peers.selected(peerId) : this.deps.peers.require(peerId);
     const remoteArgs: Json = { ...args };
     remoteArgs[refKey] = binding.r;
     // A wrapped continuation cursor carries the remote cursor verbatim.
@@ -385,6 +444,7 @@ export class XagtReadService {
       }
       xfail('SOURCE_UNAVAILABLE', 'peer 响应无效。', true);
     }
+    if (peer.sourceReaderId && json.selectedReaderId !== peer.sourceReaderId) xfail('SCOPE_DENIED');
     const remote = json.result as Json;
     // Re-wrap remote refs + cursor so the model only ever sees local handles.
     const data = isRecord(remote.data) ? { ...remote.data } : {};
@@ -395,7 +455,7 @@ export class XagtReadService {
       ? this.cursor(reader, { kind: 'peer', for: bindingKey(binding), remote: remoteCursor })
       : undefined;
     const source = isRecord(remote.source) ? remote.source : {};
-    return this.envelope(
+    const forwarded = this.envelope(
       {
         deviceName: typeof source.deviceName === 'string' ? source.deviceName : peer.name,
         agentName: typeof source.agentName === 'string' ? source.agentName : '',
@@ -407,6 +467,8 @@ export class XagtReadService {
       data,
       localCursor,
     );
+    if (peer.sourceReaderId && typeof remote.observedAt === 'string') forwarded.observedAt = remote.observedAt;
+    return forwarded;
   }
 
   private rewrapRefs(data: Json, peerId: string, originRef?: string): void {
@@ -537,12 +599,18 @@ export class XagtReadService {
     const deadline = this.deadlineLocal;
 
     const targets: Json[] = [];
-    for (const row of this.deps.transport.workerLocalRows()) {
-      targets.push(await this.localTarget(reader, row, deadline));
-    }
-    for (const peer of this.deps.peers.list()) {
-      if (!canUsePeer(reader, peer.peerId)) continue;
-      targets.push(...(await this.peerTargets(peer)));
+    if (reader.sharePolicy?.peerImport) {
+      targets.push(...await this.peerTargets(this.deps.peers.selected(reader.peers[0]!)));
+    } else if (reader.sharePolicy) {
+      const local = await Promise.all(this.deps.transport.workerLocalRows().map(
+        row => this.localTarget(reader, row, deadline)));
+      targets.push(...local.filter(t => t.authorized && t.targetRef));
+      if (reader.sharePolicy.peerExport && targets.length !== 1) xfail('SOURCE_UNAVAILABLE');
+    } else {
+      for (const row of this.deps.transport.workerLocalRows()) targets.push(await this.localTarget(reader, row, deadline));
+      for (const peer of this.deps.peers.list()) {
+        if (canUsePeer(reader, peer.peerId)) targets.push(...await this.peerTargets(peer));
+      }
     }
 
     const page = targets.slice(offset, offset + limit);
@@ -550,7 +618,7 @@ export class XagtReadService {
       ? this.cursor(reader, { kind: 'targets', q: qHash, off: offset + limit })
       : undefined;
     return this.envelope(
-      { deviceName: this.deviceName, agentName: 'xagt-link', adapter: 'xagt-read', access: 'local', ref: '' },
+      { deviceName: this.deviceName, agentName: 'xagt-link', adapter: 'xagt-read', access: reader.sharePolicy?.peerImport ? 'peer' : 'local', ref: '' },
       { level: 'FULL', basis: 'SOURCE_FACTS', limitations: [] },
       { targets: page },
       next,
@@ -570,7 +638,7 @@ export class XagtReadService {
         return { ...base, online: true, authorized: false, agentName: row.displayName ?? row.connectionId };
       }
       this.lastKnownStoreId.set(row.connectionId, catalog.storeId);
-      const history = await this.probeHistory(row.connectionId, catalog.storeId, deadline);
+      const history = !reader.sharePolicy && await this.probeHistory(row.connectionId, catalog.storeId, deadline);
       const targetRef = issueRef(this.deps.store, 'target', { v: 1, o: 'l', c: row.connectionId, b: catalog.storeId });
       const primary = catalog.engines[0];
       return {
@@ -640,10 +708,17 @@ export class XagtReadService {
       const { status, json } = await peerCall(
         peer, this.deps.peers.token(peer), 'xagt_list_targets', { limit: LIMITS.targetsMax }, this.deadlinePeer);
       if (status !== 200 || !isRecord(json) || json.ok !== true || !isRecord(json.result)) {
+        if (peer.sourceReaderId) {
+          if (status !== 200) this.mapPeerStatus(status, json);
+          if (isRecord(json) && isRecord(json.error)) this.mapPeerStatus(status, json.error);
+          xfail('SOURCE_UNAVAILABLE');
+        }
         return [offline];
       }
+      if (peer.sourceReaderId && json.selectedReaderId !== peer.sourceReaderId) xfail('SCOPE_DENIED');
       const data = (json.result as Json).data;
       const items = isRecord(data) && Array.isArray(data.targets) ? data.targets : [];
+      if (peer.sourceReaderId && (items.length !== 1 || !isRecord(items[0]) || !items[0].targetRef || items[0].online !== true)) xfail('SOURCE_OFFLINE');
       if (items.length === 0) return [offline];
       const out: Json[] = [];
       for (const item of items) {
@@ -657,7 +732,8 @@ export class XagtReadService {
         });
       }
       return out.length > 0 ? out : [offline];
-    } catch {
+    } catch (err) {
+      if (peer.sourceReaderId) throw err;
       return [offline];
     }
   }
@@ -685,6 +761,24 @@ export class XagtReadService {
     const storeId = await this.verifyBackend(binding, this.deadlineLocal);
     const { connectionId } = this.localBackend(binding);
     const deadline = this.deadlineLocal;
+
+    if (reader.sharePolicy) {
+      if (!canSeeBackend(reader,storeId)) xfail('SCOPE_DENIED');
+      const sessions: Json[] = [];
+      const v = reader.vendorSessions[0];
+      if (!query || 'selected session'.includes(query)) {
+        if (v) {
+          const sessionRef = issueRef(this.deps.store,'session',{v:1,o:'l',c:connectionId,b:storeId,k:'v',e:v.engine,s:v.sessionId});
+          sessions.push({sessionRef,kind:'VENDOR_SESSION',engine:v.engine});
+        } else {
+          const task = (await this.deps.source.listTasks(connectionId,storeId,deadline))
+            .find(t=>reader.tasks.includes(t.taskId));
+          if (task) sessions.push(this.taskSession(binding,task));
+        }
+      }
+      return this.envelope(this.localSource(connectionId,targetRef),
+        {level:'FULL',basis:'SOURCE_FACTS',limitations:[]},{sessions});
+    }
 
     // Managed tasks are a small bounded set — always enumerated first.
     const taskOffset = typeof opened?.tc === 'number' ? opened.tc : 0;
@@ -882,18 +976,21 @@ export class XagtReadService {
     const { connectionId, storeId } = this.localBackend(binding);
     const page = await this.deps.source.transcript(
       connectionId,
-      { sessionId: String(binding.s), engine: String(binding.e), limit: Math.min(5, Math.max(1, limit)) },
+      { sessionId: String(binding.s), engine: String(binding.e), turnStatus: true, limit: Math.min(5, Math.max(1, limit)) },
       storeId, deadline);
     const last = page.items.at(-1);
     return this.envelope(
       this.localSource(String(binding.c), sessionRef),
       {
         level: 'PARTIAL', basis: 'TRANSCRIPT',
-        limitations: ['NO_EVENTS', 'NO_WAITING_ITEMS', 'STATE_INFERRED', 'INCREMENTAL_UNSUPPORTED'],
+        limitations: page.turnStatus
+          ? ['TURN_ONLY', 'NO_WAITING_ITEMS', 'INCREMENTAL_UNSUPPORTED']
+          : ['NO_EVENTS', 'NO_WAITING_ITEMS', 'STATE_UNAVAILABLE', 'INCREMENTAL_UNSUPPORTED'],
       },
       {
         incremental: false,
-        state: 'UNKNOWN',
+        state: page.turnStatus?.state ?? 'UNKNOWN',
+        ...(page.turnStatus ? {stateAt:page.turnStatus.eventAt, stateSource:'TURN_EVENT'} : {}),
         messageCount: page.items.length > 0 ? Number(page.items.at(-1)!.id ?? 0) : 0,
         ...(last !== undefined ? {
           lastMessage: {
@@ -1283,7 +1380,8 @@ export class XagtReadService {
     const { connectionId, storeId } = this.localBackend(binding);
     const items: Json[] = [];
 
-    if (binding.k === 't') {
+    if (binding.k === 't' && reader.sharePolicy) await this.taskScope(reader,binding,deadline);
+    if (binding.k === 't' && !reader.sharePolicy) {
       const facts = await this.taskScope(reader, binding, deadline);
       const taskId = String(binding.t);
       // Staged pool — the source's published text results/attachments.
@@ -1336,6 +1434,8 @@ export class XagtReadService {
     // Explicit material entries bound to this session (provenance only —
     // they expose the named files, never the whole working directory).
     for (const entry of this.deps.materials.list()) {
+      if (entry.selectedOnly && !reader.sharePolicy) continue;
+      if (reader.sharePolicy && !entry.session) continue;
       if (!canSeeMaterial(reader, entry.matId)) continue;
       if (!this.matchesSession(this.sessionBindingOf(entry), binding)) continue;
       for (const rel of entry.files) {
@@ -1453,11 +1553,14 @@ export class XagtReadService {
     reader: ReaderGrant, binding: Json, expectedSha256: string, deadline: number,
   ): Promise<{ bytes: Uint8Array; name: string }> {
     const { connectionId, storeId } = this.localBackend(binding);
+    if (reader.sharePolicy && binding.k !== 'x') xfail('SCOPE_DENIED');
     if (binding.k === 'x') {
       // Explicit entry — the entry id AND its session binding must be in scope.
       const entry = this.deps.materials.require(String(binding.m));
-      if (!canSeeMaterial(reader, entry.matId)) xfail('SCOPE_DENIED');
+      if ((entry.selectedOnly && !reader.sharePolicy) || !canSeeMaterial(reader, entry.matId)) xfail('SCOPE_DENIED');
       const sb = binding.sb;
+      if (reader.sharePolicy && (!entry.session || !isRecord(sb) || !this.matchesSession(entry.session,sb)
+          || !entry.files.includes(String(binding.r)))) xfail('SCOPE_DENIED');
       if (isRecord(sb)) {
         if (sb.k === 't') {
           await this.taskScope(reader, { ...sb, o: 'l' }, deadline);

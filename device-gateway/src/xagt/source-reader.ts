@@ -283,18 +283,24 @@ export class SourceReader {
   /** worker-vendor-transcript/1 — `before` = exclusive message index bound. */
   async transcript(
     connectionId: string,
-    opts: { sessionId: string; engine: string; before?: number; limit: number },
+    opts: { sessionId: string; engine: string; before?: number; limit: number; turnStatus?: boolean },
     storeId: string | undefined,
     deadlineMillis: number,
-  ): Promise<{ items: Record<string, unknown>[]; olderBefore?: number }> {
+  ): Promise<{ items: Record<string, unknown>[]; olderBefore?: number; turnStatus?: {state:string; eventAt:string} }> {
     const params = new URLSearchParams();
+    if (opts.turnStatus && ['codex','codex-desktop'].includes(opts.engine)) params.set('turnStatus','1');
     params.set('engine', opts.engine);
     params.set('limit', String(Math.min(20, Math.max(1, opts.limit))));
     if (opts.before !== undefined) params.set('before', String(opts.before));
     const data = await this.get(
       connectionId, `/history/sessions/${encodeURIComponent(opts.sessionId)}?${params}`, storeId, deadlineMillis);
     const items = (Array.isArray(data.items) ? data.items : []).filter(isRecord);
+    const status = data.turnStatus;
+    const trusted = params.has('turnStatus') && isRecord(status) && typeof status.state === 'string'
+      && ['RUNNING','TURN_COMPLETED','INTERRUPTED','FAILED','WAITING_APPROVAL','WAITING_INPUT'].includes(status.state)
+      && typeof status.eventAt === 'string' && Number.isFinite(Date.parse(status.eventAt));
     return {
+      ...(trusted ? {turnStatus:{state:String(status.state),eventAt:new Date(String(status.eventAt)).toISOString()}} : {}),
       items,
       ...(num(data.before) !== undefined ? { olderBefore: num(data.before) } : {}),
     };

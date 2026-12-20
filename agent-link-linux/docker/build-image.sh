@@ -26,7 +26,7 @@ mkdir -p "$CONTEXT/pi"
 cp "$DESKTOP/device-gateway/dist/device-gateway.mjs" "$CONTEXT/"
 cp "$WORKERS/pi/package.json" "$WORKERS/pi/package-lock.json" "$CONTEXT/pi/"
 cp -R "$WORKERS/pi/dist" "$CONTEXT/pi/dist"
-cp "$HERE/supervisor.mjs" "$HERE/mint-invite.mjs" "$HERE/Dockerfile" "$CONTEXT/"
+cp "$HERE/supervisor.mjs" "$HERE/mint-invite.mjs" "$HERE/pair-chatgpt.mjs" "$HERE/Dockerfile" "$CONTEXT/"
 
 # File-transfer worker — pure-Dart sources staged from the mobile repo so the
 # compiled binary carries the same E2E implementation the phones run.

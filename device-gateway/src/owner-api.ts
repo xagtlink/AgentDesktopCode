@@ -782,11 +782,16 @@ export async function handleOwnerRoute(
     }
 
     // xagt reader grants — the MCP read credential domain (design §5.1).
+    if (method === 'POST' && path === `${ROOT}/mcp-reader-choices` && ctx.xagt?.readerChoices) {
+      const body = exact(jsonBody(req), 'query');
+      if (typeof body.query !== 'string' || body.query.length > 160) fail('INVALID_REQUEST',400);
+      return {status:200,body:await ctx.xagt.readerChoices(body.query)};
+    }
     if (method === 'POST' && path === `${ROOT}/mcp-readers`) {
       if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
       const b = exact(jsonBody(req), 'requestId', 'name', 'expiresInDays',
         'backends', 'projects', 'tasks', 'vendorSessions', 'allVendorSessions',
-        'peers', 'materials', 'clusterInstances', 'actions');
+        'peers', 'materials', 'clusterInstances', 'actions', 'sharePolicy');
       text(b, 'requestId');
       return { status: 201, body: await ctx.xagt.createReader(b) };
     }
@@ -799,6 +804,11 @@ export async function handleOwnerRoute(
       id(parts[5]);
       await ctx.xagt.revokeReader(parts[5]);
       return { status: 204, body: null };
+    }
+    if (method === 'POST' && path === `${ROOT}/mcp-drafts`) {
+      if (!ctx.xagt?.draftOwner) fail('OPERATION_NOT_ALLOWED',403);
+      const b = exact(jsonBody(req),'operation','profile','taskId','backendStoreId','interactId','checksum');
+      return {status:200,body:await ctx.xagt.draftOwner(b,ctx.member?.current()?.instanceId)};
     }
     if (method === 'POST' && path === `${ROOT}/mcp-interacts`) {
       if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
@@ -817,7 +827,7 @@ export async function handleOwnerRoute(
     // reader credential the SOURCE Link minted (design §5.2).
     if (method === 'POST' && path === `${ROOT}/xagt-peers`) {
       if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
-      const b = exact(jsonBody(req), 'requestId', 'peerId', 'name', 'origin', 'certSha256', 'token');
+      const b = exact(jsonBody(req), 'requestId', 'peerId', 'name', 'origin', 'certSha256', 'token', 'sourceReaderId');
       text(b, 'requestId');
       return { status: 201, body: await ctx.xagt.upsertPeer(b) };
     }
@@ -836,7 +846,7 @@ export async function handleOwnerRoute(
     // a session for provenance (design §11.1).
     if (method === 'POST' && path === `${ROOT}/xagt-materials`) {
       if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
-      const b = exact(jsonBody(req), 'requestId', 'name', 'root', 'files', 'session');
+      const b = exact(jsonBody(req), 'requestId', 'name', 'root', 'files', 'session', 'selectedOnly');
       text(b, 'requestId');
       return { status: 201, body: await ctx.xagt.createMaterial(b) };
     }

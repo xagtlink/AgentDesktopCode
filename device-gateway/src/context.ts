@@ -499,9 +499,11 @@ export interface GatewayXagt {
   /** POST /api/xagt/v1/interact — independent exact-session online lane. */
   interact(request: HttpRequest, localCluster?: boolean): MaybePromise<HttpResponse>;
   /** Owner: mint a reader grant — returns the grant + the one-time token. */
+  readerChoices?(query: string): Promise<JsonObject>;
   createReader(body: JsonObject): MaybePromise<JsonObject>;
   listReaders(): MaybePromise<JsonObject>;
   revokeReader(readerId: string): MaybePromise<void>;
+  draftOwner?(body:JsonObject,caller?:string): Promise<JsonObject>;
   createInteract(body: JsonObject): MaybePromise<JsonObject>;
   revokeInteract(interactId: string): MaybePromise<void>;
   /** Owner: register/update a peer Link {origin,certSha256,token}. */

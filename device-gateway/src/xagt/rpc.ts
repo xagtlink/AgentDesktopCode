@@ -65,6 +65,7 @@ export const createXagtHandlers = (deps: XagtDeps): NonNullable<GatewayContext['
   async read(req: HttpRequest, localCluster = false): Promise<HttpResponse> {
     if (req.method !== 'POST') xfail('INVALID_REQUEST', '仅支持 POST。', false, 404);
     const grant = deps.readers.authenticate(bearer(req));
+    if (grant.sharePolicy && !localCluster && !grant.sharePolicy.peerExport) xfail('SCOPE_DENIED');
     const body = jsonBody(req, LIMITS.rpcBodyMax);
     const keys = Object.keys(body);
     if (keys.some((k) => k !== 'version' && k !== 'tool' && k !== 'arguments')) {
@@ -82,7 +83,8 @@ export const createXagtHandlers = (deps: XagtDeps): NonNullable<GatewayContext['
       : xfail('INVALID_REQUEST', 'arguments 必须是对象。', false, 400);
     try {
       const result = await deps.service.call(grant, body.tool as XagtTool, args as JsonObject);
-      return { status: 200, body: { version: READ_RPC_VERSION, ok: true, result } };
+      return { status: 200, body: { version: READ_RPC_VERSION, ok: true, result,
+        ...(!localCluster && grant.sharePolicy?.peerExport ? { selectedReaderId: grant.readerId } : {}) } };
     } catch (error) {
       const e = errorBody(error);
       return { status: 200, body: { version: READ_RPC_VERSION, ok: false, error: e } };
@@ -98,7 +100,11 @@ export const createXagtHandlers = (deps: XagtDeps): NonNullable<GatewayContext['
     return deps.interact.handle({ ...req, body }, localCluster);
   },
 
+  readerChoices(query) { return deps.service.choices(query); },
   createReader(body: JsonObject): MaybePromise<JsonObject> {
+    if (isRecord(body.sharePolicy) && body.sharePolicy.peerImport === true && Array.isArray(body.peers)) {
+      deps.peers.selected(String(body.peers[0]));
+    }
     const { grant, token } = deps.readers.create(body);
     return { ...grant, token };
   },
@@ -106,7 +112,18 @@ export const createXagtHandlers = (deps: XagtDeps): NonNullable<GatewayContext['
     return { items: deps.readers.list() };
   },
   revokeReader(readerId: string): MaybePromise<void> {
+    const grant = deps.readers.get(readerId);
     deps.readers.revoke(readerId);
+    if (grant.sharePolicy) {
+      for (const id of grant.materials) {
+        const entry = deps.materials.get(id);
+        if (entry?.selectedOnly && entry.name === grant.name) deps.materials.remove(id);
+      }
+    }
+  },
+  async draftOwner(body,caller) {
+    if (!deps.interact) xfail('UNSUPPORTED');
+    return deps.interact.draftOwner(body,caller);
   },
   createInteract(body: JsonObject): MaybePromise<JsonObject> {
     if (!deps.interact) xfail('UNSUPPORTED');

@@ -110,3 +110,29 @@ it('prevents a new submission from an expired state and a changed turn', async (
     w.close();
   }
 });
+
+it('requires owner confirmation of the exact draft and recovers the receipt without resending', async () => {
+  const w = await fixture();
+  try {
+    Object.assign(w.facts, { state: 'RUNNING' });
+    const grant = await w.service.draftOwner({
+      operation: 'issue', profile: 'A'.repeat(32), backendStoreId: 'b', taskId: 'task',
+    }, 'caller');
+    const token = String(grant.token);
+    const confirm = { operation: 'confirm', interactId: grant.interactId };
+    const proposal = await w.service.draftCall(token, 'propose', { instruction: w.args.instruction });
+    expect(proposal.state).toBe('PENDING_CONFIRMATION');
+    await expect(w.service.send(token, w.args)).rejects.toMatchObject({ code: 'ACCESS_UNAUTHORIZED' });
+    await expect(w.service.draftOwner({ ...confirm, checksum: 'wrong' }))
+      .rejects.toMatchObject({ code: 'TARGET_CHANGED' });
+    expect(w.raw.mock.calls.filter(call => call[1] === 'POST')).toHaveLength(0);
+    await w.service.draftOwner({ ...confirm, checksum: proposal.checksum });
+    await expect(w.service.draftOwner({ ...confirm, checksum: proposal.checksum }))
+      .rejects.toMatchObject({ code: 'TARGET_CHANGED' });
+    await expect(w.service.draftCall(token, 'draftStatus', {}))
+      .resolves.toMatchObject({ state: 'OBSERVED', result: { state: 'DISPATCHING' } });
+    expect(w.raw.mock.calls.filter(call => call[1] === 'POST')).toHaveLength(1);
+  } finally {
+    w.close();
+  }
+});
