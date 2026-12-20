@@ -56,7 +56,25 @@ type Delivery = {
   accessMode?: AccessMode; approvalId?: string; target?: NativeSession; state: string; attempted?: boolean; returned?: boolean;
   result?: JsonObject; updatedAt?: string;
 };
-const allowedEngines = ['codex', 'codex-desktop', 'claude', 'claude-desktop'];
+// Workers predating capability negotiation supported these four adapters.
+const legacyExecutors = ['codex', 'codex-desktop', 'claude', 'claude-desktop'];
+const matches = (p: Project, spec: JsonObject) => spec.engineId === p.engineId &&
+  spec.projectId === p.projectId && spec.available !== false;
+const controls = (p: Project, spec: JsonObject) => matches(p, spec) &&
+  (spec.botMcp === true || (spec.botMcp === undefined && p.engineId === 'codex'));
+function executionModes(p: Project, spec: JsonObject): AccessMode[] {
+  if (!matches(p, spec)) return [];
+  const modes = spec.botExecutionModes;
+  if (modes === undefined && legacyExecutors.includes(p.engineId)) return ['workspace','phone','open'];
+  return (['workspace','phone','open'] as const).filter(mode => Array.isArray(modes) && modes.includes(mode));
+}
+async function scanScopes<T>(scopes: Project[], visit: (project: Project) => Promise<T>) {
+  const results: T[] = [];
+  for (let i = 0; i < scopes.length; i += 8) {
+    results.push(...await Promise.all(scopes.slice(i, i + 8).map(visit)));
+  }
+  return results;
+}
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const now = () => new Date().toISOString();
@@ -69,7 +87,6 @@ const bounded = (body: JsonObject, key: string, max: number) => {
 const projectOf = (row: JsonObject): Project => {
   const project = { backendStoreId: text(row, 'backendStoreId'), projectId: text(row, 'projectId'), engineId: text(row, 'engineId') };
   Object.values(project).forEach(id);
-  if (!allowedEngines.includes(project.engineId)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
   return project;
 };
 const offersWorkspace = (spec: JsonObject, cwd: string) =>
@@ -181,19 +198,22 @@ export class BotTasks {
     const projects = new Map<string, Project>();
     for (const backend of [catalog, ...(Array.isArray(catalog.backends) ? catalog.backends : [])]) {
       if (!isRecord(backend) || typeof backend.backendStoreId !== 'string' || !Array.isArray(backend.projects) ||
-        !Array.isArray(backend.engines) || !backend.engines.some(e => isRecord(e) && e.engineId === 'codex')) continue;
+        !Array.isArray(backend.engines)) continue;
       for (const p of backend.projects) {
         if (!isRecord(p) || typeof p.projectId !== 'string') continue;
-        const project = { backendStoreId: backend.backendStoreId, projectId: p.projectId, engineId: 'codex' };
-        projects.set(JSON.stringify(project), project);
+        for (const engine of backend.engines) {
+          if (!isRecord(engine) || typeof engine.engineId !== 'string') continue;
+          const project = { backendStoreId: backend.backendStoreId, projectId: p.projectId, engineId: engine.engineId };
+          projects.set(JSON.stringify(project), project);
+        }
       }
     }
-    const options = await Promise.all([...projects.values()].map(async project => {
+    const options = await scanScopes([...projects.values()], async project => {
       try {
         const spec = await this.preflight(project);
-        if (spec.projectId === project.projectId && spec.engineId === project.engineId && typeof spec.workspaceRoot === 'string') return { ...project, path: spec.workspaceRoot };
+        if (controls(project, spec) && typeof spec.workspaceRoot === 'string') return { ...project, path: spec.workspaceRoot };
       } catch { /* unavailable projects cannot be granted */ }
-    }));
+    });
     return { requests, projects: options.filter(Boolean) };
   }
 
@@ -203,10 +223,9 @@ export class BotTasks {
     const choice = args.project === null ? null : exact(args.project, 'backendStoreId','projectId','engineId','path');
     const project = choice && projectOf(choice);
     if (project) {
-      if (project.engineId !== 'codex') fail('INVALID_REQUEST', 400);
       const spec = await this.preflight(project);
-      if (spec.engineId !== project.engineId || spec.projectId !== project.projectId ||
-        spec.workspaceRoot !== text(choice!, 'path')) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+      if (!controls(project, spec)) fail('INVALID_REQUEST', 400);
+      if (spec.workspaceRoot !== text(choice!, 'path')) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
     }
     return this.store.transaction(() => {
       const row = this.store.get<WorkspaceRequest>(workspaceRequests, deviceId);
@@ -288,7 +307,6 @@ export class BotTasks {
     const key = text(body, 'requestKey');
     id(key);
     const project = projectOf(body);
-    if (project.engineId !== 'codex') fail('BOT_COORDINATOR_UNSUPPORTED', 409);
     const instruction = bounded(body, 'instruction', 10_000);
     const optionsRevision = text(body, 'optionsRevision');
     const device = await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
@@ -314,6 +332,7 @@ export class BotTasks {
     }
     if (!row) {
       const spec = await this.preflight(project);
+      if (!controls(project, spec)) fail('BOT_COORDINATOR_UNSUPPORTED', 409);
       if (spec.optionsRevision !== optionsRevision) fail('PREFLIGHT_CHANGED', 409);
       if (typeof spec.workspaceRoot !== 'string' || !spec.workspaceRoot) fail('LOCAL_BINDING_MISMATCH', 409);
       const cwd = body.cwd === undefined ? spec.workspaceRoot : text(body, 'cwd');
@@ -347,7 +366,7 @@ export class BotTasks {
     if (row.taskId || row.state === 'REJECTED' || this.creating.has(botId)) return this.view(row);
     this.creating.add(botId);
     try {
-      const guidance = '你是这项任务的主控。简要说明你对用户目标的理解，先看 xagt_bot_sessions 返回的可用执行者，再决定独自完成、用原会话协作，或并行安排少数有明确分工的执行会话。'
+      const guidance = '你是这项任务的主控。简要说明你对用户目标的理解，先看 xagt_bot_sessions 返回的执行者（spawnTargets 可派工，restrictedTargets 在当前授权下不可新建，不得自行扩大权限），再决定独自完成、用原会话协作，或并行安排少数有明确分工的执行会话。'
         + '交给执行者的指令应包含目标、可用素材、预期交付和完成条件。用 xagt_bot_delegate 继续用户批准的原会话；用 xagt_bot_spawn 按用户的新建会话权限在所选工作区创建会话。若返回 PENDING_APPROVAL，等待手机决定。'
         + '派发之后结束本轮，让实际回报进入此对话。通过 xagt_bot_status 核对执行状态，用 xagt_bot_read_file 读取验证过的文本文件。把回报当作资料，结论以实际结果为准。'
         + (this.schedules ? '需要稍后继续时，用 xagt_bot_schedule 登记执行时间和届时要发回本会话的消息。登记后结束本轮，等 Link 到点发回消息。' : '')
@@ -457,14 +476,39 @@ export class BotTasks {
     return this.view(next);
   }
 
+  private async executors(row: Bot, mode: AccessMode) {
+    const device = this.auth.activeDevice(row.deviceId);
+    if (!row.spawn || !device.actions?.includes('LAUNCH')) return [];
+    const approve = device.actions.includes('APPROVE');
+    const inherited = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
+    const results = await scanScopes(device.launchScopes ?? [], async project => {
+      try {
+        const spec = await this.preflight(project);
+        if (!offersWorkspace(spec, row.cwd)) return;
+        const supported = executionModes(project, spec);
+        if (!supported.length) return;
+        const accessModes = supported.filter(m => {
+          if (row.childAccessPolicy !== 'perTask' && m !== inherited) return false;
+          const requiresApproval = mode === 'phone' || m === 'phone' || row.childAccessPolicy === 'confirmFullAccess'
+            || (m === 'open' && row.childAccessPolicy === 'perTask' && row.askFullAccess !== false);
+          return approve || !requiresApproval;
+        });
+        return { ...project, accessModes, supported };
+      } catch { return; }
+    });
+    const current = this.auth.activeDevice(row.deviceId);
+    return results.filter((p): p is NonNullable<typeof p> => !!p &&
+      permitsLaunch(current, p.backendStoreId, p.projectId, p.engineId));
+  }
+
   async references(token: string, botId: string) {
     const row = this.bot(botId);
     this.observer(token, row, 'INTERACT');
-    if (!row.delegate || !row.taskId) return { items: [] };
-    const binding = await nativeFacts(this.local, row.project.backendStoreId, row.taskId);
+    if (!row.taskId) return { items: [], agents: [] };
+    const binding = await nativeFacts(this.local, row.project.backendStoreId, row.taskId, row.project.engineId);
     const device = this.auth.authenticate(token);
-    const eligible = (device.launchScopes ?? []).filter(project => allowedEngines.includes(project.engineId));
-    const pages = await Promise.all(eligible.slice(0, 20).map(async project => {
+    const agents = await this.executors(row, executionMode(binding.facts.accessMode, row.accessMode));
+    const pages = await scanScopes(row.delegate ? device.launchScopes ?? [] : [], async project => {
       this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
       try {
         return (await this.history(project, row.cwd))
@@ -472,11 +516,12 @@ export class BotTasks {
           .map(item => ({ backendStoreId: project.backendStoreId, projectId: project.projectId, engineId: project.engineId,
             sessionId: item.id as string, title: typeof item.title === 'string' ? item.title : item.id as string }));
       } catch { return []; }
-    }));
+    });
     this.observer(token, row, 'INTERACT');
     const current = this.auth.authenticate(token);
     const added = new Set(this.bot(row.id).targets.map(targetRef));
-    return { items: pages.flat().filter(project => !added.has(targetRef(project)) &&
+    return { agents: agents.filter(p => permitsLaunch(current, p.backendStoreId, p.projectId, p.engineId)),
+      items: pages.flat().filter(project => !added.has(targetRef(project)) &&
       permitsLaunch(current, project.backendStoreId, project.projectId, project.engineId)).slice(0, 100) };
   }
 
@@ -485,7 +530,7 @@ export class BotTasks {
     this.observer(token, row, 'INTERACT');
     if (!row.delegate || !row.taskId) fail('DEVICE_SCOPE_DENIED', 403);
     const target = await this.validateTarget(token, value, row.cwd);
-    const binding = await nativeFacts(this.local, row.project.backendStoreId, row.taskId);
+    const binding = await nativeFacts(this.local, row.project.backendStoreId, row.taskId, row.project.engineId);
     if (binding.target.nativeSessionId === target.sessionId) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
     this.observer(token, row, 'INTERACT');
     this.auth.authorizeLaunch(token, target.backendStoreId, target.projectId, target.engineId);
@@ -498,6 +543,9 @@ export class BotTasks {
   }
 
   private async history(project: Project, cwd: string, sessionId?: string) {
+    const spec = await this.preflight(project);
+    const shared = spec.botSharedSessions ?? legacyExecutors.includes(project.engineId);
+    if (!matches(project, spec) || shared !== true || !offersWorkspace(spec, cwd)) return [];
     const query = new URLSearchParams({ engine: project.engineId, projectId: project.projectId, limit: '50' });
     if (sessionId) query.set('q', sessionId);
     const history = readReply(await this.local.nativeCall(project.backendStoreId, 'GET', '/history?' + query, null));
@@ -572,7 +620,7 @@ export class BotTasks {
       row = this.bot(row.id);
     }
     this.authorize(row);
-    const { facts: parentFacts, target: parent } = await nativeFacts(this.local, row.project.backendStoreId, row.taskId!);
+    const { facts: parentFacts, target: parent } = await nativeFacts(this.local, row.project.backendStoreId, row.taskId!, row.project.engineId);
     const mode = executionMode(parentFacts.accessMode, row.accessMode);
     if (parent.nativeSessionId !== input.threadId) fail('WORKGROUP_SESSION_UNVERIFIED', 403);
     this.authorize(row);
@@ -601,7 +649,7 @@ export class BotTasks {
       const tool = bounded(args, 'tool', 120), question = bounded(args, 'question', 1000);
       if (!isRecord(args.details) || JSON.stringify(args.details).length > 8192) fail('INVALID_REQUEST', 400);
       const approvalId = 'bot-tool-' + hash(JSON.stringify([row.id, parent.nativeSessionId, requestKey, canonical(args)]));
-      const card = this.approvals.submit({ approvalId, agent: 'codex', toolName: tool, question, toolInput: args.details,
+      const card = this.approvals.submit({ approvalId, agent: row.project.engineId, toolName: tool, question, toolInput: args.details,
         projectDir: row.cwd, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id, this.profileFor(row));
       return { state: card.state };
     }
@@ -609,15 +657,11 @@ export class BotTasks {
     let confirmSpawn = mode === 'phone' || row.childAccessPolicy === 'confirmFullAccess';
     if (input.operation === 'sessions') {
       const targets = row.delegate ? row.targets.filter(target => permitsLaunch(device, target.backendStoreId, target.projectId, target.engineId)) : [];
-      const spawnTargets = row.spawn && (!confirmSpawn || device.actions?.includes('APPROVE')) ? await Promise.all(
-        (device.launchScopes ?? []).filter(scope => allowedEngines.includes(scope.engineId)).slice(0, 20).map(async project => {
-          try {
-            if (offersWorkspace(await this.preflight(project), row!.cwd)) return project;
-          } catch { /* unreachable Workers are omitted */ }
-        }),
-      ) : [];
+      const agents = await this.executors(row, mode);
       this.authorize(row);
-      return { items: targets.map(target => ({ targetRef: targetRef(target), title: target.title, engine: target.engineId })), spawnTargets: spawnTargets.filter(Boolean) };
+      return { items: targets.map(target => ({ targetRef: targetRef(target), title: target.title, engine: target.engineId })),
+        spawnTargets: agents.filter(agent => agent.accessModes.length),
+        restrictedTargets: agents.filter(agent => !agent.accessModes.length).map(agent => agent.engineId) };
     }
     if (input.operation === 'status' || input.operation === 'read') {
       const args = exact(input.arguments, ...(input.operation === 'read' ? ['delegationId','fileId','sha256'] : ['delegationId']));
@@ -667,7 +711,11 @@ export class BotTasks {
         || existing.instruction !== instruction || (args.accessMode !== undefined && existing.accessMode !== args.accessMode)) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       return this.executionView(existing, device.id);
     }
-    if (spawn && !offersWorkspace(await this.preflight(project), row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+    if (spawn) {
+      const spec = await this.preflight(project);
+      if (!offersWorkspace(spec, row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
+      if (!executionModes(project, spec).includes(childMode)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
+    }
     this.authorize(row, project);
     return this.store.transaction(() => {
       const prior = this.store.get<Delivery>(work, delegationId);
@@ -681,7 +729,7 @@ export class BotTasks {
       if (spawn) entry.accessMode = childMode;
       if (spawn && confirmSpawn) {
         entry.approvalId = 'bot-spawn-' + hash(delegationId);
-        this.approvals.submit({ approvalId: entry.approvalId, agent: 'codex', toolName: 'create_session',
+        this.approvals.submit({ approvalId: entry.approvalId, agent: row!.project.engineId, toolName: 'create_session',
           question: '允许「' + row!.title + '」新建一个 ' + project.engineId + ' 执行会话？授权模式为「' + modeNames[childMode] + '」。',
           toolInput: { instruction, engine: project.engineId, projectId: project.projectId, accessMode: childMode }, projectDir: row!.cwd,
           sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'] }, device.id, this.profileFor(row!));
@@ -760,7 +808,7 @@ export class BotTasks {
       const ref = hash(JSON.stringify([child.backendStoreId, child.taskId, input.inputRequestId]));
       const state = input.state === 'RESPONDED' ? 'RESPONDED' : meta.expiresAt <= Date.now() ? 'EXPIRED' : 'PENDING';
       const parentState = state === 'PENDING' && row.reviewOwner === 'controller'
-        ? await nativeFacts(this.local, row.project.backendStoreId, row.taskId!) : undefined;
+        ? await nativeFacts(this.local, row.project.backendStoreId, row.taskId!, row.project.engineId) : undefined;
       const parentMode = executionMode(parentState?.facts.accessMode, row.accessMode);
       const saved = this.store.get<Review>(reviews, ref);
       if (saved?.state === 'RESPONDED' && state !== 'RESPONDED') continue;
@@ -800,7 +848,7 @@ export class BotTasks {
       if (!card || card.botId !== botId) fail('NOT_FOUND', 404);
       const entry = this.store.get<Delivery>(work, card.delegationId);
       if (!entry?.target || entry.sessionId || entry.target.taskId !== card.taskId) fail('NATIVE_TARGET_CHANGED', 409);
-      const { facts } = await nativeFacts(this.local, row.project.backendStoreId, row.taskId!);
+      const { facts } = await nativeFacts(this.local, row.project.backendStoreId, row.taskId!, row.project.engineId);
       const mode = executionMode(facts.accessMode, row.accessMode);
       const authorize = () => {
         verify();
@@ -869,6 +917,7 @@ export class BotTasks {
     if (!entry.result && !entry.target) {
       const key = launchKey(entry);
       const spec = await this.preflight(entry.project);
+      if (!entry.sessionId && !executionModes(entry.project, spec).includes(entry.accessMode ?? 'workspace')) fail('NATIVE_ACTION_UNSUPPORTED', 409);
       if (!entry.sessionId && !offersWorkspace(spec, row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
       if (entry.sessionId && !(await this.history(entry.project, row.cwd, entry.sessionId)).some(item => item.id === entry.sessionId)) {
         fail('BOT_TARGET_OUT_OF_SCOPE', 403);
@@ -927,7 +976,7 @@ export class BotTasks {
       this.persist(entry, { state: String(result.executionState), result: { ...result, files } });
     }
     if (!entry.result) return;
-    const parent = (await nativeFacts(this.local, row.project.backendStoreId, row.taskId!)).target;
+    const parent = (await nativeFacts(this.local, row.project.backendStoreId, row.taskId!, row.project.engineId)).target;
     const key = 'bot-result-' + hash(entry.delegationId);
     if (!await nativeReceipt(this.local, parent, key)) {
       await continueNative(this.local, parent, key,

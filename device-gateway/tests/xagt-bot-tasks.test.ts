@@ -145,7 +145,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
       count++;
       if (pauseLaunch) await pauseLaunch;
       const taskId = 'native-main-' + count;
-      facts.set(taskId, { ...fact(backend, 'codex', taskId, 'codex-thread-' + count), cwd: (wire as {cwd: string}).cwd });
+      facts.set(taskId, { ...fact(backend, (wire as {engineId:string}).engineId, taskId, 'codex-thread-' + count), cwd: (wire as {cwd: string}).cwd });
       allowed.add(backend + ':' + taskId);
       tokens.push(String(runner.token));
       return { status: 200, body: { state: 'OBSERVED', taskId } };
@@ -153,7 +153,9 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     recoverBotLaunch: async () => { throw new Error('Unexpected recovery'); },
     nativeCall: async (backend, method, path, input, requestKey, _deadline, recheck) => {
       recheck?.();
-      if (path === '/task-preflights') return { status: 200, body: { projectId: 'workspace', engineId: backend === 'codex-store' ? 'codex' : 'claude', workspaceRoot: '/work', botWorkspaces: ['/work','/work/selected'], optionsRevision: 'v1' } };
+      if (path === '/task-preflights' && backend === 'pi-store') return { status: 200, body: {
+        projectId:'workspace', engineId:'pi', workspaceRoot:'/work', optionsRevision:'v1', botExecutionModes:['open'] } };
+      if (path === '/task-preflights') return { status: 200, body: { projectId: 'workspace', engineId: backend === 'codex-store' ? 'codex' : 'claude', botMcp:true, workspaceRoot: '/work', botWorkspaces: ['/work','/work/selected'], optionsRevision: 'v1' } };
       if (path.startsWith('/history?')) return { status: 200, body: { items: [
         { id: 'claude-original', engine: 'claude', cwd: '/work', title: '怪兽画稿' },
         { id: 'claude-ideas', engine: 'claude', cwd: '/work', title: '关卡构思' },
@@ -425,6 +427,31 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(() => bots.checkWorkspaceSync(other.id, [launchScopes[0]!])).not.toThrow();
     expect(() => bots.checkWorkspaceSync(other.id, [])).not.toThrow();
     expect(bots.workspaceRequest('other')).toEqual({state: 'APPROVED'});
+    const pi = {backendStoreId:'pi-store', projectId:'workspace', engineId:'pi'};
+    // Place a valid executor after the old first-20 cutoff.
+    for (let index = 0; index < 20; index++) {
+      launchScopes.push({backendStoreId:'other-' + index, projectId:'other', engineId:'unavailable'});
+    }
+    launchScopes.push(pi);
+    const claude = await bots.create('phone', {...first, ...launchScopes[1], requestKey:'claude-main', targets:[]});
+    expect(claude.engineId).toBe('claude');
+    expect((await rpc('sessions', {}, count)).spawnTargets).toContainEqual({...pi, supported:['open'], accessModes:['open']});
+    await expect(rpc('spawn', {...pi, requestKey:'restricted-pi', instruction:'work'}, count))
+      .rejects.toMatchObject({code:'NATIVE_ACTION_UNSUPPORTED'});
+    const openPi = await rpc('spawn', {...pi, requestKey:'approved-pi', instruction:'work', accessMode:'open'}, count);
+    expect(approvals.lookup(owner, String(openPi.approvalId))).toMatchObject({agent:'claude', toolName:'create_session'});
+    await approvals.decide(owner, String(openPi.approvalId), {decision:'APPROVED'});
+    await bots.tick();
+    await bots.tick();
+    expect(children.at(-1)).toMatchObject({engineId:'pi', accessMode:'open', botExecution:true});
+    expect((await rpc('status', {delegationId:openPi.delegationId}, count)).result).toMatchObject({summary:'试玩完成'});
+    expect([...messages.values()].at(-1)?.taskId).toBe(claude.taskId);
+    await expect(bots.create('phone', {...first, ...pi, requestKey:'unsupported-main'}))
+      .rejects.toMatchObject({code:'BOT_COORDINATOR_UNSUPPORTED'});
+    const restricted = await bots.create('phone', {...first, requestKey:'workspace-only', childAccessPolicy:'inherit', targets:[]});
+    expect((await rpc('sessions', {}, count)).restrictedTargets).toContain('pi');
+    expect((await bots.references('phone', restricted.botId)).agents).toContainEqual({...pi, supported:['open'], accessModes:[]});
+
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

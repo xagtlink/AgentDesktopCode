@@ -18,7 +18,11 @@ const desktop = engine.endsWith('-desktop');
 const bot = args[0]?.endsWith('bot-turn.mjs') ? JSON.parse(readFileSync(0, 'utf8')) : undefined;
 const resume = bot ? bot.sessionId : codex ? (desktop ? flag('--session') : flag('resume')) : flag('--resume');
 const prompt = bot ? bot.prompt : codex ? (desktop ? flag('--prompt') : args[resume ? 3 : 1]) : flag('-p');
-const sessionId = resume || randomUUID();
+const sessionId = resume || flag('--session-id') || randomUUID();
+if (engine === 'claude' && flag('--mcp-config')) {
+  const bot = JSON.parse(readFileSync(flag('--mcp-config'), 'utf8')).mcpServers.link_bot;
+  if (bot && bot.env.XAGT_BOT_CLAUDE_SESSION_ID !== sessionId) throw Error('Bot session mismatch');
+}
 const dir = codex ? join(home, '.codex', 'sessions') : join(home, '.claude', 'projects', 'qa');
 mkdirSync(dir, { recursive: true });
 const file = join(dir, (codex ? 'rollout-' : '') + sessionId + '.jsonl');

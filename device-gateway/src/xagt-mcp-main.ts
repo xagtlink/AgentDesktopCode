@@ -651,7 +651,11 @@ if (workgroupToken) {
 
 if (botToken) {
   const call = async (operation: string, args: Record<string, unknown>, metadata: Record<string, unknown> | undefined) => {
-    const threadId = metadata?.threadId;
+    const pinned = env('XAGT_BOT_CLAUDE_SESSION_ID');
+    if (pinned && metadata?.threadId !== undefined && metadata.threadId !== pinned) {
+      return toolResult({ code: 'WORKGROUP_SESSION_UNVERIFIED' }, true);
+    }
+    const threadId = metadata?.threadId ?? pinned;
     if (typeof threadId !== 'string' || !threadId) return toolResult({ code: 'WORKGROUP_SESSION_UNVERIFIED' }, true);
     try {
       const reply = await callRpc('/api/xagt/v1/bot-tasks', botToken, { operation, arguments: args, threadId });

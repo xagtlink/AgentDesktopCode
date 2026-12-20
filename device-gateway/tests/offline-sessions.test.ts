@@ -503,9 +503,8 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
     expect(calls()).toHaveLength(before + 1);
   });
 
-  it('creates a Codex Bot once and follows up on its original thread', async () => {
-    const engineId = 'codex',
-      marker = key(),
+  it.each(['codex', 'claude'])('creates a %s Bot once and follows up on its original thread', async (engineId) => {
+    const marker = key(),
       path = base(engineId);
     const pre = await ok(path + '/task-preflights', { projectId, engineId });
     const body = {

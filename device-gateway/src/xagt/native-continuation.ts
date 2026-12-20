@@ -19,12 +19,13 @@ export function readReply(result: LocalResult) {
     result.status >= 400 ? result.status : 502);
 }
 
-export async function nativeFacts(port: NativePort, backendStoreId: string, taskId: string) {
+export async function nativeFacts(port: NativePort, backendStoreId: string, taskId: string, expectedEngine?: string) {
   id(backendStoreId);
   id(taskId);
   const facts = readReply(await port.nativeCall(backendStoreId, 'GET', `/tasks/${taskId}`, null));
   if (facts.taskId !== taskId || facts.storeId !== backendStoreId || typeof facts.projectId !== 'string'
-      || !['codex', 'codex-desktop', 'claude', 'claude-desktop'].includes(String(facts.engineId))
+      || (expectedEngine ? facts.engineId !== expectedEngine
+        : !['codex', 'codex-desktop', 'claude', 'claude-desktop'].includes(String(facts.engineId)))
       || typeof facts.generation !== 'string' || typeof facts.nativeSessionId !== 'string' || !facts.nativeSessionId) {
     fail('NATIVE_TARGET_CHANGED', 409);
   }
@@ -53,7 +54,7 @@ function checkReceipt(receipt: Record<string, unknown>, target: NativeSession, k
 
 export async function continueNative(port: NativePort, target: NativeSession, key: string, content: string,
   authorize: () => void, beforeSubmit: () => void = () => {}) {
-  const { facts, target: current } = await nativeFacts(port, target.backendStoreId, target.taskId);
+  const { facts, target: current } = await nativeFacts(port, target.backendStoreId, target.taskId, target.engineId);
   if (current.nativeSessionId !== target.nativeSessionId || current.generation !== target.generation
       || current.projectId !== target.projectId || current.engineId !== target.engineId || current.cwd !== target.cwd) {
     fail('NATIVE_TARGET_CHANGED', 409);
