@@ -250,3 +250,30 @@ it('skips offline occurrences and does not enqueue an expired backlog', async ()
     expect(f.count()).toBe(0);
   } finally { f.close(); }
 });
+
+it.each([true, false])('rechecks Grok Auto on restart (available=%s)', async available => {
+  const f = fixture('grok');
+  try {
+    const launch = { model: 'default', modelName: 'Auto' };
+    f.models([{ modelRef: 'default', displayName: 'Auto' }]);
+    f.expectsLaunch({ model: 'default' });
+    const rule = await f.build().create({ ...request, target: { ...target, engineId: 'grok' }, launch,
+      schedule: { kind: 'once', at: new Date(initial + 60_000).toISOString() } });
+    expect(rule).toMatchObject({ launch });
+    if (!available) f.models([{ modelRef: 'default', displayName: 'Default' }]);
+    f.advance(60_000);
+    const scheduler = f.restart();
+    await scheduler.tick();
+    expect(f.count()).toBe(available ? 1 : 0);
+    f.reveal();
+    await scheduler.tick();
+    if (available) {
+      expect(scheduler.occurrences(String(rule.ruleId)).items).toMatchObject([{ state: 'accepted' }]);
+      await scheduler.tick();
+      expect(f.count()).toBe(1);
+    }
+    expect(scheduler.occurrences(String(rule.ruleId)).items).toMatchObject([
+      available ? { state: 'succeeded' } : { state: 'rejected', code: 'SCHEDULE_MODEL_UNAVAILABLE' },
+    ]);
+  } finally { f.close(); }
+});
