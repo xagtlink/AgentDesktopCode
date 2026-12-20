@@ -1,5 +1,6 @@
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
-import { privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
+import {checkDirectories} from './workspace-selection.js';
+import { workspacePhone, privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 /**
@@ -505,12 +506,17 @@ export class LocalTaskAccess {
   // The phone supplies identifiers only. Resolve the working directory from
   // a live, authorized worker, never from user text or a stale directory list.
   private async questionWorkspace(token:string, source:string, payload:Json, revision:number):Promise<Json> {
-    const target = exact(payload.questionTarget,'backendStoreId','projectId','engineId');
+    const target = exact(payload.questionTarget,'backendStoreId','projectId','engineId','additionalWorkspaces');
     const backend=text(target,'backendStoreId'), project=text(target,'projectId'), engine=text(target,'engineId');
     id(backend); id(project); id(engine);
     if (engine!==payload.engine && engine.replace(/-desktop$/,'')!==payload.engine)
       fail('LOCAL_BINDING_MISMATCH',409);
     await this.auth.authorizeLaunch(token,backend,project,engine);
+    if (target.additionalWorkspaces!==undefined) {
+      const identity=this.ok(await this.source(source,'GET','/identity'));
+      if(identity.multiWorkspaceVersion!==1) fail('LOCAL_SOURCE_UPGRADE_REQUIRED',409);
+      await this.validateDirectories(token,{backendStoreId:backend,projectId:project,engineId:engine},target.additionalWorkspaces);
+    }
     const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
     // Pi answers from a frozen copy of the source task only. Never forward
     // another project's filesystem path or substitute the default workspace.
@@ -525,6 +531,31 @@ export class LocalTaskAccess {
     if(identity.questionWorkspaceVersion!==1) fail('LOCAL_SOURCE_UPGRADE_REQUIRED',409);
     if((await this.auth.authenticate(token)).revision!==revision) fail('GRANT_REVISION_CONFLICT',409);
     return {...target,root:info.workspaceRoot,isolated:info.isolatedPhoneWorkspace===true};
+  }
+
+  private workspaceChoices(grant:Device,engine:string) {
+    const catalog=workspacePhone(this.auth,grant.id);
+    const groups='groups' in catalog ? catalog.groups : [];
+    return groups.flatMap(group=>!Array.isArray(group.targets)?[]:
+      group.targets.flatMap((t:unknown)=>{
+        if (!isRecord(t) || t.engineId!==engine || typeof t.path!=='string') return [];
+        const matches=(grant.launchScopes??[]).filter(s=>s.engineId===engine && s.projectId===t.projectId &&
+          (!t.backendStoreId || s.backendStoreId===t.backendStoreId));
+        if(matches.length!==1 || !workspaceAllowed(grant.id,matches[0].backendStoreId,matches[0].projectId,engine)) return [];
+        return [{backendStoreId:matches[0].backendStoreId,projectId:matches[0].projectId,engineId:engine,path:t.path,group:group.group,name:group.name}];
+      }));
+  }
+
+  private async validateDirectories(token:BotLaunchActor, primary:LaunchScope, value:unknown, cwd?:unknown) {
+    const device=await authorizeBotLaunch(this.auth,token,primary.backendStoreId,primary.projectId,primary.engineId);
+    const result=await checkDirectories(value,primary,device.id,async ({backendStoreId,projectId,engineId})=>{
+      const current=await authorizeBotLaunch(this.auth,token,backendStoreId,projectId,engineId);
+      if(current.revision!==device.revision) fail('GRANT_REVISION_CONFLICT',409);
+      return this.ok(await this.source(backendStoreId,'POST','/task-preflights',{projectId,engineId}));
+    },cwd);
+    if ((await authorizeBotLaunch(this.auth,token,primary.backendStoreId,primary.projectId,primary.engineId)).revision!==device.revision)
+      fail('GRANT_REVISION_CONFLICT',409);
+    return result;
   }
 
   private preflightView(value: Json, project: string, engine: string): Json {
@@ -1067,6 +1098,21 @@ export class LocalTaskAccess {
             ...(count(usage.windowTokens) ? { windowTokens: usage.windowTokens } : {}) } } : {}) } };
       }
       const {continuation: _ignored, ...history} = out;
+      if (Array.isArray(history.items)) {
+        const choices = new Map<string,ReturnType<typeof this.workspaceChoices>>();
+        for (const row of history.items) {
+          if (!isRecord(row) || typeof row.engine!=='string') continue;
+          const paths = Array.isArray(row.additionalWorkspaces)
+            ? row.additionalWorkspaces.filter(isRecord).map(w=>w.path) : row.recordedWorkspacePaths;
+          delete row.recordedWorkspacePaths;
+          if (!Array.isArray(paths)) continue;
+          if (!choices.has(row.engine)) choices.set(row.engine,this.workspaceChoices(d,row.engine));
+          row.additionalWorkspaces=[...new Set(paths)].filter(path=>path!==row.cwd).flatMap(path=>{
+            const item=choices.get(row.engine as string)?.find(c=>c.path===path);
+            return item?[{backendStoreId:item.backendStoreId,engineId:item.engineId,projectId:item.projectId,path}]:[];
+          });
+        }
+      }
       const page = { ...history, backendStoreId: backend };
       if (pageKey && Array.isArray(history.items) && Buffer.byteLength(JSON.stringify(page)) <= 256_000) {
         if (this.historyPages.size >= 64) this.historyPages.delete(this.historyPages.keys().next().value!);
@@ -1305,6 +1351,9 @@ export class LocalTaskAccess {
       const out = this.preflightView(
         this.ok(await this.source(backend, 'POST', '/task-preflights', parsed)), project, engine);
       out.backendStoreId = backend;
+      const grant=await this.auth.authorizeLaunch(token,backend,project,engine);
+      const choices=this.workspaceChoices(grant,engine);
+      if(choices.length) out.workspaceChoices=choices;
       if (engine === 'sage-pi' && this.taskFileBinding?.deviceId) {
         const device = await this.taskFileBinding.deviceId();
         if (device) {
@@ -1963,7 +2012,7 @@ export class LocalTaskAccess {
         fail('INVALID_NATIVE_WORK_SPEC', 400);
       }
     } else {
-      parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction');
+      parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction','additionalWorkspaces');
     }
     if (isRecord(body)) {
       if (body.model !== undefined) {
@@ -2078,6 +2127,10 @@ export class LocalTaskAccess {
     text(parsed, 'optionsRevision');
     let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
     if (parsed.accessMode === 'phone' && !(device.actions ?? []).includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (parsed.additionalWorkspaces!==undefined) {
+      if (hostSession) fail('INVALID_REQUEST',400);
+      parsed.additionalWorkspaces=await this.validateDirectories(token,{backendStoreId:backend,projectId:project,engineId:engine},parsed.additionalWorkspaces,parsed.cwd);
+    }
     if (typeof parsed.cwd==='string' && privateWorkspaceIds().has(project)) {
       const info=this.ok(await this.source(backend,'POST','/task-preflights',{projectId:project,engineId:engine}));
       if (info.projectId!==project || info.engineId!==engine || parsed.cwd!==info.workspaceRoot)
@@ -2553,6 +2606,10 @@ export class LocalTaskAccess {
       if (operation !== 'STOP' && !('stopAttemptId' in parsed) &&
           typeof facts.projectId === 'string' && typeof facts.engineId === 'string' &&
           !workspaceAllowed(device.id,backend,facts.projectId,facts.engineId)) fail('DEVICE_SCOPE_DENIED',403);
+      if (facts.additionalWorkspaces!==undefined && operation!=='STOP' && !('stopAttemptId' in parsed)) {
+        await this.validateDirectories(token,{backendStoreId:backend,projectId:text(facts,'projectId'),
+          engineId:text(facts,'engineId')},facts.additionalWorkspaces);
+      }
       if (!question) for (const field of ['generation', 'nativeSessionId', 'nativeTurnId', 'targetCommandId']) {
         const sourceField = field === 'targetCommandId' ? 'currentCommandId' : field;
         const bodyValue = field in parsed && parsed[field] !== null ? asText(parsed[field]) : null;

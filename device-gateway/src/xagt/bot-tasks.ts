@@ -303,7 +303,7 @@ export class BotTasks {
 
   async create(token: BotLaunchActor, value: unknown) {
     const body = exact(value, 'requestKey','backendStoreId','projectId','engineId','instruction','optionsRevision',
-      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','accessMode','botProfile','reuseBotId','category');
+      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','additionalWorkspaces','accessMode','botProfile','reuseBotId','category');
     const key = text(body, 'requestKey');
     id(key);
     const project = projectOf(body);
@@ -375,7 +375,7 @@ export class BotTasks {
       const childGuidance = row.childAccessPolicy === 'perTask' ? '新建时按任务选择 accessMode。区内工作选 workspace。用户要求逐项审核时选 phone。任务确需持续跨区操作才选 open，并在派工中写明原因。' : '';
       const launch = await this.local.launchBot(token, project.backendStoreId,
         { projectId: project.projectId, engineId: project.engineId, optionsRevision,
-          requestKey: row.key, accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
+          requestKey: row.key, ...(body.additionalWorkspaces===undefined?{}:{additionalWorkspaces:body.additionalWorkspaces}), accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
           instruction,
           ...(body.materials === undefined ? {} : { materials: body.materials }) },
         row.key, { ...this.runner, token: row.token, instructions: [guidance, classify, childGuidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });

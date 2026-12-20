@@ -10,7 +10,8 @@ import { continueNative, nativeReceipt, type NativeSession } from './xagt/native
 type Json = Record<string, unknown>;
 type Schedule = { kind: 'once'; at: string } | { kind: 'interval'; everySeconds: number }
   | { kind: 'daily'; timeOfDay: string } | { kind: 'weekly'; timeOfDay: string; dayOfWeek: number };
-type LaunchOptions = { model?: string; modelName?: string; effort?: string; context?: number; cwd?: string };
+import {directories, checkDirectories, type Directory} from './workspace-selection.js';
+type LaunchOptions = { additionalWorkspaces?:Directory[]; model?: string; modelName?: string; effort?: string; context?: number; cwd?: string };
 type Configuration = {
   target: LaunchScope;
   instruction: string;
@@ -112,8 +113,9 @@ function integer(value: unknown, minimum: number, maximum: number): number {
 
 function launchOptions(value: unknown): LaunchOptions | undefined {
   if (value === undefined || value === null) return undefined;
-  const body = exact(value, 'model', 'modelName', 'effort', 'context', 'cwd');
+  const body = exact(value, 'model', 'modelName', 'effort', 'context', 'cwd','additionalWorkspaces');
   const options: LaunchOptions = {};
+  if(body.additionalWorkspaces!==undefined) options.additionalWorkspaces=directories(body.additionalWorkspaces);
   for (const [key, limit] of [['model', 300], ['modelName', 512], ['effort', 30], ['cwd', 1024]] as const) {
     if (body[key] === undefined) continue;
     const selected = text(body, key);
@@ -268,7 +270,8 @@ export class LocalSchedules {
       return this.authorizeBotContinuation?.(bindingId, session, botDeviceId) === true;
     }
     if (rule.continuation) return this.authorizeContinuation?.(rule.continuation.bindingId) === true;
-    return !rule.phone || this.authorizedPhone(rule.phone, rule.target) !== undefined;
+    return !rule.phone || (this.authorizedPhone(rule.phone, rule.target) !== undefined &&
+      (rule.launch?.additionalWorkspaces??[]).every(s=>this.authorizedPhone(rule.phone!,s)!==undefined));
   }
 
   private view(rule: Rule): Json {
@@ -343,7 +346,13 @@ export class LocalSchedules {
     }
   }
 
-  private async preflight(target: LaunchScope, options?: LaunchOptions): Promise<string> {
+  private async preflight(target: LaunchScope, options?: LaunchOptions, deviceId?:string): Promise<string> {
+    if(options?.additionalWorkspaces) await checkDirectories(options.additionalWorkspaces,target,deviceId,async scope=>{
+      if(deviceId) this.requirePhoneGrant(deviceId,scope);
+      await this.requireTarget(scope);
+      const reply=await this.tasks.nativeCall(scope.backendStoreId,'POST','/task-preflights',compact(scope));
+      return reply.status===200?reply.body:null;
+    },options.cwd);
     const result = await this.tasks.nativeCall(target.backendStoreId, 'POST', '/task-preflights', compact(target));
     if (result.status >= 500) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
     const spec = result.body;
@@ -386,7 +395,7 @@ export class LocalSchedules {
     const prior = replay();
     if (prior) return this.view(prior);
     if (!continuation) await this.requireTarget(config.target);
-    if (config.launch) await this.preflight(config.target, config.launch);
+    if (config.launch) await this.preflight(config.target, config.launch,deviceId);
     return this.store.transaction(() => {
       const phone = deviceId
         ? { deviceId, grantRevision: this.requirePhoneGrant(deviceId, config.target).revision } : undefined;
@@ -416,7 +425,7 @@ export class LocalSchedules {
     if (prior.ownership && (config.launch || config.schedule.kind === 'once')) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
     if (deviceId && targetChanged) this.requirePhoneGrant(deviceId, config.target);
     if (targetChanged) await this.requireTarget(config.target);
-    if (config.launch && (targetChanged || 'launch' in body)) await this.preflight(config.target, config.launch);
+    if (config.launch && (targetChanged || 'launch' in body)) await this.preflight(config.target, config.launch,deviceId);
     return this.store.transaction(() => {
       const current = this.requireRule(ruleId, deviceId);
       if (current.revision !== revision || current.removed) fail('REVISION_CONFLICT', 409);
@@ -608,7 +617,7 @@ export class LocalSchedules {
     try {
       canStart();
       const selection = compact(row.target);
-      const optionsRevision = await this.preflight(row.target, row.launch);
+      const optionsRevision = await this.preflight(row.target, row.launch,row.phone?.deviceId);
       const { modelName: _modelName, ...workerOptions } = row.launch ?? {};
       const submit = { ...selection, requestKey: row.requestKey, instruction: row.instruction,
         optionsRevision, ...workerOptions };
