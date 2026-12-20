@@ -337,7 +337,7 @@ internal sealed class ManagedAgents : IDisposable
 
     internal async Task ReconcileAsync(CancellationToken cancellation)
     {
-        if (!gatewayUp) return;
+        if (!gatewayUp || WindowsSession.IsEnding) return;
         await DetectOnceAsync(cancellation);
         var wanted = new HashSet<string>(entries.Where(e => e.Enabled).Select(e => e.Key), StringComparer.Ordinal);
         foreach (var (key, child) in children.ToArray())
@@ -379,7 +379,7 @@ internal sealed class ManagedAgents : IDisposable
         detectRan = true;
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(nodeExe, $"\"{bridge}\" detect")
+            using var process = WindowsSession.StartChild(new ProcessStartInfo(nodeExe, $"\"{bridge}\" detect")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -967,7 +967,7 @@ internal sealed class ManagedAgents : IDisposable
         launch.ArgumentList.Add("--root"); launch.ArgumentList.Add(root);
         launch.ArgumentList.Add("--limit"); launch.ArgumentList.Add(file is null ? "10" : "60");
         if (file is not null) { launch.ArgumentList.Add("--file"); launch.ArgumentList.Add(file); }
-        using var process = Process.Start(launch) ?? throw new IOException("读取进程启动失败");
+        using var process = WindowsSession.StartChild(launch) ?? throw new IOException("读取进程启动失败");
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));

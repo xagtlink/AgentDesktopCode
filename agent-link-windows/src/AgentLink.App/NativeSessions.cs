@@ -59,7 +59,7 @@ internal sealed class NativeSessions
         };
         info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, script));
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
-        using var process = Process.Start(info) ?? throw new IOException("找不到本地索引运行时。");
+        using var process = WindowsSession.StartChild(info) ?? throw new IOException("找不到本地索引运行时。");
         using var timeout = new CancellationTokenSource(limit);
         try
         {

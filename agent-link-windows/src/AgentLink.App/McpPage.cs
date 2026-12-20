@@ -240,7 +240,7 @@ internal sealed class McpPage : ScrollViewer
             StandardOutputEncoding = System.Text.Encoding.UTF8,
         };
         foreach (var argument in args) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new IOException(failure);
+        using var process = WindowsSession.StartChild(start) ?? throw new IOException(failure);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
         try
         {

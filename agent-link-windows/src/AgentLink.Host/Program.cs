@@ -40,7 +40,7 @@ internal static class Program
         catch (AbandonedMutexException) { }
         try
         {
-            if (LinkUpdateTransition.IsHeld()) return 0;
+            if (WindowsSession.IsEnding || LinkUpdateTransition.IsHeld()) return 0;
             using var host = new LinkHost();
             host.RunAsync().GetAwaiter().GetResult();
             return 0;
@@ -164,6 +164,11 @@ internal sealed partial class LinkHost : IDisposable
         var delay = 1;
         while (!cancellation.IsCancellationRequested)
         {
+            if (WindowsSession.IsEnding)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellation);
+                continue;
+            }
             var started = Stopwatch.GetTimestamp();
             try { await RunGatewayAsync(cancellation); }
             catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException

@@ -253,7 +253,7 @@ internal static class Program
 
     private static void StartHost()
     {
-        if (LinkUpdateTransition.IsHeld()) return;
+        if (WindowsSession.IsEnding || LinkUpdateTransition.IsHeld()) return;
         using var child = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgentLink.Host.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true,

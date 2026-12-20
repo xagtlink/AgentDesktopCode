@@ -20,7 +20,7 @@ internal sealed class OwnedProcess : IDisposable
         {
             if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>()))
                 throw new Win32Exception();
-            Process = Process.Start(start) ?? throw new InvalidOperationException("Gateway did not start.");
+            Process = WindowsSession.StartChild(start) ?? throw new InvalidOperationException("Gateway did not start.");
             try
             {
                 // The bundled Node preload waits for this line before loading the gateway.
