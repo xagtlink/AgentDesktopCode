@@ -1108,3 +1108,25 @@ describe('cleanup', () => {
     expect(store.get('device', issued.deviceGrantId as string)).toBeUndefined();
   });
 });
+
+describe('member cloud binding', () => {
+  it('requires both factors and resumes the original grant only while active', () => {
+    const { issued } = mintDevice();
+    const proof = secret(), binding = hash('member-install-host-pin');
+    const access = issued.accessToken as string;
+    const enroll = { proofHash: hash(proof), binding, refreshToken: issued.refreshToken };
+    expectFail(() => devices.sealBinding(access, { ...enroll, refreshToken: secret() }), 'BINDING_CHANGED');
+    const sealed = devices.sealBinding(access, enroll);
+    const body = { ...sealed, binding, proof, requestId: 'recover-1' };
+    for (const change of [{ proof: secret() }, { binding: hash('other') }, { envelope: 'bad' }]) {
+      expectFail(() => devices.recoverBinding({ ...body, ...change }), 'BINDING_INVALID');
+    }
+    const renewed = devices.recoverBinding(body);
+    expect(renewed.deviceGrantId).toBe(issued.deviceGrantId);
+    expect(renewed.refreshToken).not.toBe(issued.refreshToken);
+    expect(devices.recoverBinding(body)).toEqual(renewed);
+    expect(devices.authenticate(renewed.accessToken as string).id).toBe(issued.deviceGrantId);
+    devices.revoke(issued.deviceGrantId as string);
+    expectFail(() => devices.recoverBinding(body), 'DEVICE_REVOKED');
+  });
+});
