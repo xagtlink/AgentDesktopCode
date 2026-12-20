@@ -1,5 +1,5 @@
 import { approved, browse, policyVersion, rootsFor } from './phone-directories.js';
-import { privateWorkspaceIds, workspacePhone } from './workspace-groups.js';
+import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess } from './workspace-groups.js';
 /**
  * Phone API — the device-facing `/personal/v1` route table, ported branch by
  * branch from PersonalAccessServer.remote(). Route order, validation order,
@@ -691,8 +691,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     const firstScope=roots.length>0 && actions.has('INTERACT') && !device.launchScopes?.length;
     if ((!actions.has('LAUNCH') && !firstScope) || ctx.botTasks?.selectsWorkspaces(device.id)) fail('DEVICE_SCOPE_DENIED',403);
     if(method==='GET') return {status:200,body:{...workspacePhone(ctx.auth,device.id),roots,policyVersion:policyVersion(roots)}};
-    if(method!=='POST'||!roots.length) fail('DEVICE_SCOPE_DENIED',403);
+    if(method!=='POST') fail('DEVICE_SCOPE_DENIED',403);
     const body=jsonBody(req);
+    if(body.operation==='requestAccess') return {status:202,body:requestDirectoryAccess(ctx.auth,device.id,body)};
+    if(!roots.length) fail('DEVICE_SCOPE_DENIED',403);
     if(body.operation==='browse'||body.operation==='mkdir') return {status:200,body:await browse(device.id,body)};
     if(body.group==='system-default' || !approved(device.id,body)) fail('DEVICE_SCOPE_DENIED',403);
     return {status:200,body:workspacePhone(ctx.auth,device.id,body)};

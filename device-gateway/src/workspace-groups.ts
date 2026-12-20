@@ -6,6 +6,16 @@ import { createHash, randomUUID } from 'node:crypto';
 // Transient mailbox shared by the two listeners of a single gateway.
 // Durable groups and decisions belong to Link. Restart drops pending writes.
 type Row = { delegated:true, device:string, id:string, state:string, expires:number, request:Record<string,unknown> };
+// Separate, short-lived owner notifications. No paths, engines or grants are accepted.
+const accessInbox = new WeakMap<object, Map<string,number>>();
+export function requestDirectoryAccess(key:object, device:string, body:unknown) {
+  if (!isRecord(body) || body.operation !== 'requestAccess' || Object.keys(body).length !== 1)
+    fail('INVALID_REQUEST',400);
+  const inbox=accessInbox.get(key);
+  if (!inbox) fail('OPERATION_NOT_ALLOWED',403);
+  if ((inbox.get(device) ?? 0) <= Date.now()) inbox.set(device,Date.now()+300000);
+  return {state:'PENDING',expires:inbox.get(device)};
+}
 const catalogs = new WeakMap<object,Record<string,unknown>>();
 const boxes = new WeakMap<object, Map<string,Row>>();
 function box(key:object) {
@@ -50,9 +60,13 @@ export function workspaceOwner(key:object, body?:unknown) {
     for(const row of rows.values()) {
       if(row.state==='PENDING' && !approved(row.device,row.request)) row.state='REJECTED';
     }
-    return {requests:[...rows.values()].filter(r=>r.state==='PENDING')};
+    const inbox=accessInbox.get(key);
+    if(inbox) for (const [device,expires] of inbox) if(expires<=Date.now()) inbox.delete(device);
+    return {requests:[...rows.values()].filter(r=>r.state==='PENDING'),
+      ...(inbox?.size ? {accessRequests:[...inbox.keys()]} : {})};
   }
   if(isRecord(body) && isRecord(body.catalogs)) {
+    if (body.directoryRequests===true && !accessInbox.has(key)) accessInbox.set(key,new Map());
     catalogs.set(key,body.catalogs);
     if (body.synced === true) {
       for (const row of rows.values()) {
@@ -69,6 +83,10 @@ export function workspaceOwner(key:object, body?:unknown) {
     return {ok:true};
   }
   if(!isRecord(body) || typeof body.device!=='string') fail('INVALID_REQUEST',400);
+  if (body.operation==='acknowledgeAccess') {
+    accessInbox.get(key)?.delete(body.device);
+    return {ok:true};
+  }
   const row=rows.get(body.device);
   if(!row || row.id!==body.id || row.state!=='PENDING') fail('NOT_FOUND',404);
   row.state=String(body.state);

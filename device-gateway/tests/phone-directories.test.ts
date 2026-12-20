@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {approved,browse,rootsFor} from '../src/phone-directories.js';
 import {createHash} from 'node:crypto';
-import {workspaceOwner,workspacePhone,workspaceAllowed} from '../src/workspace-groups.js';
+import {workspaceOwner,workspacePhone,workspaceAllowed,requestDirectoryAccess} from '../src/workspace-groups.js';
 
 describe('per-phone directory delegation',()=>{
   let dir:string,path:string,policy:string;
@@ -136,4 +136,19 @@ describe('per-phone directory delegation',()=>{
     expect(workspaceOwner(key)).toEqual({requests:[]});
     expect(workspacePhone(key,'phone')).toMatchObject({state:'REJECTED'});
   });
+});
+
+it('keeps directory review notices separate from delegated workspace changes',()=>{
+  const key={}, request={operation:'requestAccess'};
+  expect(()=>requestDirectoryAccess(key,'a',request)).toThrow();
+  workspaceOwner(key,{catalogs:{},directoryRequests:true});
+  expect(()=>requestDirectoryAccess(key,'a',{...request,paths:['/tmp']})).toThrow();
+  const first=requestDirectoryAccess(key,'a',request);
+  expect(requestDirectoryAccess(key,'a',request)).toEqual(first);
+  expect(workspaceOwner(key)).toEqual({requests:[],accessRequests:['a']});
+  expect(workspacePhone(key,'a')).toEqual({state:'IDLE',groups:[]});
+  workspaceOwner(key,{operation:'acknowledgeAccess',device:'b'});
+  expect(workspaceOwner(key)).toMatchObject({accessRequests:['a']});
+  workspaceOwner(key,{operation:'acknowledgeAccess',device:'a'});
+  expect(workspaceOwner(key)).toEqual({requests:[]});
 });
