@@ -18,6 +18,48 @@ describe('per-phone directory delegation',()=>{
     writeFileSync(policy,JSON.stringify({phone:[{path,engines:['codex'],exclude:['private'],create:true,system:false}]}));
   });
   afterEach(()=>{vi.unstubAllEnvs();rmSync(dir,{recursive:true,force:true});});
+  it('saves paths without grants and authorizes only the exact prepared pair',()=>{
+    const key={}, a=join(path,'DailyAgent'), b=join(path,'mobile');
+    const metadata={group:'g',name:'Mixed',operation:'organize',requestId:'one',paths:[a,b],engines:[]};
+    const rules=[{path:a,engines:['codex'],exclude:[],create:false,system:false},
+                 {path:b,engines:['claude'],exclude:[],create:false,system:false}];
+    writeFileSync(policy,JSON.stringify({phone:rules}));
+    expect(approved('phone',metadata)).toBe(false);
+    expect(approved('other',metadata)).toBe(false);
+    expect(()=>workspacePhone(key,'phone',metadata)).toThrow();
+    workspaceOwner(key,{catalogs:{},onDemand:true});
+    const saved=workspacePhone(key,'phone',metadata);
+    expect(saved).toMatchObject({state:'PENDING'});
+    const group={...metadata,delegated:true,ready:true,prepared:{[a]:['codex']}};
+    workspaceOwner(key,{device:'phone',id:'id' in saved?saved.id:'',state:'APPLIED'});
+    workspaceOwner(key,{catalogs:{phone:[group]},onDemand:true});
+    expect(workspacePhone(key,'phone')).toMatchObject({groups:[group],onDemand:true});
+    const prepare={...metadata,requestId:'two',operation:'prepare',paths:[a],engines:['codex']};
+    expect(approved('phone',prepare)).toBe(true);
+    expect(approved('phone',{...prepare,paths:[b]})).toBe(false);
+    expect(()=>workspacePhone(key,'phone',{...prepare,paths:[a,b]})).toThrow();
+    expect(()=>workspacePhone(key,'phone',{...prepare,group:'wrong'})).toThrow();
+    expect(workspacePhone(key,'phone',prepare)).toMatchObject({state:'PENDING'});
+    const id=(engine:string,dir:string)=>'workspace-'+createHash('sha256').update(engine+'\0'+dir).digest('hex').slice(0,10);
+    const first=id('codex',a), second=id('claude',b);
+    writeFileSync(process.env.DEVICE_GATEWAY_PHONE_GROUPS!,JSON.stringify({groups:{phone:[group]},restricted:[first,second]}));
+    expect(workspaceAllowed('phone','store',first,'codex')).toBe(true);
+    expect(workspaceAllowed('phone','store',second,'claude')).toBe(false);
+    expect(workspaceAllowed('other','store',first,'codex')).toBe(false);
+    writeFileSync(policy,JSON.stringify({phone:[{...rules[0],browseOnly:true},rules[1]]}));
+    expect(approved('phone',metadata)).toBe(false);
+    expect(workspaceAllowed('phone','store',first,'codex')).toBe(true);
+    expect(workspaceOwner(key)).toMatchObject({requests:[{request:prepare}]});
+    rmSync(a,{recursive:true});
+    symlinkSync(b,a);
+    expect(workspaceAllowed('phone','store',first,'codex')).toBe(false);
+  });
+  it('allows discovery without authorizing mkdir or legacy execution',async()=>{
+    writeFileSync(policy,JSON.stringify({phone:[{path,engines:[],queryOnly:true,create:false,exclude:[],system:false}]}));
+    expect(await browse('phone',{query:'DailyAgent'})).toMatchObject({items:[{path:join(path,'DailyAgent'),engines:[]}]});
+    expect(approved('phone',{paths:[path],engines:['codex']})).toBe(false);
+    await expect(browse('phone',{operation:'mkdir',path,name:'new'})).rejects.toThrow();
+  });
   it('keeps display remarks per device without granting paths by label',()=>{
     writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],remark:'Daily projects',system:true}]}));
     expect(rootsFor('phone')[0]).toMatchObject({remark:'Daily projects',path,system:true});

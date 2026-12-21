@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
 import { fail, isRecord } from './protocol.js';
 
-type Root = {path:string; engines:string[]; exclude:string[]; create:boolean; system:boolean; remark?:string; browseOnly?:boolean};
+type Root = {path:string; engines:string[]; exclude:string[]; create:boolean; system:boolean; remark?:string; browseOnly?:boolean; queryOnly?:boolean};
 const blocked = new Set(['node_modules','build','target','dist','deriveddata','vendor','__pycache__','pods']);
 const deny = ():never => fail('DEVICE_SCOPE_DENIED',403);
 export const delegatedEngine = (engine:unknown):engine is string => typeof engine === 'string' &&
@@ -14,7 +14,7 @@ function safeSegment(name:string) {
   return !!name && !name.startsWith('.') && !blocked.has(name.toLowerCase())
     && !/[\\/:*?"<>|\p{Cc}\p{Cf}]/u.test(name) && !/[. ]$/.test(name);
 }
-function directory(path:string) {
+export function directory(path:string) {
   try {
     const stat=lstatSync(path);
     return stat.isDirectory() && !stat.isSymbolicLink() && realpathSync.native(path)===path;
@@ -30,7 +30,7 @@ export function rootsFor(device:string):Root[] {
     if(!Object.hasOwn(policies,device)) return [];
     return policies[device].filter((root:Root)=>isAbsolute(root.path)
       && root.path!==homedir() && root.path!==parse(root.path).root && directory(root.path)
-      && Array.isArray(root.engines) && (root.engines.length || root.browseOnly===true) && root.engines.every(delegatedEngine)
+      && Array.isArray(root.engines) && (root.engines.length || root.browseOnly===true || root.queryOnly===true) && root.engines.every(delegatedEngine)
       && Array.isArray(root.exclude) && root.exclude.every(e=>typeof e==='string')
       && typeof root.create==='boolean' && typeof root.system==='boolean')
       .map((root:Root)=>root.browseOnly ? {...root,engines:[],create:false} : root);
@@ -60,7 +60,7 @@ export function approved(device:string,request:Record<string,unknown>) {
   if(!roots.length || !Array.isArray(request.paths) || !request.paths.length ||
      !Array.isArray(request.engines) || !request.engines.length) return false;
   try {
-    for(const path of request.paths) resolveRoot(roots,path,request.engines);
+    for(const path of request.paths) resolveRoot(roots.filter(r=>!r.queryOnly),path,request.engines);
     return true;
   } catch { return false; }
 }
@@ -128,7 +128,7 @@ export async function browse(device:string,body:Record<string,unknown>) {
         if (remaining%64===0) await new Promise<void>(resume=>setImmediate(resume));
         const path=join(node.path,names[node.index++]!);
         if(!under(node.root,path) || !directory(path)) continue;
-        if(!query || relative(node.root.path,path).toLowerCase().includes(query)) items.push({path,engines:node.root.engines});
+        if(!query || relative(node.root.path,path).toLowerCase().includes(query)) items.push({path,engines:node.root.engines,...(node.root.queryOnly ? {queryOnly:true} : {})});
         if(query && node.depth<8) {
           if(queue.length<8192) queue.push({path,root:node.root,depth:node.depth+1,index:0});
           else limited=true;

@@ -1814,3 +1814,22 @@ it('advertises member recovery and authenticates enrollment separately from reco
     { binding: 'slot', envelope: 'sealed', proof: 'fixture', requestId: 'r' }));
   expect(recovered.body).toEqual({ deviceGrantId: 'slot' });
 });
+
+it('requires a separate interactive Agent grant for a prepared phone route',async()=>{
+  const ctx=fakeCtx();
+  const {workspaceOwner}=await import('../src/workspace-groups.js');
+  const group={group:'g',name:'App',operation:'organize',paths:['/repos/App'],engines:[],delegated:true};
+  workspaceOwner(ctx.auth,{catalogs:{'dev-1':[group]},onDemand:true});
+  const prepare={...group,operation:'prepare',requestId:'run',engines:['codex']};
+  const request=()=>handlePhoneRoute(ctx,jsonReq('POST','/personal/v1/workspace-groups',prepare,authed()));
+  expect((await request()).status).toBe(403);
+  ctx.device.launchScopes=[{backendStoreId:'local-1',projectId:'base',engineId:'codex'}];
+  ctx.device.actions=['LAUNCH','INTERACT'];
+  expect((await request()).status).toBe(403);
+  ctx.device.actions=['LAUNCH','INTERACT','CONTROL'];
+  ctx.device.engineControlBlocks=[{engineId:'codex',backendStoreIds:['local-1']}];
+  expect((await request()).status).toBe(403);
+  ctx.device.engineControlBlocks=[];
+  expect((await request()).status).toBe(200);
+  expect(ctx.device.launchScopes).toHaveLength(1);
+});

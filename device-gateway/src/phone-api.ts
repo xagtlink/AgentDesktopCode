@@ -1,5 +1,6 @@
+import { allowsEngineControl } from './protocol.js';
 import { approved, browse, policyVersion, rootsFor } from './phone-directories.js';
-import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess } from './workspace-groups.js';
+import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess, projectOperation } from './workspace-groups.js';
 /**
  * Phone API — the device-facing `/personal/v1` route table, ported branch by
  * branch from PersonalAccessServer.remote(). Route order, validation order,
@@ -694,6 +695,17 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if(method!=='POST') fail('DEVICE_SCOPE_DENIED',403);
     const body=jsonBody(req);
     if(body.operation==='requestAccess') return {status:202,body:requestDirectoryAccess(ctx.auth,device.id,body)};
+    if(projectOperation(body)) {
+      if (!actions.has('INTERACT') || body.group==='system-default') fail('DEVICE_SCOPE_DENIED',403);
+      if (body.operation==='prepare') {
+        const engines=body.engines;
+        const restricted=privateWorkspaceIds();
+        if (!actions.has('CONTROL') || !actions.has('LAUNCH') || !Array.isArray(engines) ||
+            !allowsEngineControl(device,engines[0]) || !device.launchScopes?.some(s=>s.engineId===engines[0] && !restricted.has(s.projectId)))
+          fail('DEVICE_SCOPE_DENIED',403);
+      }
+      return {status:200,body:workspacePhone(ctx.auth,device.id,body)};
+    }
     if(!roots.length) fail('DEVICE_SCOPE_DENIED',403);
     if(body.operation==='browse'||body.operation==='mkdir') return {status:200,body:await browse(device.id,body)};
     if(body.group==='system-default' || !approved(device.id,body)) fail('DEVICE_SCOPE_DENIED',403);
