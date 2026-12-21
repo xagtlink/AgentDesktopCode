@@ -2505,8 +2505,10 @@ export class LocalTaskAccess {
     if (key !== text(parsed, 'requestKey')) fail('IDEMPOTENCY_KEY_MISMATCH', 400);
     const operation = stop ? text(parsed, 'intent') : response ? 'INPUT_RESPONSE' : auxiliary ? 'AUX_SESSION_CREATE' : question ? 'QUESTION' : text(parsed, 'kind');
     const action = stop ? 'CONTROL' : response ? 'APPROVE' : 'INTERACT';
-    if (operation === 'ACCESS_MODE' || 'accessMode' in parsed) fail('DEVICE_SCOPE_DENIED', 403);
-    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE'].includes(operation))
+    if (operation === 'ACCESS_MODE' && stop) {
+      if (!['phone', 'workspace', 'open'].includes(asText(parsed.accessMode))) fail('INVALID_REQUEST', 400);
+    } else if ('accessMode' in parsed) fail('DEVICE_SCOPE_DENIED', 403);
+    if ((stop && !['STOP', 'PAUSE', 'RESUME', 'CONTINUE', 'ACCESS_MODE'].includes(operation))
         || (!stop && !response && !question && !['NATIVE_STEER', 'NATIVE_FOLLOW_UP'].includes(operation))) {
       fail('OPERATION_NOT_ALLOWED', 403);
     }
@@ -2583,6 +2585,7 @@ export class LocalTaskAccess {
       }
     }
     let device = await this.auth.authorizeLocal(token, backend, task, action);
+    if (operation === 'ACCESS_MODE' && !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const fingerprint = `${LocalTaskAccess.digest(parsed)}:${operation}:${response ? p[4] : ''}`;
     const mappedBody = deepCopy(parsed);
     if (question && 'questionTarget' in parsed) {
@@ -2601,6 +2604,10 @@ export class LocalTaskAccess {
       }
       const facts = this.ok(await this.source(backend, 'GET', `/tasks/${task}`));
       if (facts.taskId !== task) fail('LOCAL_BINDING_MISMATCH', 409);
+      if (operation === 'ACCESS_MODE') {
+        const grant = await this.auth.authorizeLaunch(token, backend, text(facts, 'projectId'), text(facts, 'engineId'));
+        if (grant.id !== device.id || grant.revision !== device.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      }
       // Use the facts already fetched for this mutation, including tasks created
       // before delegated folders existed. A stop must still work after revocation.
       if (operation !== 'STOP' && !('stopAttemptId' in parsed) &&
@@ -2692,6 +2699,7 @@ export class LocalTaskAccess {
         }
         return [existing, true];
       }
+      if (operation === 'ACCESS_MODE' && device.revision !== materialRevision) fail('GRANT_REVISION_CONFLICT', 409);
       if ('sealedUploadKeys' in parsed
           && (device.revision !== materialRevision || launchCheck!.revision !== materialRevision)) {
         fail('GRANT_REVISION_CONFLICT', 409);

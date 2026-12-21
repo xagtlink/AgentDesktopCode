@@ -1453,7 +1453,7 @@ describe('LocalTaskAccess inputs', () => {
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
   });
 
-  it('forwards launch-picked access modes and rejects legacy permission commands', async () => {
+  it('forwards launch-picked access modes and rejects mode changes without approval scope', async () => {
     const path = `${ROOT}/${STORE}/tasks`;
     for (const accessMode of ['workspace', 'phone', 'open']) {
       const { access, devices } = harness();
@@ -1475,6 +1475,20 @@ describe('LocalTaskAccess inputs', () => {
       inputBody({ requestKey: 'mode', intent: 'ACCESS_MODE', accessMode: 'open' }), 'mode')))
       .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
     expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(0);
+  });
+
+  it('changes mode only for a bound turn with launch, control and approval grants', async () => {
+    const { access, devices } = harness();
+    const path = `${ROOT}/${STORE}/tasks/native-t1/commands`;
+    const change = (key: string) => remote(access, 'POST', path,
+      inputBody({ requestKey: key, intent: 'ACCESS_MODE', accessMode: 'workspace' }), key);
+    fx.tasks['native-t1']!.capabilities = { access_mode: true };
+    await change('switch-1');
+    expect(fx.posts('/local/v1/tasks/native-t1/commands').at(-1)?.body)
+      .toMatchObject({ intent: 'ACCESS_MODE', accessMode: 'workspace' });
+    devices.get('dev1')!.launchScopes = [];
+    expect((await codeOf(change('switch-2'))).status).toEqual(403);
+    expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(1);
   });
 
   it('command requests replay by Idempotency-Key without re-posting', async () => {
