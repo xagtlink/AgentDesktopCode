@@ -1750,6 +1750,13 @@ it('reserves workspace edits and grants for the owner even for paired phones', a
   expect(pending.body).toMatchObject({requests: []});
 });
 
+it('includes shared route hints only in owner workspace polling', async () => {
+  const ctx = fakeCtx({withLocalTasks:true});
+  ctx.localTasks!.workspaceHistory = () => ({codex:['workspace-1234567890']});
+  const out = await handleOwnerRoute(ctx,ownerReq('GET','/api/v2/personal-access/workspace-groups'),creds);
+  expect(out.body).toMatchObject({historyRoutes:{codex:['workspace-1234567890']}});
+});
+
 it('allows only device-specific delegated groups and keeps the owner in charge of launch scopes',async()=>{
   const fs=await import('node:fs');
   const {join}=await import('node:path');

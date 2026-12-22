@@ -281,6 +281,7 @@ export class LocalTaskAccess {
 
   private save(kind: string, request: DeviceRequest): void {
     this.store.put(kind, LocalTaskAccess.recordKey(request.deviceId, request.clientKey), request);
+    if (kind === LAUNCH && request.state === 'OBSERVED') this.historyIndex = undefined;
   }
 
   private find(kind: string, did: string, key: string): DeviceRequest | undefined {
@@ -760,6 +761,31 @@ export class LocalTaskAccess {
     return { schemaVersion: 'link-targets/2', targets };
   }
 
+  // This store belongs to one personal host. Index observed launches once,
+  // without retaining instructions, and refresh when a turn is accepted.
+  private historyIndex?: { routes: Record<string,string[]>; origins: Map<string,string> };
+
+  private launchHistory() {
+    if (this.historyIndex) return this.historyIndex;
+    const routes = new Map<string, Set<string>>();
+    const origins = new Map<string,string>();
+    for (const row of this.store.list<DeviceRequest>(LAUNCH)) {
+      if (row.operation !== 'LAUNCH' || row.state !== 'OBSERVED' || !row.backendStoreId ||
+          !row.taskId || !row.engineId || !row.projectId || row.wire?.botMcp) continue;
+      origins.set(JSON.stringify([row.backendStoreId,row.projectId,row.engineId,row.taskId]),row.deviceId);
+      if (!/^workspace-[a-f0-9]{10}$/.test(row.projectId)) continue;
+      const ids = routes.get(row.engineId) ?? new Set<string>();
+      ids.add(row.projectId);
+      routes.set(row.engineId, ids);
+    }
+    this.historyIndex = { origins, routes:Object.fromEntries([...routes].map(([engine,ids]) => [engine,[...ids].sort()])) };
+    return this.historyIndex;
+  }
+
+  workspaceHistory(): Record<string,string[]> {
+    return this.launchHistory().routes;
+  }
+
   /** Owner sees registered public choices — every reachable worker-local backend. */
   async ownerCatalog(): Promise<Json> {
     const backends = await this.identities();
@@ -1101,7 +1127,16 @@ export class LocalTaskAccess {
       if (Array.isArray(history.items)) {
         const choices = new Map<string,ReturnType<typeof this.workspaceChoices>>();
         for (const row of history.items) {
-          if (!isRecord(row) || typeof row.engine!=='string') continue;
+          if (!isRecord(row)) continue;
+          const origin = row.originTaskId;
+          delete row.originTaskId;
+          delete row.originDeviceLabel;
+          if (typeof row.engine!=='string') continue;
+          if (project && row.engine === engine && row.source === 'phone' && typeof origin === 'string') {
+            const did = this.launchHistory().origins.get(JSON.stringify([backend,project,engine,origin]));
+            const label = did && this.store.get<Device>('device',did)?.label?.trim();
+            if (label) row.originDeviceLabel = label;
+          }
           const paths = Array.isArray(row.additionalWorkspaces)
             ? row.additionalWorkspaces.filter(isRecord).map(w=>w.path) : row.recordedWorkspacePaths;
           delete row.recordedWorkspacePaths;

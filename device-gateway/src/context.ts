@@ -170,6 +170,7 @@ export interface GatewayLocalTasks {
   ): MaybePromise<LocalTaskResult>;
   /** Inbox source read (WORKER_LOCAL only — Java signal()). */
   signal(device: Device, resource: Resource, deadlineMillis: number): MaybePromise<SourceRead>;
+  workspaceHistory?(): Record<string, string[]>;
   /** Owner capabilities → localSource catalog (Java ownerCatalog()). */
   ownerCatalog(): MaybePromise<JsonObject>;
   /** v2 targets snapshot the Link consumer uploads to /member/link/v2 —

@@ -707,7 +707,9 @@ export async function handleOwnerRoute(
     }
 
     if (path === `${ROOT}/workspace-groups` && (method === 'GET' || method === 'POST')) {
-      return {status:200,body:workspaceOwner(ctx.auth,method === 'POST' ? jsonBody(req) : undefined)};
+      const body = workspaceOwner(ctx.auth,method === 'POST' ? jsonBody(req) : undefined);
+      return {status:200,body:method === 'GET' && ctx.localTasks?.workspaceHistory
+        ? {...body,historyRoutes:ctx.localTasks.workspaceHistory()} : body};
     }
     if (method === 'GET' && path === `${ROOT}/bot-workspace-requests` && ctx.botTasks) {
       return { status: 200, body: await ctx.botTasks.pendingWorkspaces() };

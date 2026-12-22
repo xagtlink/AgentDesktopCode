@@ -175,9 +175,10 @@ class Fixture {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
       const project = params.get('projectId');
-      send(200, { schemaVersion: 'worker-local-history/2', items: [], pages: [{ engine: 'devin', cursor: 'next-page' }],
+      send(200, { schemaVersion: 'worker-local-history/2', items: params.get('q') === 'originTest' ?
+        [{engine:'claude',id:'s',source:'phone',originTaskId:'native-first',taskId:'native-latest'}] : [], pages: [{ engine: 'devin', cursor: 'next-page' }],
         ...(project ? { projectId: project } : {}),
-        ...(project === 'p1' && params.get('limit') === '100' ? { engineId: 'claude' } : {}) });
+        ...(project === 'p1' && (params.get('limit') === '100' || params.get('q') === 'originTest') ? { engineId: 'claude' } : {}) });
       return;
     }
     if (req.method === 'POST' && url === '/local/v1/history/sessions/sess-1/commands') {
@@ -788,6 +789,21 @@ describe('LocalTaskAccess catalog', () => {
 // ---- session history + session questions -------------------------------------
 
 describe('LocalTaskAccess session history', () => {
+  it('shows the originating phone after another phone resumes, subject to current workspace access', async () => {
+    const { access, devices, store } = harness();
+    const scope = {backendStoreId:STORE,projectId:'p1',engineId:'claude'};
+    devices.get('dev1')!.launchScopes = [scope];
+    for (const [deviceId,taskId,label] of [['dev2','native-first','Phone A'],['dev1','native-latest','Phone B']] as const) {
+      store.put('device',deviceId,{label});
+      store.put('local-launch',taskId,{...scope,deviceId,taskId,operation:'LAUNCH',state:'OBSERVED'});
+    }
+    const read = () => remote(access,'GET',`${ROOT}/${STORE}/history`,null,null,'projectId=p1&engine=claude&limit=20&q=originTest');
+    expect((await read()).body).toMatchObject({items:[{engine:'claude',id:'s',source:'phone',
+      originDeviceLabel:'Phone A',taskId:'native-latest'}]});
+    devices.get('dev1')!.launchScopes = [];
+    expect(await codeOf(read())).toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  });
+
   it('binds a Windows managed CLI history read to the selected workspace and denies after removal', async () => {
     const { access, devices } = harness(undefined, 'managed-claude-test');
     const device = devices.get('dev1')!;
@@ -1143,6 +1159,17 @@ describe('LocalTaskAccess launches', () => {
     const view = out.body as Record<string, unknown>;
     expect(view.state).toBe('UNKNOWN');
     expect(view.code).toBe('LOCAL_BINDING_MISMATCH');
+  });
+
+  it('shares observed project routes between phones without sharing task grants', () => {
+    const { access, store } = harness();
+    const row = {deviceId:'dev1', operation:'LAUNCH', state:'OBSERVED', backendStoreId:STORE,
+      engineId:'codex-desktop', projectId:'workspace-1234567890', taskId:'native-bound', wire:{sharedSession:true}};
+    store.put('local-launch','a', row);
+    store.put('local-launch','b', {...row, taskId:'native-next'});
+    store.put('local-launch','c', {...row, deviceId:'dev2', engineId:'pi'});
+    store.put('local-launch','d', {...row, state:'ACCEPTED_OWNER_ONLY', engineId:'claude'});
+    expect(access.workspaceHistory()).toEqual({'codex-desktop':['workspace-1234567890'],pi:['workspace-1234567890']});
   });
 
   it('recovers a capacity-stranded shared receipt only at its original revision without another dispatch', async () => {
