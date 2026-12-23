@@ -48,5 +48,9 @@ if [ -n "${MOBILE_ROOT:-}" ]; then
   cp "$HERE/agent-link-files/pubspec.yaml" "$CONTEXT/agent-link-files/"
 fi
 
-docker build --target "$target" -t "$IMAGE" "$CONTEXT"
+mirror=${DEBIAN_MIRROR:-deb.debian.org}
+case "$mirror" in
+  *[!a-zA-Z0-9.-]*) echo 'DEBIAN_MIRROR must be a hostname without credentials or a path' >&2; exit 2 ;;
+esac
+docker build --target "$target" --build-arg "DEBIAN_MIRROR=$mirror" -t "$IMAGE" "$CONTEXT"
 echo "built $IMAGE ($target)"

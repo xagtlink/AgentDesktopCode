@@ -10,9 +10,15 @@
 # Node is pinned to the worker's qualified range (>=24.16 <25).
 FROM node:24-bookworm-slim AS core
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends git ca-certificates curl \
-  && rm -rf /var/lib/apt/lists/*
+# The slim base omits the CA bundle. Use Node's built-in roots only for
+# bootstrapping apt over HTTPS. The Debian archive signing keys stay in force.
+ARG DEBIAN_MIRROR=deb.debian.org
+RUN case "$DEBIAN_MIRROR" in ''|*[!a-zA-Z0-9.-]*) echo 'Expected a Debian mirror hostname' >&2; exit 2;; esac \
+  && node -e 'console.log(require("node:tls").rootCertificates.join("\n"))' > /tmp/apt-roots.pem \
+  && sed -i "s|http://deb.debian.org/|https://$DEBIAN_MIRROR/|g" /etc/apt/sources.list.d/debian.sources \
+  && apt-get -o Acquire::https::CaInfo=/tmp/apt-roots.pem update --error-on=any \
+  && apt-get -o Acquire::https::CaInfo=/tmp/apt-roots.pem install -y --no-install-recommends git ca-certificates curl \
+  && rm /tmp/apt-roots.pem && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
