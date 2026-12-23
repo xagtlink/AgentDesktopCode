@@ -12,7 +12,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // self-signed device cert
+import { request } from 'node:https';
 
 const sha256 = v => createHash('sha256').update(v).digest('hex');
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -33,20 +33,41 @@ if (container) {
   process.exit(2);
 }
 const origin = opt('origin') ?? invite.origin.replace(/^https:\/\/[^:]+/, 'https://127.0.0.1');
-console.log('[verify] invite', invite.inviteId, 'origin', origin);
+const pin = invite.certificateSha256;
+if (!/^[a-f0-9]{64}$/i.test(pin ?? '') || new URL(origin).protocol !== 'https:') {
+  throw Error('Expected an HTTPS invite with a certificate fingerprint');
+}
 
-const call = async (method, path, { token, body, idem } = {}) => {
-  const r = await fetch(origin + path, {
-    method,
+// An invitation pins the self-signed leaf. Do not send the invitation secret,
+// polling token or device credential until this connection has been checked.
+const call = (method, path, { token, body, idem } = {}) => new Promise((resolve, reject) => {
+  const req = request(origin + path, {
+    method, agent: false, rejectUnauthorized: false,
     headers: {
       ...(token ? { authorization: 'Bearer ' + token } : {}),
       ...(body ? { 'content-type': 'application/json' } : {}),
       ...(idem ? { 'idempotency-key': idem } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+  }, response => {
+    const chunks = [];
+    response.on('error', reject);
+    response.on('data', chunk => chunks.push(chunk));
+    response.on('end', () => {
+      try { resolve({ status: response.statusCode, data: JSON.parse(Buffer.concat(chunks).toString()) }); }
+      catch { reject(Error('Non-JSON gateway response')); }
+    });
   });
-  return { status: r.status, data: await r.json().catch(() => ({})) };
-};
+  req.on('error', reject);
+  req.setTimeout(15000, () => req.destroy(Error('Gateway timeout')));
+  req.on('socket', socket => socket.once('secureConnect', () => {
+    const cert = socket.getPeerCertificate()?.raw;
+    if (!cert || sha256(cert) !== pin.toLowerCase()) {
+      req.destroy(Error('Gateway certificate fingerprint mismatch'));
+      return;
+    }
+    req.end(body ? JSON.stringify(body) : undefined);
+  }));
+});
 const assert = (cond, msg) => { if (!cond) { console.error('[verify] FAIL', msg); process.exit(1); } };
 
 // ── pairing request ──
@@ -61,7 +82,7 @@ const pair = await call('POST', '/personal/v1/pairing-requests', {
     pollingSecretHash: sha256(pollSecret),
   },
 });
-assert(pair.status === 202, 'PAIR ' + JSON.stringify(pair.data).slice(0, 400));
+assert(pair.status === 202, 'PAIR ' + pair.status);
 const pairId = pair.data.pairingRequestId ?? pair.data.id;
 console.log('[verify] pairing', pairId, pair.data.state);
 
@@ -73,7 +94,7 @@ for (let i = 0; i < 40 && !deviceToken; i++) {
   const r = await call('POST', `/personal/v1/pairing-requests/${pairId}/redemptions`, {
     token: pollSecret, body: { redemptionId: 'redeem-' + randomUUID() },
   });
-  lastRedeem = `${r.status} ${JSON.stringify(r.data).slice(0, 200)}`;
+  lastRedeem = String(r.status);
   if (r.status === 200) deviceToken = r.data.accessToken ?? r.data.device?.accessToken;
   else await delay(500);
 }
@@ -82,23 +103,23 @@ console.log('[verify] redeemed, device token issued');
 
 // ── scope + launch ──
 const tasks = await call('GET', '/personal/v1/local-tasks', { token: deviceToken });
-assert(tasks.status === 200, 'LOCAL_TASKS ' + JSON.stringify(tasks.data).slice(0, 400));
+assert(tasks.status === 200, 'LOCAL_TASKS ' + tasks.status);
 const scopes = tasks.data.launchScopes ?? [];
 assert(scopes.length > 0, 'NO_LAUNCH_SCOPES');
 const scope = scopes.find(s => ['sage-pi', 'pi'].includes(s.engineId)) ?? scopes[0];
 console.log('[verify] scope', scope.engineId + '@' + scope.projectId, 'store', scope.backendStoreId.slice(0, 12) + '…');
 
 const options = await call('GET', `/personal/v1/local-tasks/${scope.backendStoreId}/options`, { token: deviceToken });
-assert(options.status === 200, 'OPTIONS ' + JSON.stringify(options.data).slice(0, 400));
+assert(options.status === 200, 'OPTIONS ' + options.status);
 const engines = options.data.engines ?? [];
 const engine = engines.find(e => e.engineId === scope.engineId) ?? engines.find(e => ['sage-pi', 'pi'].includes(e.engineId)) ?? engines[0];
-assert(engine, 'ENGINE_MISSING ' + JSON.stringify(engines).slice(0, 300));
+assert(engine, 'ENGINE_MISSING');
 console.log('[verify] engine', engine.engineId, engine.engineVersion ?? '', engine.available !== false ? 'available' : 'UNAVAILABLE');
 
 const preflight = await call('POST', `/personal/v1/local-tasks/${scope.backendStoreId}/task-preflights`, {
   token: deviceToken, body: { projectId: scope.projectId, engineId: engine.engineId },
 });
-assert(preflight.status === 200, 'PREFLIGHT ' + JSON.stringify(preflight.data).slice(0, 400));
+assert(preflight.status === 200, 'PREFLIGHT ' + preflight.status);
 
 const requestKey = 'verify-' + randomUUID();
 const created = await call('POST', `/personal/v1/local-tasks/${scope.backendStoreId}/tasks`, {
@@ -109,23 +130,32 @@ const created = await call('POST', `/personal/v1/local-tasks/${scope.backendStor
     instruction: 'Reply with the marker text only. Do not modify files.',
   },
 });
-assert(created.status === 200, 'LAUNCH ' + JSON.stringify(created.data).slice(0, 400));
+assert(created.status === 200, 'LAUNCH ' + created.status);
 const taskId = created.data.taskId;
 console.log('[verify] task', taskId, 'launched');
 
-let detail;
-const deadline = Date.now() + 120000;
-while (Date.now() < deadline) {
-  const r = await call('GET', `/personal/v1/local-tasks/${scope.backendStoreId}/tasks/${taskId}`, { token: deviceToken });
-  assert(r.status === 200, 'READ ' + JSON.stringify(r.data).slice(0, 300));
-  detail = r.data;
-  if (['SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'REJECTED', 'UNKNOWN'].includes(detail.state)) break;
-  await delay(500);
+// A newly launched turn may briefly be UNKNOWN. Pi need not expose a
+// nativeTurnId, so also check its command and segment before accepting a
+// terminal state. Never accept the previous turn's success after a follow-up.
+async function completedTurn(previous) {
+  const route = `/personal/v1/local-tasks/${scope.backendStoreId}/tasks/${taskId}`;
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    const { status, data } = await call('GET', route, { token: deviceToken });
+    assert(status === 200, 'READ ' + status);
+    const changed = !previous || ['currentCommandId', 'nativeTurnId', 'segmentId'].some(
+      key => data[key] != null && data[key] !== previous[key]);
+    if (changed && ['SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'REJECTED'].includes(data.state)) {
+      assert(data.state === 'SUCCEEDED', 'TERMINAL ' + data.state);
+      const output = await call('GET', route + '/output', { token: deviceToken });
+      assert(output.status === 200 && String(output.data?.text ?? '').trim(), 'MISSING_OUTPUT');
+      return data;
+    }
+    await delay(500);
+  }
+  throw Error(previous ? 'FOLLOW_UP_TIMEOUT' : 'TASK_TIMEOUT');
 }
-assert(detail.state === 'SUCCEEDED', 'TERMINAL ' + JSON.stringify({ state: detail.state, reasonCode: detail.reasonCode }));
-
-const output = await call('GET', `/personal/v1/local-tasks/${scope.backendStoreId}/tasks/${taskId}/output`, { token: deviceToken });
-console.log('[verify] output', JSON.stringify((output.data?.text ?? output.data ?? '').toString().slice(0, 120)));
+const detail = await completedTurn();
 
 // ── follow-up on the quiesced task (exercises the completedSessionSeal →
 // session-reopen path: on Linux this rides the OWNED_PROCESS_GROUP stop proof) ──
@@ -141,18 +171,9 @@ if (caps.followUp === true) {
     token: deviceToken, idem: followKey,
     body: { requestKey: followKey, kind: 'NATIVE_FOLLOW_UP', content: 'Reply with the marker text only.', ...pins },
   });
-  assert(follow.status < 300, 'FOLLOW_UP ' + JSON.stringify(follow.data).slice(0, 400));
-  const deadline2 = Date.now() + 120000;
-  let d2;
-  while (Date.now() < deadline2) {
-    const r = await call('GET', `/personal/v1/local-tasks/${scope.backendStoreId}/tasks/${taskId}`, { token: deviceToken });
-    assert(r.status === 200, 'READ2 ' + JSON.stringify(r.data).slice(0, 300));
-    d2 = r.data;
-    if (['SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(d2.state) && d2.nativeTurnId !== facts.nativeTurnId) break;
-    await delay(500);
-  }
-  const out2 = await call('GET', `/personal/v1/local-tasks/${scope.backendStoreId}/tasks/${taskId}/output`, { token: deviceToken });
-  console.log('[verify] follow-up state', d2?.state, 'output', JSON.stringify((out2.data?.text ?? out2.data ?? '').toString().slice(0, 120)));
+  assert(follow.status < 300, 'FOLLOW_UP ' + follow.status);
+  const next = await completedTurn(detail);
+  console.log('[verify] follow-up state', next.state);
 } else {
   console.log('[verify] followUp capability absent — skipped (caps:', JSON.stringify(caps).slice(0, 200) + ')');
 }

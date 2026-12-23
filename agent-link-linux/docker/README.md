@@ -23,7 +23,7 @@ selects `with-files`. The temporary build context is removed on exit.
 ## Local verification (fixture model, no real key)
 
 ```sh
-docker run -d --name sage-pi -p 8443:8443 -e FIXTURE_MODEL=1 \
+docker run -d --name sage-pi -p 127.0.0.1:8443:8443 -e FIXTURE_MODEL=1 \
   -v sage-pi-data:/data sage-pi-link:latest
 CONTAINER=sage-pi node agent-link-linux/docker/verify.mjs
 ```
