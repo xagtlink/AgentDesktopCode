@@ -20,6 +20,11 @@ optional Dart worker, explicitly supply `MOBILE_ROOT` pointing at a compatible
 source tree containing `bin/agent_link_files.dart` and `lib/member/`. This
 selects `with-files`. The temporary build context is removed on exit.
 
+The build downloads signed Debian packages over HTTPS from `deb.debian.org`.
+If that host is unavailable, set `DEBIAN_MIRROR` to a trusted mirror hostname
+serving both `/debian` and `/debian-security`. Omit the scheme, path and
+credentials. Debian archive signature verification remains enabled.
+
 ## Local verification (fixture model, no real key)
 
 ```sh
