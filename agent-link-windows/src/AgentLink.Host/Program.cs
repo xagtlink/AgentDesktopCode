@@ -231,7 +231,7 @@ internal sealed partial class LinkHost : IDisposable
         if (Environment.GetEnvironmentVariable("NODE_EXTRA_CA_CERTS") is { Length: > 0 } caFile)
             variables["NODE_EXTRA_CA_CERTS"] = caFile;
         bundledPi.OwnerPort = chosen.Owner;
-        variables["DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE"] = @"D:\project\env\env.properties";
+        variables["DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE"] = ChatGptCredentials.NoticeFile();
         if (fileService.Installed && Environment.ProcessPath is { } hostExecutable)
         {
             variables["SAGE_LINK_FILE_SOCKET"] = taskFiles.PipePath;
@@ -1054,7 +1054,7 @@ internal sealed partial class LinkHost : IDisposable
                         addArgs["project"]?.GetValue<string>() is { Length: > 0 } project ? project
                             : throw new IOException("缺少工作区目录"),
                         addArgs["model"]?.GetValue<string>(),
-                        addArgs["skipPermissions"]?.GetValue<bool>() ?? true,
+                        addArgs["skipPermissions"]?.GetValue<bool>() ?? ManagedAgent.DefaultSkipPermissions(engine),
                         addArgs["enabled"]?.GetValue<bool>() ?? true);
                     // Spawn happens on the next refresh tick — a 12s startup probe
                     // would outlast this pipe's 8s deadline; the entry shows 启动中.

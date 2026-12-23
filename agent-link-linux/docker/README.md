@@ -13,14 +13,17 @@ launch scope — sessions keep running while the member's PC is off.
 sh agent-link-linux/docker/build-image.sh
 ```
 
-`build-image.sh` stages `device-gateway/dist/device-gateway.mjs` +
-`AgentWorkersCode/pi/{package.json,package-lock.json,dist}` +
-`supervisor.mjs` into `docker/context/` and runs `docker build`.
+The default `core` target uses only the gateway and Pi builds from these
+two repositories. It does not advertise a file-transfer worker. Set
+`WORKERS_ROOT` if the Workers checkout is not adjacent. To include the
+optional Dart worker, explicitly supply `MOBILE_ROOT` pointing at a compatible
+source tree containing `bin/agent_link_files.dart` and `lib/member/`. This
+selects `with-files`. The temporary build context is removed on exit.
 
 ## Local verification (fixture model, no real key)
 
 ```sh
-docker run -d --name sage-pi -p 8443:8443 -e FIXTURE_MODEL=1 \
+docker run -d --name sage-pi -p 127.0.0.1:8443:8443 -e FIXTURE_MODEL=1 \
   -v sage-pi-data:/data sage-pi-link:latest
 CONTAINER=sage-pi node agent-link-linux/docker/verify.mjs
 ```
@@ -37,7 +40,7 @@ docker run -d --name sage-pi --restart unless-stopped \
   -e DEVICE_GATEWAY_ORIGIN=https://<vps-ip-or-dns>:8443 \
   -e MODEL_BASE_URL=<openai-compatible endpoint> \
   -e MODEL_API_KEY=<member model-pool key> \
-  -e MODEL_DEFAULT_MODEL=<model id> \
+  -e MODEL_NAME=<model id> \
   sage-pi-link:latest
 docker exec sage-pi cat /data/invite.json
 ```
@@ -57,7 +60,7 @@ docker exec sage-pi cat /data/invite.json
 ## Member-hosted cloud sessions
 
 Use a dedicated instance and private persistent volume per member. Start the
-image with `DEVICE_GATEWAY_HOSTED_PI=1` and a `MODEL_DEFAULT_MODEL` present
+image with `DEVICE_GATEWAY_HOSTED_PI=1` and a `MODEL_NAME` present
 in the membership service rate card. Leave `MODEL_BASE_URL`, `MODEL_API_KEY`
 and `FIXTURE_MODEL` unset in this mode. The gateway supplies a loopback model
 endpoint to Pi. Only the membership service holds the upstream credential
@@ -90,7 +93,7 @@ profile uses its own configured provider and remains available.
 | `GATEWAY_PORT` | `8443` | phone listener port inside the container |
 | `DEVICE_GATEWAY_PROFILE` | unset | Set `LOCAL_CLI` for local owner-managed scheduling. Per-device schedule grants are still required. |
 | `PI_EXTRA_MODEL_NAMES` | empty | Up to 16 comma-separated additional model names on the same local provider. Hosted and fixture modes reject this option. |
-| `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_DEFAULT_MODEL` | — | worker model pool binding |
+| `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_NAME` | — | worker model pool binding |
 | `PI_PROJECT_ID` | `pi-workspace` | launch-scope project id |
 | `INVITE_ACTIONS` | `OBSERVE,CONTROL,INTERACT,LAUNCH` | granted phone actions |
 | `INVITE_REFRESH_HOURS` | `23` | re-mint invite when file is older |

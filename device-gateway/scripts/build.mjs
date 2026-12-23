@@ -1,40 +1,58 @@
-// Standalone bundles for the device gateway entries. Output mirrors the
-// management-server packaging style: one ESM file, node builtins external.
+// Standalone ESM bundles. Keep notices with each file so selective installs
+// (e.g. a gateway without the MCP probe) retain the applicable licenses.
 import { build } from 'esbuild';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const shared = {
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node24',
-  external: ['node:*'],
-  banner: { js: '// Built by apps/device-gateway/scripts/build.mjs — do not edit.' },
-};
-const scheduleNotices = ['@js-temporal/polyfill', 'jsbi'].map(pkg =>
-  pkg + '\n' + readFileSync(resolve(root, 'node_modules', pkg, 'LICENSE'), 'utf8').trim()
-).join('\n\n').split('\n').map(line => '// ' + line).join('\n');
-await build({
-  ...shared,
-  banner: { js: shared.banner.js + '\n' + scheduleNotices },
-  entryPoints: [resolve(root, 'src/gateway-main.ts')],
-  outfile: resolve(root, 'dist/device-gateway.mjs'),
-});
-await build({
-  ...shared,
-  // The Link packager supplies the profile location, never the file contents.
-  define: process.env.LINK_PROFILE_FILE
+
+function notices(inputs) {
+  const entries = new Map([['AgentDesktopCode', readFileSync(resolve(root, '../LICENSE'), 'utf8')]]);
+  // esbuild uses forward slashes, including for pnpm's nested node_modules.
+  for (const [file, { bytesInOutput }] of Object.entries(inputs)) {
+    if (!bytesInOutput) continue;
+    const match = file.match(/^(.*\bnode_modules\/(?:@[^/]+\/)?[^/]+)\//);
+    if (!match) continue;
+    const dir = resolve(root, match[1]);
+    const { name, version } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const id = name + '@' + version;
+    if (entries.has(id)) continue;
+    const files = readdirSync(dir).filter(f => /^(licen[cs]e|copying|notice)([.-].*)?$/i.test(f)).sort();
+    if (!files.length) throw Error('Missing license for bundled dependency ' + id);
+    entries.set(id, files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n'));
+  }
+  return [...entries].map(([name, body]) => name + '\n' + body.trim())
+    .join('\n\n').split(/\r?\n/).map(line => '// ' + line).join('\n');
+}
+
+async function bundle(entry, target, options = {}) {
+  const result = await build({
+    absWorkingDir: root,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    external: ['node:*'],
+    entryPoints: ['src/' + entry + '.ts'],
+    outfile: 'dist/' + target + '.mjs',
+    write: false,
+    metafile: true,
+    ...options,
+  });
+  const file = result.outputFiles[0];
+  const license = notices(Object.values(result.metafile.outputs)[0].inputs);
+  mkdirSync(dirname(file.path), { recursive: true });
+  writeFileSync(file.path, file.text + '\n' + license + '\n');
+}
+
+await bundle('gateway-main', 'device-gateway');
+await bundle('xagt-mcp-main', 'xagt-collab-mcp', {
+  // Only the Mac packager embeds a default path. Windows resolves it per user.
+  define: process.platform === 'darwin' && process.env.LINK_PROFILE_FILE
     ? { 'process.env.LINK_PROFILE_FILE': JSON.stringify(process.env.LINK_PROFILE_FILE) }
     : {},
-  entryPoints: [resolve(root, 'src/xagt-mcp-main.ts')],
-  outfile: resolve(root, 'dist/xagt-collab-mcp.mjs'),
 });
-await build({
-  ...shared,
-  banner: { js: shared.banner.js + '\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
-  entryPoints: [resolve(root, 'src/mcp-probe.ts')],
-  outfile: resolve(root, 'dist/mcp-probe.mjs'),
+await bundle('mcp-probe', 'mcp-probe', {
+  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
 });

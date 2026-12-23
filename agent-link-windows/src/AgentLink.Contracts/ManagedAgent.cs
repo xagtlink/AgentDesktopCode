@@ -26,4 +26,10 @@ public sealed record ManagedAgent(
     /// own login/config; null = auto (cc when attached).</summary>
     string? Provider,
     bool CcAvailable = false,
-    string? BackendStoreId = null);
+    string? BackendStoreId = null)
+{
+    // Keep existing registration defaults for other engines.
+    public static bool DefaultSkipPermissions(string? engine) =>
+        !string.IsNullOrWhiteSpace(engine) &&
+        !engine.Trim().StartsWith("claude", StringComparison.OrdinalIgnoreCase);
+}

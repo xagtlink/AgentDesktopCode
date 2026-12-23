@@ -29,4 +29,4 @@ if (r.status !== 201) {
   process.exit(1);
 }
 writeFileSync(dataDir + '/invite.json', JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-console.log(data.inviteId, '→', dataDir + '/invite.json', 'code', data.pairingCode);
+console.log(data.inviteId, '→', dataDir + '/invite.json');

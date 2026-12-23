@@ -54,10 +54,10 @@ Service；它不会因为 attach 失败而偷偷启动第二个 Service。`OWNED
 
 ## 快速启动
 
-在 BusinessAgentCode 根目录已有 Service 和有效 bearer token 时：
+已有可连接的 Service 和有效 bearer token 时，从仓库根目录执行以下命令。
 
 ```powershell
-Set-Location D:\project\codex-workspace\BusinessAgentCode\apps\codeagent-desktop
+Set-Location codeagent-desktop
 .\start-with-service.ps1 -CheckOnly
 .\start-with-service.ps1 -Build
 ```

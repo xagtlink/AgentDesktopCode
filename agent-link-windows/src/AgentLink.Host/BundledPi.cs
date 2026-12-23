@@ -134,6 +134,7 @@ internal sealed class BundledPi(string installRoot)
         var serve = Command(node, Path.Combine(archiveRoot, "parent-life.mjs"), main, "serve", "--state", state);
         serve.Environment["MODEL_BASE_URL"] = model.Endpoint;
         serve.Environment["MODEL_API_KEY"] = model.Key;
+        serve.Environment["MODEL_NAME"] = model.Model;
         serve.Environment["MODEL_DEFAULT_MODEL"] = model.Model;
         serve.Environment["SAGE_PI_MODEL_SOURCE"] = model.Mode;
         if (!string.IsNullOrEmpty(model.Session)) serve.Environment["LLM_HEADER_x_opencode_session"] = model.Session;

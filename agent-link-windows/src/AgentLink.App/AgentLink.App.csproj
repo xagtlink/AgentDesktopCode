@@ -15,6 +15,6 @@
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <ProjectReference Include="../AgentLink.Contracts/AgentLink.Contracts.csproj" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>

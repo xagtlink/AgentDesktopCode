@@ -21,7 +21,7 @@
 //   MODEL_BASE_URL               OpenAI-compatible base URL (required unless
 //                                FIXTURE_MODEL=1)
 //   MODEL_API_KEY                model credential
-//   MODEL_DEFAULT_MODEL          default model id
+//   MODEL_NAME          default model id
 //   GATEWAY_PORT                 phone listener port, default 8443
 //   DEVICE_GATEWAY_ORIGIN        public https origin baked into invitations
 //                                and the TLS SAN list, e.g. https://1.2.3.4:8443.
@@ -41,7 +41,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // phone listener is self-signed
+
 
 const dataDir = process.env.DATA_DIR ?? '/data';
 const projectId = process.env.PI_PROJECT_ID ?? 'pi-workspace';
@@ -75,11 +75,11 @@ const ownerClient = loadOrMint('owner-client-token', 24);
 
 // ── fixture model (verification only) ────────────────────────────────────────
 let modelBase = process.env.MODEL_BASE_URL;
-let modelName = process.env.MODEL_DEFAULT_MODEL;
+let modelName = process.env.MODEL_NAME ?? process.env.MODEL_DEFAULT_MODEL;
 let modelKey = process.env.MODEL_API_KEY;
 if (hostedPi) {
   if (fixtureModel || modelBase || modelKey) {
-    console.error('[supervisor] hosted Pi uses the enrolled member model pool; set MODEL_DEFAULT_MODEL only');
+    console.error('[supervisor] hosted Pi uses the enrolled member model pool; set MODEL_NAME only');
     process.exit(2);
   }
   modelBase = `http://127.0.0.1:${hostedModelPort}/v1`;
@@ -130,7 +130,7 @@ if (hostedPi) {
   log(`fixture model ${modelBase}`);
 }
 if (!modelBase || !modelName || (hostedPi && !modelKey)) {
-  console.error('[supervisor] MODEL_BASE_URL and MODEL_DEFAULT_MODEL are required (or set FIXTURE_MODEL=1)');
+  console.error('[supervisor] MODEL_BASE_URL and MODEL_NAME are required (or set FIXTURE_MODEL=1)');
   process.exit(2);
 }
 
@@ -178,6 +178,7 @@ const workerEnv = {
   WORKER_LOCAL_TOKEN: workerToken,
   MODEL_BASE_URL: modelBase,
   MODEL_API_KEY: modelKey ?? '',
+  MODEL_NAME: modelName,
   MODEL_DEFAULT_MODEL: modelName,
   PI_MODELS: JSON.stringify([...new Set(extraModels)].map(name => ({name}))),
 };
@@ -214,8 +215,8 @@ let piStore = null;
   }
   if (!piOrigin) { console.error('[supervisor] pi ready timeout'); process.exit(1); }
 }
-piStore = (await (await fetch(piOrigin + '/local/v1/identity', { headers: { authorization: 'Bearer ' + workerToken } })).json()).storeId;
 if (piOrigin !== `http://127.0.0.1:${piPort}`) { console.error(`[supervisor] pi announced unexpected origin ${piOrigin}`); process.exit(1); }
+piStore = (await (await fetch(piOrigin + '/local/v1/identity', { redirect: 'error', headers: { authorization: 'Bearer ' + workerToken } })).json()).storeId;
 log(`pi ready ${piOrigin} store=${piStore}`);
 
 // ── device-gateway ───────────────────────────────────────────────────────────
@@ -245,15 +246,14 @@ const gateway = spawnLogged('gateway', 'node', ['/app/device-gateway.mjs'], {
     ...(process.env.SAGE_PI_CLOUD_DEV === '1' ? { SAGE_PI_CLOUD_DEV: '1' } : {}),
     DEVICE_GATEWAY_HOSTED_MODEL_KEY: modelKey,
     DEVICE_GATEWAY_HOSTED_MODEL_PORT: String(hostedModelPort),
-    // Loopback file lane: the compiled Dart worker does member-side E2E,
-    // the gateway dispatches capability-keyed list/receive/send for the
-    // embedded sage-link MCP bridge.
-    SAGE_LINK_FILE_WORKER: '/app/agent-link-files',
-    SAGE_LINK_FILE_DISPATCH_KEY: loadOrMint('link-file-dispatch'),
-    SAGE_LINK_FILE_PORT: String(hostedFilePort),
-    SAGE_LINK_FILE_WORKSPACE_ROOT: join(piState, 'workspaces'),
-    AGENT_LINK_FILES_STATE: join(dataDir, 'link-files'),
-    AGENT_LINK_FILES_NAME: 'Sage Pi',
+    ...(existsSync('/app/agent-link-files') ? {
+      SAGE_LINK_FILE_WORKER: '/app/agent-link-files',
+      SAGE_LINK_FILE_DISPATCH_KEY: loadOrMint('link-file-dispatch'),
+      SAGE_LINK_FILE_PORT: String(hostedFilePort),
+      SAGE_LINK_FILE_WORKSPACE_ROOT: join(piState, 'workspaces'),
+      AGENT_LINK_FILES_STATE: join(dataDir, 'link-files'),
+      AGENT_LINK_FILES_NAME: 'Sage Pi',
+    } : {}),
     ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
   } : process.env.DEVICE_GATEWAY_PROFILE === 'LOCAL_CLI'
     ? { DEVICE_GATEWAY_PROFILE: 'LOCAL_CLI' }
@@ -307,7 +307,7 @@ const mintInvite = async () => {
     return false;
   }
   writeFileSync(inviteFile, JSON.stringify(invite.data, null, 2) + '\n', { mode: 0o600 });
-  log(`invitation ${invite.data.inviteId} → ${inviteFile} (pairing code ${invite.data.pairingCode})`);
+  log(`invitation saved to ${inviteFile}`);
   return true;
 };
 const inviteAge = () => { try { return Date.now() - statSync(inviteFile).mtimeMs; } catch { return Infinity; } };

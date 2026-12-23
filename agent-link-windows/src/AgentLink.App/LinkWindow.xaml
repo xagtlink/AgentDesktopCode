@@ -210,7 +210,7 @@
                                 <TextBox x:Name="RegisterModel" VerticalAlignment="Center"/>
                             </DockPanel>
                             <CheckBox x:Name="RegisterSkip" Content="免审批执行（任务不再逐条确认工具调用）"
-                                      IsChecked="True" Margin="0,0,0,8"/>
+                                      IsChecked="False" Margin="0,0,0,8"/>
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="RegisterSubmit" Content="注册" Style="{StaticResource PrimaryButton}"
                                         Click="RegisterSubmit_Click" Padding="16,4" MinHeight="30"/>
