@@ -77,36 +77,40 @@ public partial class MainWindow
         catch (Exception error) when (IsUnavailable(error)) { if (version == pageVersion) hint.Text = "暂时无法读取设备，请刷新重试。"; }
     }
 
-    private Task<string>? accountReading;
-
-    private async Task RenderUsageAsync(int version)
+    private async Task RenderUsageAsync(int version, bool force)
     {
         var refresh = LibraryButton("刷新", () => _ = RenderAsync(force: true));
         var body = SetPage("Agent 账户用量", "查看本机登录的 Agent 账户套餐、剩余额度和重置时间。", refresh);
         var hint = Text("正在查询账户额度…", 13, "LinkSecondary");
         body.Children.Add(hint);
         refresh.IsEnabled = false;
-        var reading = accountReading ??= NativeSessions.ReadNodeAsync(Path.Combine("components", "gateway", "device-gateway.mjs"),
-            TimeSpan.FromSeconds(45), "--account-usage");
         try
         {
-            var result = JsonNode.Parse(await reading);
+            var ok = await AgentQuotaStore.RefreshAsync(force);
             if (version != pageVersion) return;
-            if (result?["reports"] is not JsonArray reports) throw new IOException();
+            if (!ok || AgentQuotaStore.Reports is not JsonArray reports)
+            {
+                hint.Text = AgentQuotaStore.LastError ?? "暂时无法查询账户额度，请刷新重试。";
+                return;
+            }
             body.Children.Remove(hint);
-            if (reports.Count == 0) body.Children.Add(SectionLabel("尚未读取到 Codex 或 Claude 订阅账户，请在对应 Agent 登录后刷新。"));
+            if (reports.Count == 0) body.Children.Add(SectionLabel("尚未读取到 Codex、Claude 或 Grok 订阅账户，请在对应 Agent 登录后刷新。"));
             foreach (var entry in reports.OfType<JsonObject>())
             {
                 var provider = ToText(entry["sourceLabel"]) ?? "Agent";
                 var report = entry["report"];
                 var name = ToText(entry["account"]?["label"]);
                 var plan = ToText(report?["planLabel"]);
-                body.Children.Add(SettingsRow(provider, name ?? "本机登录账户", Badge(provider == "Claude" ? "claude-desktop" : "codex-desktop", 28),
+                var source = ToText(entry["sourceId"]);
+                body.Children.Add(SettingsRow(provider, name ?? "本机登录账户",
+                    Badge(source is null ? "codex-desktop" : AgentQuotaStore.Source(source), 28),
                     string.IsNullOrEmpty(plan) ? null : Text(plan.ToUpperInvariant() + " 套餐", 13, "LinkLibraryAccent")));
                 if (ToText(report?["status"]) != "available")
                 {
                     var reason = ToText(report?["problem"]?["kind"]);
-                    body.Children.Add(SectionLabel(reason is "expired" or "rejected" ? "登录已过期或无法读取额度，请在 " + provider + " 中确认账号后刷新。" : "暂时无法取得账户额度，请稍后刷新。"));
+                    body.Children.Add(SectionLabel(reason is "expired" or "rejected"
+                        ? "登录已过期或授权被拒绝，请在 " + provider + " 中确认账号后刷新。"
+                        : "暂时无法取得账户额度，请稍后刷新。"));
                     continue;
                 }
                 var windows = report?["windows"] as JsonArray;
@@ -116,7 +120,7 @@ public partial class MainWindow
                     var label = ToText(limit["id"]) switch { "weekly" or "seven_day" => "每周限额", "five_hour" => "5 小时限额", _ => ToText(limit["label"]) ?? "账户限额" };
                     var left = limit["remainingPct"]?.GetValue<double>();
                     var row = new DockPanel { Margin = new(3, 12, 3, 4) };
-                    var amount = Text(left is null ? "未提供" : $"剩余 {left:0.#}%", 14);
+                    var amount = Text(left is null ? "未提供" : $"剩余 {left:0.#}%", 14, left is < 15 ? "LinkWarn" : "LinkText");
                     DockPanel.SetDock(amount, Dock.Right);
                     row.Children.Add(amount);
                     row.Children.Add(Text(label, 14));
@@ -124,7 +128,7 @@ public partial class MainWindow
                     if (left is not null)
                     {
                         var bar = new ProgressBar { Value = Math.Clamp(left.Value, 0, 100), Height = 4, BorderThickness = new(0), Margin = new(3, 1, 3, 2) };
-                        bar.SetResourceReference(ForegroundProperty, "LinkLibraryAccent");
+                        bar.SetResourceReference(ForegroundProperty, left.Value < 15 ? "LinkWarn" : "LinkQuota");
                         bar.SetResourceReference(BackgroundProperty, "LinkSubtle");
                         body.Children.Add(bar);
                     }
@@ -140,11 +144,7 @@ public partial class MainWindow
         {
             if (version == pageVersion) hint.Text = "暂时无法查询账户额度，请刷新重试。";
         }
-        finally
-        {
-            if (ReferenceEquals(accountReading, reading)) accountReading = null;
-            refresh.IsEnabled = true;
-        }
+        finally { refresh.IsEnabled = true; }
     }
 }
 

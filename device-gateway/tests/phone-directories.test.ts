@@ -103,6 +103,23 @@ describe('per-phone directory delegation',()=>{
       expect(workspaceAllowed('phone','store','ordinary','codex')).toBe(true);
     }
   });
+  it('authorizes Windows array organize routes only from prepared pairs',()=>{
+    const file=process.env.DEVICE_GATEWAY_PHONE_GROUPS!;
+    const project='workspace-'+createHash('sha256').update('codex\0'+path).digest('hex').slice(0,10);
+    const group={group:'g',name:'Mixed',operation:'organize',requestId:'one',paths:[path],engines:[],
+      delegated:true,prepared:{[path]:['codex']},device:'phone'};
+    writeFileSync(policy,JSON.stringify({phone:[{path,engines:[],queryOnly:true,exclude:[],create:false,system:false}]}));
+    writeFileSync(file,JSON.stringify({restricted:[project],groups:[group]}));
+    expect(workspaceAllowed('phone','store',project,'codex')).toBe(true);
+    expect(workspaceAllowed('phone','store',project,'claude')).toBe(false);
+    expect(workspaceAllowed('other','store',project,'codex')).toBe(false);
+    writeFileSync(file,JSON.stringify({restricted:[project],groups:[{...group,prepared:{}}]}));
+    expect(workspaceAllowed('phone','store',project,'codex')).toBe(false);
+    writeFileSync(file,JSON.stringify({restricted:[project],groups:[{...group,delegated:false}]}));
+    expect(workspaceAllowed('phone','store',project,'codex')).toBe(false);
+    writeFileSync(file,JSON.stringify({restricted:[project],groups:[{...group,device:'other'}]}));
+    expect(workspaceAllowed('phone','store',project,'codex')).toBe(false);
+  });
   it('does not apply an older catalog while a replacement group syncs',()=>{
     const key={},request={operation:'save',paths:[path],engines:['codex'],group:'group',name:'group',requestId:'new'};
     const row=workspacePhone(key,'phone',request);

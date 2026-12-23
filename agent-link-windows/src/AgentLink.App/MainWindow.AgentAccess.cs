@@ -100,7 +100,7 @@ public partial class MainWindow
             grid.Children.Add(titles);
             var clients = AccessClients.Concat(paired.SelectMany(p => p.Engines).Select(g => g.EngineId).Concat(managed.Select(a => a.Engine))
                 .Distinct().Except(AccessClients.Select(c => c.Id)).Order()
-                .Select(id => new AccessClient(id, TrayMenuModel.ManagedEngineName(id), "Worker", false)));
+                .Select(id => new AccessClient(id, EngineCatalog.Name(id), "Worker", false)));
             string? previousBrand = null;
             foreach (var client in clients)
             {

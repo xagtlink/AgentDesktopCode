@@ -7,9 +7,11 @@ internal static class DeviceScopeSync
 {
     internal static IEnumerable<(string DeviceId, object Body)> Changes(IReadOnlySet<LaunchScope> selected,
         IReadOnlySet<LaunchScope> available, JsonArray? devices,
-        Func<string, IEnumerable<LaunchScope>>? privateScopes = null)
+        Func<string, IEnumerable<LaunchScope>>? privateScopes = null,
+        IReadOnlySet<string>? restricted = null)
     {
         if (devices is null) yield break;
+        var blocked = restricted ?? new HashSet<string>();
 
         foreach (var device in devices.OfType<JsonObject>())
         {
@@ -17,8 +19,8 @@ internal static class DeviceScopeSync
                 Text(device, "grantRevision") is not { } revision || device["resources"] is not JsonArray resources ||
                 device["actions"] is not JsonArray currentActions) continue;
             var existing = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
-            var wanted = selected.Where(available.Contains).ToHashSet();
-            wanted.UnionWith(existing.Where(selected.Contains));
+            var wanted = selected.Where(scope => available.Contains(scope) && !blocked.Contains(scope.ProjectId)).ToHashSet();
+            wanted.UnionWith(existing.Where(scope => selected.Contains(scope) && !blocked.Contains(scope.ProjectId)));
             if (privateScopes != null)
                 wanted.UnionWith(privateScopes(id).Where(scope => available.Contains(scope) || existing.Contains(scope)));
             var actions = currentActions.Select(value => value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);

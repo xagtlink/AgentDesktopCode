@@ -58,6 +58,7 @@ internal sealed class McpPage : ScrollViewer
         notice.TextWrapping = TextWrapping.Wrap;
         notice.Margin = new(0, 10, 0, 0);
         page.Children.Add(notice);
+        page.Children.Add(new ChatGptPanel());
         target.SelectionChanged += async (_, _) =>
         {
             transport.SelectedIndex = target.SelectedIndex == 2 ? 1 : 0;

@@ -3,6 +3,9 @@
     <OutputType>WinExe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AgentLink.Contracts.Smoke" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../AgentLink.Contracts/AgentLink.Contracts.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.0" />

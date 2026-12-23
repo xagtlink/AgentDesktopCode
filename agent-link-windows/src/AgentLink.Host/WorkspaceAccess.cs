@@ -17,7 +17,7 @@ internal sealed class WorkspaceAccess
 
     internal void AddFolder(string engine, string directory)
     {
-        if (engine is not ("claude" or "codex" or "opencode" or "devin" or "codex-desktop" or "claude-desktop"))
+        if (!ManagedAgents.IsDelegatedEngine(engine) && engine is not ("opencode" or "devin"))
             throw new IOException("请选择工作区所属的 Agent。");
         if (!Path.IsPathFullyQualified(directory)) throw new IOException("请选择本机目录。");
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));

@@ -40,4 +40,27 @@ describe('workspace groups',()=>{
      expect(()=>workspacePhone({},'d',{...body,...change})).toThrow();
    }
  });
+ it('requires a prepared catalog before acknowledging an on-demand prepare',()=>{
+   const key={}, device='phone', path='/tmp/on-demand';
+   const organize={operation:'organize',group:'g',requestId:'organize-1',name:'Demo',paths:[path],engines:[]};
+   expect(()=>workspacePhone(key,device,organize)).toThrow();
+   workspaceOwner(key,{catalogs:{},onDemand:true});
+   const first=workspacePhone(key,device,organize);
+   expect(first).toMatchObject({state:'PENDING'});
+   workspaceOwner(key,{device,id:'id' in first?first.id:'',state:'SYNCING'});
+   const organizeRow={...organize,delegated:true,ready:true,operation:'organize'};
+   workspaceOwner(key,{onDemand:true,synced:true,catalogs:{[device]:[organizeRow]}});
+   expect(workspacePhone(key,device)).toMatchObject({state:'APPLIED'});
+
+   const prepare={operation:'prepare',group:'g',requestId:'prepare-1',name:'Demo',paths:[path],engines:['codex']};
+   expect(()=>workspacePhone(key,'other',prepare)).toThrow();
+   const second=workspacePhone(key,device,prepare);
+   workspaceOwner(key,{device,id:'id' in second?second.id:'',state:'SYNCING'});
+   workspaceOwner(key,{onDemand:true,synced:true,catalogs:{[device]:[{...organizeRow,requestId:'prepare-1',preparedReady:false}]}});
+   expect(workspacePhone(key,device)).toMatchObject({state:'SYNCING'});
+   workspaceOwner(key,{onDemand:true,synced:true,catalogs:{[device]:[{...organizeRow,requestId:'organize-1',preparedReady:true}]}});
+   expect(workspacePhone(key,device)).toMatchObject({state:'SYNCING'});
+   workspaceOwner(key,{onDemand:true,synced:true,catalogs:{[device]:[{...organizeRow,requestId:'prepare-1',preparedReady:true}]}});
+   expect(workspacePhone(key,device)).toMatchObject({state:'APPLIED'});
+ });
 });

@@ -15,7 +15,7 @@ public sealed record LinkStatus(bool Ready, string Message, string Computer, str
     bool PairingApprovalRequired = false, bool AcsSessionCreate = false, bool LocalSchedules = false,
     string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null,
     bool MemberEmailPending = false, bool? MemberAvailable = null, bool MemberWorking = false,
-    string? MemberId = null, DateTimeOffset? MemberResendAt = null);
+    string? MemberId = null, DateTimeOffset? MemberResendAt = null, string[]? DirectoryRequests = null);
 
 public static class LinkProtocol
 {
@@ -49,10 +49,14 @@ public static class LinkProtocol
     }
 
     public static async Task<LinkReply> CallAsync(LinkRequest request, CancellationToken cancellation = default)
-        => await CallPipeAsync(Pipe, request, TimeSpan.FromSeconds(IsScheduleTransfer(request.Operation) ? 65 : 10),
+        => await CallPipeAsync(Pipe, request, TimeSpan.FromSeconds(IsExtended(request.Operation) ? 65 : 10),
             cancellation);
 
     public static bool IsScheduleTransfer(string operation) => operation is "scheduleTransferDirectory" or "transferSchedule";
+
+    private static bool IsExtended(string operation) =>
+        IsScheduleTransfer(operation) || operation is "accountUsage" or "relayMeasure" ||
+        operation.StartsWith("chatGpt", StringComparison.Ordinal);
 
     public static async Task<LinkReply> CallFilesAsync(LinkRequest request, CancellationToken cancellation = default)
         => await CallPipeAsync(FilePipe, request, TimeSpan.FromMinutes(30), cancellation);

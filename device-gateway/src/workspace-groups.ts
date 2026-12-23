@@ -145,9 +145,9 @@ export function workspaceAllowed(device:string, backend:string, project:string, 
     const groups=windows ? book.groups : book.groups[device] ?? [];
     return groups.some((group:Record<string,unknown>)=>{
       if (!Array.isArray(group.paths) || !Array.isArray(group.engines)) return false;
-      if (!windows && group.operation==='organize') {
+      if (group.operation==='organize') {
         const prepared=group.prepared;
-        if (group.delegated!==true || !isRecord(prepared)) return false;
+        if (group.delegated!==true || !isRecord(prepared) || (windows && group.device!==device)) return false;
         return group.paths.some(path=>typeof path==='string' && Array.isArray(prepared[path]) &&
           prepared[path].includes(engine) &&
           'workspace-'+createHash('sha256').update(engine+'\0'+path).digest('hex').slice(0,10)===project &&

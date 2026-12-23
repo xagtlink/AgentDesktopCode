@@ -31,6 +31,7 @@ internal partial class ConnectionTestWindow : Window
         ViewConfig.Content = T("查看配置", "View settings");
         Optimize.Content = T("优化配置", "Optimize settings");
         Refresh.Content = T("刷新", "Refresh");
+        Guide.Content = T("使用说明", "Guide");
         Run.Content = T("测试连接", "Test connections");
         DrawRows();
         Closed += (_, _) => running?.Cancel();
@@ -312,6 +313,9 @@ internal partial class ConnectionTestWindow : Window
             }
         return string.Join(Environment.NewLine, lines);
     }
+
+    private void Guide_Click(object sender, RoutedEventArgs e) =>
+        new VpnGuideWindow { Owner = this }.ShowDialog();
 
     private void ViewConfig_Click(object sender, RoutedEventArgs e)
     {

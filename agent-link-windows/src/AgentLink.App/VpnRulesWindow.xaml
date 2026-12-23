@@ -98,6 +98,7 @@
                     Foreground="{DynamicResource LinkOnLibraryAccent}" Background="{DynamicResource LinkLibraryAccent}"
                     BorderBrush="{DynamicResource LinkLibraryAccent}" FontWeight="SemiBold"/>
             <Button x:Name="Retest" Click="Retest_Click" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+            <Button x:Name="Guide" Click="Guide_Click" DockPanel.Dock="Right" Margin="8,0,0,0"/>
             <Button x:Name="Copy" Click="Copy_Click" DockPanel.Dock="Right" Margin="8,0,0,0"/>
             <TextBlock x:Name="Feedback" Style="{StaticResource Hint}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>

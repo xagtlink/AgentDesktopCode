@@ -21,6 +21,7 @@ internal static class EngineBadge
         // opencode: a terminal-prompt pair — angle brackets of a CLI tool.
         ["opencode"] = Parse("M8,6 L4,12 L8,18 M16,6 L20,12 L16,18 M12,18 L13,18"),
         ["gemini"] = Parse("M12,4 L20,12 L12,20 L4,12 Z"),
+        ["grok"] = Parse("M12,4 L14.2,9.8 L20,12 L14.2,14.2 L12,20 L9.8,14.2 L4,12 L9.8,9.8 Z"),
         ["cursor"] = Parse("M12,3 L21,8 L21,16 L12,21 L3,16 L3,8 Z M3,8 L12,13 L21,8 M12,13 V21"),
         ["macos"] = Parse("M5,6 L19,6 L19,18 L5,18 Z M5,9.5 L19,9.5"),
         ["agent"] = Parse("M8.5,8.5 L15.5,8.5 L15.5,15.5 L8.5,15.5 Z M5,10.5 L8.5,10.5 M5,13.5 L8.5,13.5 M15.5,10.5 L19,10.5 M15.5,13.5 L19,13.5 M10.5,5 L10.5,8.5 M13.5,5 L13.5,8.5 M10.5,15.5 L10.5,19 M13.5,15.5 L13.5,19"),
@@ -28,11 +29,14 @@ internal static class EngineBadge
 
     internal static string FamilyOf(string? engine) => engine switch
     {
+        { } e when e is "acp-grok-cli" or "acp-cursor" => "grok",
+        { } e when e is "acp-gemini" => "gemini",
         { } e when e.Contains("codex") => "codex",
         { } e when e.Contains("devin") => "devin",
         { } e when e.Contains("opencode") => "opencode",
         { } e when e.Contains("claude") => "claude",
         { } e when e.Contains("gemini") => "gemini",
+        { } e when e.Contains("grok") => "grok",
         { } e when e.Contains("cursor") => "cursor",
         { } e when e.Contains("macos") => "macos",
         { } e when e.Contains("pi") => "pi",

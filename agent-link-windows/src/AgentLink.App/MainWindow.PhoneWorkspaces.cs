@@ -35,12 +35,12 @@ public partial class MainWindow
         add.Click += (_, _) =>
         {
             var menu = new ContextMenu { Style = (Style)Resources["SessionActionMenu"] };
-            foreach (var source in NativeEngines)
+            foreach (var source in EngineCatalog.PhoneEngines(managed))
             {
-                var item = new MenuItem { Header = NativeSessions.Name(source), Icon = Badge(source, 20) };
+                var item = new MenuItem { Header = EngineCatalog.Name(source), Icon = Badge(source, 20) };
                 item.Click += async (_, _) =>
                 {
-                    var picker = new Microsoft.Win32.OpenFolderDialog { Title = "添加 " + NativeSessions.Name(source) + " 工作区" };
+                    var picker = new Microsoft.Win32.OpenFolderDialog { Title = "添加 " + EngineCatalog.Name(source) + " 工作区" };
                     if (picker.ShowDialog(this) != true) return;
                     accessFilter = null;
                     accessSearch = Path.GetFileName(picker.FolderName);
@@ -162,17 +162,17 @@ public partial class MainWindow
                 .OrderByDescending(selected.Contains).ThenByDescending(available.Contains).FirstOrDefault();
             var waiting = registrations.FirstOrDefault(agent => pending.Contains(agent.Key))?.Key;
             var granted = scope is not null && selected.Contains(scope);
-            var canStart = engine is ("codex" or "claude" or "opencode") && Directory.Exists(group.Key);
+            var canStart = EngineCatalog.CanStartPhone(engine, managed) && Directory.Exists(group.Key);
             var canChange = granted || waiting is not null || (scope is not null ? available.Contains(scope) : canStart);
-            var sources = string.Join("、", group.Select(row => NativeSessions.Name(row.Engine)).Distinct());
+            var sources = string.Join("、", group.Select(row => EngineCatalog.Name(row.Engine)).Distinct());
             if (group.Any(row => row.Key == "manual")) sources = "手动添加 · " + sources;
-            if (group.Any(row => row.Engine != engine)) sources += " · 手机使用 " + NativeSessions.Name(engine);
+            if (group.Any(row => row.Engine != engine)) sources += " · 手机使用 " + EngineCatalog.Name(engine);
             var hint = waiting is not null ? "正在准备" : !canChange ? (Directory.Exists(group.Key) ? "等待 Worker 接入" : "目录不可用") : null;
             rows.Add(new(group.First().Name, group.Key, engine, sources, scope, waiting, granted, canChange, hint));
         }
         // External workers can publish launch scopes without a local folder registration.
         foreach (var scope in selected.Concat(available).Distinct().Except(rows.Select(row => row.Scope).OfType<LaunchScope>()))
-            rows.Add(new(scope.ProjectId, scope.BackendStoreId, scope.EngineId, NativeSessions.Name(scope.EngineId),
+            rows.Add(new(scope.ProjectId, scope.BackendStoreId, scope.EngineId, EngineCatalog.Name(scope.EngineId),
                 scope, null, selected.Contains(scope), true, "外部 Worker"));
         return rows;
     }

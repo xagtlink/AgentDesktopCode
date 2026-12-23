@@ -19,16 +19,34 @@ namespace AgentLink;
 /// </summary>
 internal sealed class ManagedAgents : IDisposable
 {
+    private const int WorkspaceRegistrationLimit = 64;
     private static readonly TimeSpan RespawnCooldown = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan DetectInterval = TimeSpan.FromSeconds(10);
     private static readonly System.Text.RegularExpressions.Regex EngineShape =
         new("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
+    private static readonly System.Text.RegularExpressions.Regex AcpShape =
+        new("^acp-[a-z0-9][a-z0-9-]{0,60}$");
 
+    internal static bool IsAcpEngine(string engine) => AcpShape.IsMatch(engine);
+
+    internal static bool IsDelegatedEngine(string engine) =>
+        engine is "codex" or "claude" or "codex-desktop" or "claude-desktop" or "grok" || IsAcpEngine(engine);
+
+    internal sealed record AcpCandidate(string Id, string DisplayName, string ProviderCommand,
+        string? ProductId, string? ProviderFingerprint, string? Workspace, JsonObject Raw);
+
+    internal sealed record PreparedRoute(string Key, string Engine, string Project, string ProjectId,
+        string? Executable, string? Model, bool SkipPermissions, string? Provider);
     internal sealed record Entry(string Key, string Engine, string Project,
         string? Executable, string? Model, bool SkipPermissions, bool Enabled,
         // "cc" forces the cc-switch proxy route, "official" forces the
         // engine's own login/config; null = auto (cc when attached).
-        string? Provider = null, bool WorkspaceOnly = false);
+        string? Provider = null, bool WorkspaceOnly = false)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal string? RouteProjectId { get; init; }
+    }
     private sealed record Registry(List<Entry> Agents, List<string>? DisabledStores = null);
 
     private sealed class Child
@@ -41,10 +59,14 @@ internal sealed class ManagedAgents : IDisposable
         internal DateTimeOffset NextSpawn;
         internal string? Detail;
         internal CcSwitch.Route? CcRoute;
+        internal string? AcpProvider;
+        internal string? AcpFingerprint;
     }
 
     private readonly string file;
     private readonly string stateRoot;
+    private readonly string discoveryFile;
+    private readonly string configFile;
     private readonly string nodeExe;
     private readonly string bridge;
     private readonly string botHookPython;
@@ -60,10 +82,16 @@ internal sealed class ManagedAgents : IDisposable
     private readonly Dictionary<string, string?> savedStoreIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (CcSwitch.Route? Route, DateTimeOffset Expires)> routeViews = new();
     private List<Entry> entries = [];
+    private List<Entry> dynamicEntries = [];
     private bool gatewayUp;
-    private bool detectRan;
+    private DateTimeOffset detectAt = DateTimeOffset.MinValue;
+    private string? detectSignature;
     private readonly HashSet<string> detectedStores = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> seedStores = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> nativeTransports = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> seedWorkspaces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> detectedBins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AcpCandidate> acpCandidates = new(StringComparer.Ordinal);
     private readonly HashSet<string> disabledStores = new(StringComparer.OrdinalIgnoreCase);
 
     internal ManagedAgents(string installRoot,
@@ -72,6 +100,9 @@ internal sealed class ManagedAgents : IDisposable
         this.owner = owner;
         file = Path.Combine(LinkProtocol.Root, "agents.json");
         stateRoot = Path.Combine(LinkProtocol.Root, "agents");
+        discoveryFile = Path.Combine(LinkProtocol.Root, "acp-discovery.json");
+        configFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".agent-gateway", "acp-providers.json");
         nodeExe = Path.Combine(installRoot, "runtime", "gateway-node.exe");
         bridge = Path.Combine(installRoot, "components", "cli-bridge", "cli-bridge.mjs");
         botHookPython = Path.Combine(installRoot, "runtime", "python", "python.exe");
@@ -89,12 +120,103 @@ internal sealed class ManagedAgents : IDisposable
         {
             entries = [];
         }
-        // Store engines seed in DetectOnceAsync from the bridge's own adapter
-        // knowledge — the host carries no vendor store locations of its own.
+        LoadDiscovery();
+    }
+
+    private void LoadDiscovery()
+    {
+        try
+        {
+            if (!File.Exists(discoveryFile)) return;
+            if (JsonNode.Parse(File.ReadAllText(discoveryFile)) is not JsonArray rows) return;
+            foreach (var row in rows.OfType<JsonObject>())
+            {
+                var candidate = ParseCandidate(row);
+                if (candidate is not null) acpCandidates[candidate.Id] = candidate;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    private static AcpCandidate? ParseCandidate(JsonObject row)
+    {
+        var id = row["id"]?.GetValue<string>();
+        var command = row["providerCommand"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(command)) return null;
+        return new(id, row["displayName"]?.GetValue<string>() ?? id, command,
+            row["productId"]?.GetValue<string>(), row["providerFingerprint"]?.GetValue<string>(),
+            row["workspace"]?.GetValue<string>(), row);
+    }
+
+    private bool TryGetAcpCandidate(string engine, out AcpCandidate candidate) =>
+        acpCandidates.TryGetValue(engine, out candidate!);
+
+    private bool AcpAvailable(string engine) =>
+        acpCandidates.TryGetValue(engine, out var candidate) &&
+        Path.IsPathFullyQualified(candidate.ProviderCommand) && File.Exists(candidate.ProviderCommand);
+
+    internal bool IsEngineAvailable(string engine)
+    {
+        if (!IsDelegatedEngine(engine)) return false;
+        if (IsAcpEngine(engine)) return AcpAvailable(engine);
+        if (entries.Any(e => e.Enabled && string.Equals(e.Engine, engine, StringComparison.OrdinalIgnoreCase)
+            && (e.Executable is not null || e.Engine == "devin" || detectedStores.Contains(e.Engine))))
+            return true;
+        if (detectedStores.Contains(engine) || detectedBins.ContainsKey(engine)) return true;
+        if (engine is "claude-desktop" or "codex-desktop") return false;
+        return FindExecutable(engine) is not null;
     }
 
     internal IReadOnlyList<ManagedAgent> List() => entries
         .Select(e => ToView(e, children.GetValueOrDefault(e.Key))).ToArray();
+
+    internal static string WorkspaceProjectId(string engine, string project) =>
+        PhoneWorkspaceGroups.WorkspaceId(engine, project);
+
+    internal static string WorkspaceRouteKey(string engine, string project)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(engine + "\0" + project));
+        return "route-" + Convert.ToHexStringLower(hash)[..20];
+    }
+
+    internal static string EntryProjectId(Entry entry) => entry.RouteProjectId ?? ProjectId(entry.Project);
+
+    internal bool SetPreparedRoutes(IEnumerable<PreparedRoute> routes)
+    {
+        var persistent = entries.Select(entry => entry.Key).ToHashSet(StringComparer.Ordinal);
+        var next = routes.Where(route => !persistent.Contains(route.Key))
+            .Select(route => new Entry(route.Key, route.Engine, route.Project,
+                route.Executable, route.Model, route.SkipPermissions, true, route.Provider)
+            { RouteProjectId = route.ProjectId }).ToList();
+        var same = next.Count == dynamicEntries.Count && next.Zip(dynamicEntries).All(pair =>
+            pair.First.Key == pair.Second.Key && pair.First.Engine == pair.Second.Engine &&
+            pair.First.Project == pair.Second.Project && pair.First.RouteProjectId == pair.Second.RouteProjectId &&
+            pair.First.Executable == pair.Second.Executable && pair.First.Model == pair.Second.Model &&
+            pair.First.SkipPermissions == pair.Second.SkipPermissions && pair.First.Provider == pair.Second.Provider);
+        if (same) return false;
+        dynamicEntries = next;
+        return true;
+    }
+
+    private Entry FindEntry(string key) => entries.FirstOrDefault(e => e.Key == key)
+        ?? dynamicEntries.FirstOrDefault(e => e.Key == key)
+        ?? throw new IOException("未找到该 Agent 注册");
+
+    internal object DiscoveryView()
+    {
+        var registered = entries.Where(e => e.Enabled).Select(e => e.Engine)
+            .ToHashSet(StringComparer.Ordinal);
+        return new
+        {
+            registered = registered.Order(StringComparer.Ordinal).ToArray(),
+            candidates = acpCandidates.Values.Select(c => new
+            {
+                id = c.Id, displayName = c.DisplayName, providerCommand = c.ProviderCommand,
+                productId = c.ProductId, workspace = c.Workspace, available = AcpAvailable(c.Id),
+            }).ToArray(),
+        };
+    }
 
     private ManagedAgent ToView(Entry e, Child? c)
     {
@@ -147,21 +269,32 @@ internal sealed class ManagedAgents : IDisposable
             throw new IOException("工作区目录不存在：" + project);
         // Store engines wrap no CLI — they serve a vendor session db read-only.
         // "devin" stays a backstop literal for adds that race the first detect.
-        var storeOnly = engine == "devin" || detectedStores.Contains(engine);
-        executable = storeOnly ? null
+        var isAcp = IsAcpEngine(engine);
+        var storeOnly = !isAcp && (engine == "devin" || detectedStores.Contains(engine));
+        if (isAcp)
+        {
+            if (!AcpAvailable(engine))
+                throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
+            executable = nodeExe;
+        }
+        else executable = storeOnly ? null
             : string.IsNullOrWhiteSpace(executable)
-                ? detectedBins.GetValueOrDefault(engine) ?? FindExecutable(engine)
+                ? detectedBins.GetValueOrDefault(engine)
+                    ?? entries.Where(e => e.Enabled && string.Equals(e.Engine, engine, StringComparison.OrdinalIgnoreCase))
+                        .Select(e => e.Executable).FirstOrDefault(path => path is not null && File.Exists(path))
+                    ?? FindExecutable(engine)
                 : Path.GetFullPath(executable);
-        if (!storeOnly && (executable is null || !File.Exists(executable)))
+        if (!storeOnly && !isAcp && (executable is null || !File.Exists(executable)))
             throw new IOException($"未找到 {engine} 可执行文件，请手动指定路径");
-        if (model is { Length: > 128 } || model?.Any(c => c is '\r' or '\n') == true)
-            throw new IOException("模型名无效");
+        ValidateModel(engine, model);
         var entry = new Entry(engine + "-" + Convert.ToHexStringLower(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
             engine, project, executable, string.IsNullOrWhiteSpace(model) ? null : model.Trim(),
             skipPermissions, enabled, WorkspaceOnly: workspaceOnly);
         var next = entries.Select(e => enabled && e.Enabled && SameEngine(e, entry)
             ? e with { Enabled = false } : e).Append(entry).ToList();
+        if (next.Count(e => e.Enabled) > WorkspaceRegistrationLimit)
+            throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
         foreach (var displaced in entries.Where(e => enabled && e.Enabled && SameEngine(e, entry)))
             EnsureIdle(displaced);
         var tombstones = disabledStores.Where(e => !string.Equals(e, engine, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -190,6 +323,7 @@ internal sealed class ManagedAgents : IDisposable
         }
         if (args["executable"]?.GetValue<string>() is { Length: > 0 } executable)
         {
+            if (IsAcpEngine(entry.Engine)) throw new IOException("ACP Agent 可执行文件由本机发现结果管理。");
             var full = Path.GetFullPath(executable);
             if (previous.Executable is null || !File.Exists(full)) throw new IOException("可执行文件不可用：" + executable);
             entry = entry with { Executable = full };
@@ -197,8 +331,7 @@ internal sealed class ManagedAgents : IDisposable
         if (args.AsObject().ContainsKey("model"))
         {
             var value = args["model"]?.GetValue<string>();
-            if (value is { Length: > 128 } || value?.Any(c => c is '\r' or '\n') == true)
-                throw new IOException("模型名无效");
+            ValidateModel(entry.Engine, value);
             var trimmed = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
             entry = entry with { Model = trimmed };
         }
@@ -214,8 +347,12 @@ internal sealed class ManagedAgents : IDisposable
         var restart = entry != previous;
         var enableRequested = args["enabled"]?.GetValue<bool>();
         if (enableRequested is { } enabled) entry = entry with { Enabled = enabled };
+        if (enableRequested == true && !previous.Enabled && IsAcpEngine(entry.Engine) && !AcpAvailable(entry.Engine))
+            throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
         var next = entries.Select(e => e.Key == key ? entry
             : enableRequested == true && e.Enabled && SameEngine(e, entry) ? e with { Enabled = false } : e).ToList();
+        if (next.Count(e => e.Enabled) > WorkspaceRegistrationLimit)
+            throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
         var stopping = entries.Where(e => e.Enabled && (e.Key == key
             ? restart || !entry.Enabled : enableRequested == true && SameEngine(e, entry))).ToArray();
         if (entries.SequenceEqual(next)) return;
@@ -258,16 +395,40 @@ internal sealed class ManagedAgents : IDisposable
 
     internal string IncludeWorkspace(string engine, string project)
     {
-        if (engine is not ("claude" or "codex" or "opencode" or "claude-desktop" or "codex-desktop"))
+        if (!(IsDelegatedEngine(engine) || engine == "opencode"))
             throw new IOException("此 Agent 暂无可自动配置的 Windows Worker。");
         if (!Path.IsPathFullyQualified(project)) throw new IOException("工作区目录无效。");
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project));
-        var matching = entries.FirstOrDefault(row => row.Enabled && row.Engine == engine &&
+        var matching = entries.FirstOrDefault(row => row.Engine == engine &&
             string.Equals(Path.TrimEndingDirectorySeparator(row.Project), full, StringComparison.OrdinalIgnoreCase));
-        if (matching is not null) return matching.Key;
+        if (matching is { Enabled: true }) return matching.Key;
+        if (IsAcpEngine(engine) && !AcpAvailable(engine))
+            throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
         if ((engine is "claude-desktop" or "codex-desktop") && !detectedStores.Contains(engine))
             throw new IOException("请先在电脑上启用此目录的桌面 Agent。");
+        if (matching is not null && matching.Executable is null)
+        {
+            var next = entries.Select(row => row.Key == matching.Key ? row with { Enabled = true } : row).ToList();
+            if (next.Count(row => row.Enabled) > WorkspaceRegistrationLimit)
+                throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
+            Persist(next, [.. disabledStores]);
+            entries = next;
+            return matching.Key;
+        }
         return Add(engine, null, full, null, skipPermissions: false, workspaceOnly: true).Key;
+    }
+
+    private static void ValidateModel(string engine, string? model)
+    {
+        if (model is null) return;
+        if (IsAcpEngine(engine))
+        {
+            if (model.Length > 300 || model.Any(c => c < 0x20 || c == 0x7f))
+                throw new IOException("模型名无效");
+            return;
+        }
+        if (model.Length > 128 || model.Any(c => c is '\r' or '\n'))
+            throw new IOException("模型名无效");
     }
 
     private void EnsureIdle(Entry entry)
@@ -335,19 +496,41 @@ internal sealed class ManagedAgents : IDisposable
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { return false; }
     }
 
+    private async Task<bool> ReserveAcpRefreshAsync(Entry entry, Child child, CancellationToken cancellation)
+    {
+        if (!IsAcpEngine(entry.Engine) || !TryGetAcpCandidate(entry.Engine, out var candidate)
+            || child.StoreId is not { Length: > 0 }) return false;
+        if (candidate.ProviderCommand == child.AcpProvider
+            && candidate.ProviderFingerprint == child.AcpFingerprint) return false;
+        try
+        {
+            var operationId = Guid.NewGuid().ToString("N");
+            using var request = BridgeRequest(child, HttpMethod.Post, "local/v1/update-reservation");
+            request.Content = System.Net.Http.Json.JsonContent.Create(new { operationId });
+            using var response = await sessionClient.SendAsync(request, cancellation);
+            if (!response.IsSuccessStatusCode) return false;
+            var lease = await BridgeJsonAsync(response, cancellation);
+            return (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId
+                && (string?)lease?["storeId"] == child.StoreId;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { return false; }
+    }
+
     internal async Task ReconcileAsync(CancellationToken cancellation)
     {
         if (!gatewayUp || WindowsSession.IsEnding) return;
         await DetectOnceAsync(cancellation);
         var wanted = new HashSet<string>(entries.Where(e => e.Enabled).Select(e => e.Key), StringComparer.Ordinal);
+        wanted.UnionWith(dynamicEntries.Select(e => e.Key));
         foreach (var (key, child) in children.ToArray())
             if (!wanted.Contains(key)) await StopChildAsync(key, child, unregister: true);
-        foreach (var entry in entries.Where(e => e.Enabled))
+        foreach (var entry in entries.Where(e => e.Enabled).Concat(dynamicEntries))
         {
             var child = children.GetValueOrDefault(entry.Key) ?? (children[entry.Key] = new Child());
             if (child.Process is { Process.HasExited: false })
             {
-                if (!await ReserveRouteRefreshAsync(entry,child,cancellation))
+                if (!await ReserveRouteRefreshAsync(entry,child,cancellation)
+                    && !await ReserveAcpRefreshAsync(entry, child, cancellation))
                 {
                     if (!child.Registered) await RegisterAsync(entry, child, cancellation);
                     continue;
@@ -370,55 +553,121 @@ internal sealed class ManagedAgents : IDisposable
 
     /// Bridge-declared discovery (worker-adapter/1 §detect): `cli-bridge.mjs
     /// detect` reports what every loaded adapter can see — a resolved binary
-    /// for spawn engines, existing data dirs for stores. Store engines with
-    /// data present seed a managed row; spawn bins feed FindExecutable. Runs
-    /// once per host start — failures fall back to the built-in guesses.
-    private async Task DetectOnceAsync(CancellationToken cancellation)
+    /// for spawn engines, existing data dirs for stores, auto-discovered ACP
+    /// providers. Throttled after success; a changed registration set bypasses
+    /// the throttle and failures retry on the next refresh.
+    private string ConfigStamp()
     {
-        if (detectRan || !File.Exists(nodeExe) || !File.Exists(bridge)) return;
-        detectRan = true;
         try
         {
-            using var process = WindowsSession.StartChild(new ProcessStartInfo(nodeExe, $"\"{bridge}\" detect")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            });
+            var info = new FileInfo(configFile);
+            return info.Exists ? $"{info.Length}:{info.LastWriteTimeUtc.Ticks}" : "-";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return "-"; }
+    }
+
+    private async Task DetectOnceAsync(CancellationToken cancellation)
+    {
+        if (!File.Exists(nodeExe) || !File.Exists(bridge)) return;
+        var registered = entries.Where(e => e.Enabled).Select(e => e.Engine)
+            .Where(e => !string.IsNullOrEmpty(e))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var signature = string.Join(",", registered) + "|" + ConfigStamp();
+        var now = DateTimeOffset.UtcNow;
+        if (signature == detectSignature && now - detectAt < DetectInterval) return;
+        try
+        {
+            var launch = LinkHost.ProcessInfo(nodeExe, LinkProtocol.Root);
+            launch.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? "";
+            launch.Environment["PATHEXT"] = Environment.GetEnvironmentVariable("PATHEXT") ?? "";
+            launch.Environment["ComSpec"] = Environment.GetEnvironmentVariable("ComSpec") ?? "";
+            launch.Environment["XAGT_ACP_REGISTERED_ENGINES"] = string.Join(",", registered);
+            launch.ArgumentList.Add(bridge);
+            launch.ArgumentList.Add("detect");
+            using var process = WindowsSession.StartChild(launch);
             if (process is null) return;
-            var stdout = await process.StandardOutput.ReadToEndAsync(cancellation);
-            await process.WaitForExitAsync(cancellation);
-            if (process.ExitCode != 0) return;
-            foreach (var row in JsonNode.Parse(stdout)?["engines"]?.AsArray() ?? [])
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
+            try { await process.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
-                var id = row?["id"]?.GetValue<string>();
-                if (id is not { Length: > 0 }) continue;
-                var hasData = row?["dataDirs"] is JsonArray { Count: > 0 };
-                var binPath = row?["binPath"]?.GetValue<string>();
-                switch (row?["kind"]?.GetValue<string>())
-                {
-                    case "store" when hasData:
-                        detectedStores.Add(id);
-                        break;
-                    case "both" or "spawn" when binPath is { Length: > 0 }:
-                        detectedBins[id] = binPath;
-                        break;
-                    // A both-kind engine whose CLI is gone but whose session
-                    // store remains still earns a read-only row.
-                    case "both" when hasData:
-                        detectedStores.Add(id);
-                        break;
-                }
+                try { process.Kill(); } catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
+                return;
             }
-            var seeded = false;
-            foreach (var id in detectedStores)
+            var stdout = await stdoutTask;
+            _ = await stderrTask;
+            if (process.ExitCode != 0) return;
+            var engines = JsonNode.Parse(stdout)?["engines"] as JsonArray ?? [];
+            var nextStores = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var nextSeeds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var nextTransports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var nextSeedWorkspaces = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var nextBins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var nextCandidates = new Dictionary<string, AcpCandidate>(StringComparer.Ordinal);
+            foreach (var node in engines)
             {
+                if (node is not JsonObject row) continue;
+                var id = row["id"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                if ((IsAcpEngine(id) || (bool?)row["autoDiscovered"] == true) &&
+                    row["providerCommand"] is JsonValue)
+                {
+                    if ((bool?)row["autoDiscovered"] == true && id == "acp-gemini" &&
+                        registered.Contains("gemini") && !registered.Contains("acp-gemini"))
+                        continue;
+                    if (ParseCandidate(row) is not { } candidate) continue;
+                    nextCandidates[id] = candidate;
+                    nextTransports.Add(id);
+                    continue;
+                }
+                var hasData = row["dataDirs"] is JsonArray { Count: > 0 };
+                var binPath = row["binPath"] is JsonValue value ? value.GetValue<string>() : null;
+                if ((bool?)row["nativeTransport"] == true) nextTransports.Add(id);
+                if (row["workspace"] is JsonValue workspaceValue)
+                {
+                    var workspace = workspaceValue.GetValue<string>();
+                    if (Path.IsPathFullyQualified(workspace)) nextSeedWorkspaces[id] = workspace;
+                }
+                var kind = row["kind"]?.GetValue<string>();
+                if ((kind is "store" or "both") && hasData)
+                {
+                    nextStores.Add(id);
+                    nextSeeds.Add(id);
+                }
+                if ((kind is "both" or "spawn") && !string.IsNullOrWhiteSpace(binPath))
+                    nextBins[id] = binPath;
+            }
+            detectedStores.Clear();
+            detectedStores.UnionWith(nextStores);
+            seedStores.Clear();
+            seedStores.UnionWith(nextSeeds);
+            nativeTransports.Clear();
+            nativeTransports.UnionWith(nextTransports);
+            seedWorkspaces.Clear();
+            foreach (var (id, workspace) in nextSeedWorkspaces) seedWorkspaces[id] = workspace;
+            detectedBins.Clear();
+            foreach (var (id, bin) in nextBins) detectedBins[id] = bin;
+            acpCandidates.Clear();
+            foreach (var (id, candidate) in nextCandidates) acpCandidates[id] = candidate;
+            Directory.CreateDirectory(LinkProtocol.Root);
+            LinkIdentity.SaveAtomic(discoveryFile, JsonSerializer.SerializeToUtf8Bytes(
+                acpCandidates.Values.Select(c => c.Raw).ToArray(), LinkProtocol.Json));
+            detectAt = DateTimeOffset.UtcNow;
+            detectSignature = signature;
+            var enabledCount = entries.Count(e => e.Enabled);
+            var seeded = false;
+            foreach (var id in seedStores)
+            {
+                if (enabledCount >= WorkspaceRegistrationLimit) break;
                 if (disabledStores.Contains(id) || entries.Any(e => e.Engine == id)) continue;
+                var project = seedWorkspaces.TryGetValue(id, out var workspace) && Directory.Exists(workspace)
+                    ? workspace : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 entries.Add(new Entry(id + "-" + Convert.ToHexStringLower(
                     System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
-                    id, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    null, null, false, Enabled: true));
+                    id, project, null, null, false, Enabled: true));
+                enabledCount++;
                 seeded = true;
             }
             if (seeded) Save();
@@ -426,8 +675,8 @@ internal sealed class ManagedAgents : IDisposable
         catch (Exception error) when (error is IOException or Win32Exception or JsonException
             or InvalidOperationException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
         {
-            // node/bridge missing or malformed output — the per-engine
-            // hardcoded discovery below still covers the built-ins.
+            // node/bridge missing or malformed output — keep the last
+            // successful discovery fallback and retry on the next refresh.
         }
     }
 
@@ -435,14 +684,33 @@ internal sealed class ManagedAgents : IDisposable
     {
         if (!File.Exists(nodeExe)) throw new IOException("安装缺少 gateway-node.exe");
         if (!File.Exists(bridge)) throw new IOException("安装缺少 cli-bridge 组件");
+        AcpCandidate? acp = null;
+        if (IsAcpEngine(entry.Engine))
+        {
+            if (!AcpAvailable(entry.Engine) || !TryGetAcpCandidate(entry.Engine, out acp))
+                throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
+        }
         var port = FreePort();
         child.Token = Convert.ToHexStringLower(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
         var launch = LinkHost.ProcessInfo(nodeExe, entry.Project);
-        launch.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? "";
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        if (acp is not null)
+        {
+            var directories = new[] { Path.GetDirectoryName(acp.ProviderCommand), Path.GetDirectoryName(nodeExe) }
+                .Where(d => !string.IsNullOrWhiteSpace(d)).ToArray();
+            if (directories.Length > 0)
+                path = string.Join(Path.PathSeparator, directories.Append(path));
+        }
+        launch.Environment["PATH"] = path;
         launch.Environment["PATHEXT"] = Environment.GetEnvironmentVariable("PATHEXT") ?? "";
         launch.Environment["ComSpec"] = Environment.GetEnvironmentVariable("ComSpec") ?? "";
         launch.Environment["WORKER_LOCAL_TOKEN"] = child.Token;
+        if (acp is not null)
+        {
+            launch.Environment["XAGT_ACP_APPROVED_PROJECT"] = entry.Project;
+            launch.Environment["XAGT_ACP_STATE_ROOT"] = Path.Combine(LinkProtocol.Root, "acp-state");
+        }
         if (File.Exists(botHookPython))
             launch.Environment["AGENT_LINK_PYTHON"] = botHookPython;
         else if (Environment.GetEnvironmentVariable("AGENT_LINK_PYTHON") is { Length: > 0 } configuredPython)
@@ -477,7 +745,7 @@ internal sealed class ManagedAgents : IDisposable
         // gateway's id shape is legal — a basename that isn't (e.g. a
         // non-ASCII profile dir like %USERPROFILE%) is hashed instead so the
         // backend stays reachable instead of being silently dropped.
-        var projectId = ProjectId(entry.Project);
+        var projectId = EntryProjectId(entry);
         var projectName = Path.GetFileName(entry.Project.TrimEnd(Path.DirectorySeparatorChar)) ?? "workspace";
         launch.ArgumentList.Add(bridge);
         launch.ArgumentList.Add("serve");
@@ -485,7 +753,7 @@ internal sealed class ManagedAgents : IDisposable
         launch.ArgumentList.Add("--state"); launch.ArgumentList.Add(Path.Combine(stateRoot, entry.Key));
         launch.ArgumentList.Add("--port"); launch.ArgumentList.Add(port.ToString());
         launch.ArgumentList.Add("--project"); launch.ArgumentList.Add(entry.Project);
-        if (new PhoneWorkspaceGroups(LinkProtocol.Root).Policies.Values.SelectMany(r=>r)
+        if (entry.RouteProjectId is null && new PhoneWorkspaceGroups(LinkProtocol.Root).Policies.Values.SelectMany(r=>r)
             .Any(r=>r.System && string.Equals(r.Path,entry.Project,StringComparison.OrdinalIgnoreCase)))
         {
             launch.ArgumentList.Add("--phone-default"); launch.ArgumentList.Add("1");
@@ -506,6 +774,8 @@ internal sealed class ManagedAgents : IDisposable
         child.Process = owned;
         child.Port = port;
         child.Registered = false;
+        child.AcpProvider = acp?.ProviderCommand;
+        child.AcpFingerprint = acp?.ProviderFingerprint;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(StartupTimeout);
         while (true)
@@ -572,7 +842,7 @@ internal sealed class ManagedAgents : IDisposable
     internal async Task<JsonNode?> AdoptAsync(string key, string? file, string? title,
         CancellationToken cancellation)
     {
-        var entry = entries.FirstOrDefault(e => e.Key == key) ?? throw new IOException("未找到该 Agent 注册");
+        var entry = FindEntry(key);
         var child = children.GetValueOrDefault(key);
         if (!entry.Enabled || child?.Process is not { Process.HasExited: false })
             throw new IOException("工作区未运行——先启用它再接管会话");
@@ -591,7 +861,7 @@ internal sealed class ManagedAgents : IDisposable
         {
             requestKey = "adopt-" + entry.Key + "-"
                 + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
-            projectId = ProjectId(entry.Project),
+            projectId = EntryProjectId(entry),
             engineId = entry.Engine,
             instruction = "接管会话：" + (title is { Length: > 0 } t ? t[..Math.Min(60, t.Length)] : match.Groups[1].Value[..8]),
             adoptSessionId = match.Groups[1].Value,
@@ -616,12 +886,12 @@ internal sealed class ManagedAgents : IDisposable
         var (entry, child) = Running(key);
         using var request = BridgeRequest(child, HttpMethod.Get,
             $"local/v1/history?engine={Uri.EscapeDataString(entry.Engine)}"
-            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=30&providerBindings=1");
+            + $"&projectId={Uri.EscapeDataString(EntryProjectId(entry))}&limit=30&providerBindings=1");
         using var response = await sessionClient.SendAsync(request, cancellation);
         var history = await BridgeJsonAsync(response, cancellation);
         if (history?["items"] is not JsonArray sessions) return history;
         using var attention = BridgeRequest(child, HttpMethod.Get,
-            $"local/v1/workbench/attention?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}");
+            $"local/v1/workbench/attention?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(EntryProjectId(entry))}");
         using var active = await sessionClient.SendAsync(attention, cancellation);
         if (active.IsSuccessStatusCode && (await BridgeJsonAsync(active, cancellation))?["items"] is JsonArray waiting)
             foreach (var row in waiting.OfType<JsonObject>())
@@ -645,7 +915,7 @@ internal sealed class ManagedAgents : IDisposable
         if (sessionId is not { Length: > 0 and < 129 })
             throw new IOException("缺少会话 ID");
         var query = $"engine={Uri.EscapeDataString(entry.Engine)}"
-            + $"&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}&limit=20";
+            + $"&projectId={Uri.EscapeDataString(EntryProjectId(entry))}&limit=20";
         var before = args["before"]?.GetValue<string>();
         var after = args["after"]?.GetValue<string>();
         if (before is { Length: > 0 }) query += "&before=" + Uri.EscapeDataString(before);
@@ -746,7 +1016,7 @@ internal sealed class ManagedAgents : IDisposable
         var body = new JsonObject
         {
             ["requestKey"] = key0,
-            ["projectId"] = ProjectId(entry.Project),
+            ["projectId"] = EntryProjectId(entry),
             ["engineId"] = entry.Engine,
             ["instruction"] = text,
             ["sharedSession"] = true,
@@ -782,13 +1052,13 @@ internal sealed class ManagedAgents : IDisposable
     internal async Task<JsonNode?> WorkbenchAsync(string key, string operation, JsonNode? args, CancellationToken cancellation)
     {
         var (entry, child) = Running(key);
-        var query = $"?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(ProjectId(entry.Project))}";
+        var query = $"?engine={Uri.EscapeDataString(entry.Engine)}&projectId={Uri.EscapeDataString(EntryProjectId(entry))}";
         var path = "local/v1/workbench/" + operation;
         if (operation == "files")
         {
             var needle = args?["query"]?.GetValue<string>();
             if (string.IsNullOrWhiteSpace(needle) || needle.Length > 256) throw new IOException("INVALID_REQUEST");
-            path = "local/v1/projects/" + Uri.EscapeDataString(ProjectId(entry.Project)) + "/file-search";
+            path = "local/v1/projects/" + Uri.EscapeDataString(EntryProjectId(entry)) + "/file-search";
             query += "&q=" + Uri.EscapeDataString(needle);
             if (args?["sessionId"]?.GetValue<string>() is { Length: > 0 } sid) query += "&sessionId="+Uri.EscapeDataString(sid);
         }
@@ -844,7 +1114,7 @@ internal sealed class ManagedAgents : IDisposable
     {
         var (entry, child) = Running(key);
         if (child.StoreId is not { Length: > 0 } store) throw new IOException("WORKSPACE_OFFLINE");
-        var project = ProjectId(entry.Project);
+        var project = EntryProjectId(entry);
         var target = new JsonObject { ["backendStoreId"]=store, ["projectId"]=project, ["engineId"]=entry.Engine };
         var instruction = args["instruction"]?.GetValue<string>();
         var requestKey = args["requestKey"]?.GetValue<string>();
@@ -885,7 +1155,7 @@ internal sealed class ManagedAgents : IDisposable
             if (r["uploadKey"]?.GetValue<string>() != upload || r["sha256"]?.GetValue<string>() != hash) throw new IOException("LINK_PROTOCOL");
             return r;
         }
-        await Post("",new {uploadKey=upload,name,mediaType=mime,sizeBytes=length,sha256=hash,target=new {projectId=ProjectId(entry.Project),engineId=entry.Engine}});
+        await Post("",new {uploadKey=upload,name,mediaType=mime,sizeBytes=length,sha256=hash,target=new {projectId=EntryProjectId(entry),engineId=entry.Engine}});
         try
         {
             var buf = new byte[196608]; int n; long offset=0;
@@ -904,7 +1174,7 @@ internal sealed class ManagedAgents : IDisposable
 
     private (Entry Entry, Child Child) Running(string key)
     {
-        var entry = entries.FirstOrDefault(e => e.Key == key) ?? throw new IOException("未找到该 Agent 注册");
+        var entry = FindEntry(key);
         var child = children.GetValueOrDefault(key);
         if (!entry.Enabled || child?.Process is not { Process.HasExited: false })
             throw new IOException("工作区未运行——先启用它再打开会话");
@@ -987,7 +1257,7 @@ internal sealed class ManagedAgents : IDisposable
 
     internal async Task<(bool Ok, string? Detail)> TestAsync(string key)
     {
-        var entry = entries.FirstOrDefault(e => e.Key == key) ?? throw new IOException("未找到该 Agent 注册");
+        var entry = FindEntry(key);
         var child = children.GetValueOrDefault(key);
         if (child?.Process is not { Process.HasExited: false })
             return (false, "未运行——先启用此工作区");
@@ -1055,15 +1325,33 @@ internal sealed class ManagedAgents : IDisposable
         return null;
     }
 
-    internal static string DisplayName(string engine) => engine switch
+    internal string DisplayName(string engine)
     {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "pi" => "Sage Pi",
-        "devin" => "Devin",
-        "opencode" => "OpenCode",
-        _ => engine,
-    };
+        if (AcpShape.IsMatch(engine))
+        {
+            if (TryGetAcpCandidate(engine, out var candidate) && !string.IsNullOrWhiteSpace(candidate.DisplayName))
+                return candidate.DisplayName;
+            return engine switch
+            {
+                "acp-grok-cli" or "acp-cursor" => "Grok Build CLI",
+                "acp-gemini" => "Gemini CLI",
+                _ => engine,
+            };
+        }
+        return engine switch
+        {
+            "claude" => "Claude",
+            "codex" => "Codex",
+            "pi" => "Sage Pi",
+            "devin" => "Devin",
+            "opencode" => "OpenCode",
+            "claude-desktop" => "Claude Code Desktop",
+            "codex-desktop" => "Codex Desktop",
+            "grok" => "Grok Build Desktop",
+            "gemini" => "Gemini CLI",
+            _ => engine,
+        };
+    }
 
     /// Wire-safe project id: the directory basename when it already matches
     /// the gateway's id shape, otherwise a stable hash of the full path so a

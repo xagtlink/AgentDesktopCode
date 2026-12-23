@@ -89,12 +89,7 @@ internal sealed class NativeSessions
             ? "会话超出本地导出的大小上限。" : "找不到可读取的本地会话正文。");
     }
 
-    internal static string Name(string engine) => engine switch
-    {
-        "claude-desktop" => "Claude 桌面版", "claude" => "Claude Code CLI",
-        "codex-desktop" => "Codex 桌面版", "codex" => "Codex CLI",
-        _ => TrayMenuModel.ManagedEngineName(engine),
-    };
+    internal static string Name(string engine) => EngineCatalog.Name(engine);
 
     internal static bool IsRunning(string engine, IReadOnlyList<ManagedAgent> managed) => engine switch
     {

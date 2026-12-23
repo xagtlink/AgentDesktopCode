@@ -12,7 +12,6 @@ namespace AgentLink;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] NativeEngines = ["codex-desktop", "codex", "claude-desktop", "claude", "opencode", "devin"];
     private static readonly string[] SettingsPages = ["工作区", "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台", "高级配置"];
     private readonly NativeSessions catalog;
     private readonly LinkWindow connection = new();
@@ -22,6 +21,7 @@ public partial class MainWindow : Window
     private string current = "";
     private string phoneSection = "pair";
     private string? engine;
+    private int pendingPairings;
     private bool scopeBusy;
     private bool initializing = true;
     private int pageVersion;
@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     internal MainWindow(NativeSessions catalog)
     {
         this.catalog = catalog;
+        EngineCatalog.RefreshFromDisk();
         advanced = new(request => LinkProtocol.CallAsync(request), () => Open("手机列表"));
         InitializeComponent();
         WireLibrarySearch();
@@ -64,6 +65,8 @@ public partial class MainWindow : Window
         ConnectLabel.Text = Ui.ConnectPhone;
         AutomationProperties.SetName(ConnectPhone, Ui.ConnectPhone);
         ReturnToSessions.Content = Ui.BackToSessions;
+        DirectoryAccessRequests.Changed += () =>
+            Dispatcher.BeginInvoke(() => SetPendingPairings(pendingPairings));
         initializing = false;
     }
 
@@ -93,10 +96,17 @@ public partial class MainWindow : Window
 
     internal void SetPendingPairings(int count)
     {
-        PendingBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        PendingLabel.Text = count.ToString();
-        AutomationProperties.SetName(ConnectPhone, count > 0
-            ? Ui.ConnectPhone + Ui.T($"，{count} 个待批准请求", $", {count} pending requests")
+        pendingPairings = count;
+        var directories = DirectoryAccessRequests.Devices.Length;
+        var total = count + directories;
+        PendingBadge.Visibility = total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PendingLabel.Text = total.ToString();
+        PendingBadge.SetResourceReference(Border.BackgroundProperty, directories > 0 ? "LinkWarn" : "LinkSelection");
+        PendingLabel.SetResourceReference(TextBlock.ForegroundProperty, directories > 0 ? "LinkOnAccent" : "LinkLibraryAccent");
+        var summary = Ui.PendingSummary(count, directories);
+        ConnectPhone.ToolTip = summary.Length > 0 ? summary : null;
+        AutomationProperties.SetName(ConnectPhone, summary.Length > 0
+            ? Ui.ConnectPhone + Ui.T("，", ", ") + summary
             : Ui.ConnectPhone);
     }
 
@@ -117,8 +127,8 @@ public partial class MainWindow : Window
         { ShowError(error.Message); }
     }
 
-    private IEnumerable<string> Engines() => NativeEngines.Concat(managed.Select(item => item.Engine))
-        .Concat(catalog.Current.Sessions.Select(item => item.Engine)).Distinct(StringComparer.Ordinal);
+    private IEnumerable<string> Engines() =>
+        EngineCatalog.VisibleEngines(catalog.Current.Sessions.Select(item => item.Engine), managed);
 
     private void Navigate()
     {
@@ -210,7 +220,7 @@ public partial class MainWindow : Window
                     return;
                 case "Agent 接入": await RenderAgentAccessAsync(version); return;
                 case "设备列表": await RenderDevicesAsync(version); return;
-                case "用量": await RenderUsageAsync(version); return;
+                case "用量": await RenderUsageAsync(version, force); return;
                 case "MCP 连接":
                     Page.Content = new McpPage(managed, accessMcpEngine, accessMcpPath);
                     accessMcpEngine = accessMcpPath = null;
@@ -235,12 +245,15 @@ public partial class MainWindow : Window
 
     private async Task ReadManagedAsync()
     {
+        var discovery = EngineCatalog.RefreshAsync();
         try
         {
             var reply = await LinkProtocol.CallAsync(new("managedAgents"));
             if (reply.Ok) managed = reply.Data?.Deserialize<List<ManagedAgent>>(LinkProtocol.Json) ?? [];
+            EngineCatalog.ObserveManaged(managed);
         }
         catch (Exception error) when (IsUnavailable(error)) { }
+        await discovery;
     }
 
     private void SetClosePreference(bool enabled)
@@ -326,8 +339,21 @@ public partial class MainWindow : Window
         error is IOException or TimeoutException or OperationCanceledException or JsonException;
     internal static string? ToText(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+    private static readonly Dictionary<string, SolidColorBrush> BrandBrushes = new(StringComparer.Ordinal);
+
+    internal static Brush EngineBrush(string engine, Brush fallback)
+    {
+        if (EngineCatalog.Tint(engine) is not { } tint) return fallback;
+        if (BrandBrushes.TryGetValue(tint, out var cached)) return cached;
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(tint));
+        brush.Freeze();
+        BrandBrushes[tint] = brush;
+        return brush;
+    }
+
     private FrameworkElement Badge(string engine, double size = 23) => EngineBadge.Tile(engine,
-        (Brush)Resources[engine is "claude" ? "LinkWarn" : engine is "codex" ? "LinkReady" : "LinkAccent"], size);
+        engine is "claude" ? (Brush)Resources["LinkWarn"] : engine is "codex" ? (Brush)Resources["LinkReady"]
+            : EngineBrush(engine, (Brush)Resources["LinkAccent"]), size);
     internal static TextBlock Text(string content, double size = 14, string brush = "LinkText")
     {
         var text = new TextBlock { Text = content, FontSize = size, VerticalAlignment = VerticalAlignment.Center };

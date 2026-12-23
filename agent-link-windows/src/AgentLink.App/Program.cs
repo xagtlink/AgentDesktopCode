@@ -69,7 +69,7 @@ internal static class Program
             loadingMenu = true;
             try
             {
-                await catalog.RefreshAsync();
+                await Task.WhenAll(catalog.RefreshAsync(), EngineCatalog.RefreshAsync());
                 try { await RefreshPairingBadgeAsync(); }
                 catch (Exception error) when (MainWindow.IsUnavailable(error)) { }
                 if (menu.IsVisible) menu.ShowEntries(BuildTray(), resetNavigation: false);
@@ -102,7 +102,8 @@ internal static class Program
                         Action: "openPhone", Id: "requests", Icon: "check"),
                 ]),
             new(TrayMenuEntryKind.Submenu, Ui.NewSession, Icon: "invite", Children:
-                new[] { "codex-desktop", "codex", "claude-desktop", "claude" }
+                EngineCatalog.VisibleEngines(catalog.Current.Sessions.Select(item => item.Engine))
+                .Where(engine => engine is "codex-desktop" or "codex" or "claude-desktop" or "claude" or "opencode")
                 .Select(engine => new TrayMenuEntry(TrayMenuEntryKind.Item, NativeSessions.Name(engine),
                     Action: "newSession", Id: engine, Badge: engine)).ToArray()),
             new(TrayMenuEntryKind.Item, Ui.OpenMainWindow, Action: "openMain", Icon: "open"),
@@ -163,6 +164,7 @@ internal static class Program
             if (reply.Ok && reply.Data?.Deserialize<LinkStatus>(LinkProtocol.Json) is { } state)
             {
                 pendingPairings = state.PendingCount;
+                DirectoryAccessRequests.Set(state.DirectoryRequests ?? []);
                 main.SetPendingPairings(pendingPairings);
             }
         }

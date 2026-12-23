@@ -17,6 +17,7 @@ public partial class LinkWindow : UserControl
     private readonly HashSet<string> expanded = new(StringComparer.OrdinalIgnoreCase);
     private bool working;
     private bool agentProbing;
+    private bool quotaRefreshing;
     private int statusMisses;
     private Action<bool>? closePreference;
 
@@ -120,6 +121,7 @@ public partial class LinkWindow : UserControl
             PairingApproval.IsEnabled = state.Ready;
             PairingApproval.IsChecked = !state.PairingApprovalRequired;
             Invite.IsEnabled = state.Ready && state.Enabled;
+            DirectoryAccessRequests.Set(state.DirectoryRequests ?? []);
             UpdateMembership(state);
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = state.Ready;
@@ -193,7 +195,9 @@ public partial class LinkWindow : UserControl
             devices = list.Select(d =>
                 new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
-                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"] }),
+                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
+                    BotSelection = d["botWorkspaceSelection"],
+                    Requested = DirectoryAccessRequests.Contains(Text(d, "deviceGrantId") ?? "") }),
         }, LinkProtocol.Json);
         if (sig == deviceListSig) return;
         deviceListSig = sig;
@@ -245,9 +249,12 @@ public partial class LinkWindow : UserControl
             var label = Text(device, "label") ?? grant?[..Math.Min(8, grant.Length)] ?? "手机";
             var scopes = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
             var disabled = device["controlDisabledEngines"]?.Deserialize<string[]>(LinkProtocol.Json) ?? [];
+            var requested = DirectoryAccessRequests.Contains(grant ?? "");
+            var canManage = active && (bool?)device["botWorkspaceSelection"] != true;
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -285,6 +292,16 @@ public partial class LinkWindow : UserControl
                     },
                 });
             }
+            if (requested)
+            {
+                nameCell.Children.Add(new TextBlock
+                {
+                    Text = Ui.DirectoryAccessRequest, FontSize = 10,
+                    Foreground = (Brush)Resources["LinkWarn"],
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 0, 0),
+                });
+            }
             var state = new TextBlock
             {
                 Text = active ? (system ? "占用名额" : "已配对")
@@ -296,6 +313,25 @@ public partial class LinkWindow : UserControl
             grid.Children.Add(icon); grid.Children.Add(nameCell); grid.Children.Add(state);
             if (grant is { Length: > 0 })
             {
+                if (canManage)
+                {
+                    var workspace = new Button
+                    {
+                        Content = Ui.PhoneWorkspaces, FontSize = 11, MinHeight = 24,
+                        Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(8, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    AutomationProperties.SetName(workspace, $"{Ui.PhoneWorkspaces} {label}");
+                    workspace.Click += async (_, _) =>
+                    {
+                        if (DirectoryAccessRequests.Contains(grant))
+                            await MainWindow.AcknowledgeDirectoryAsync(grant);
+                        if (Window.GetWindow(this) is MainWindow main)
+                            await main.ShowWorkspaceRequestsAsync();
+                    };
+                    Grid.SetColumn(workspace, 3);
+                    grid.Children.Add(workspace);
+                }
                 if (active && localSchedules)
                 {
                     var schedule = new Button
@@ -306,7 +342,7 @@ public partial class LinkWindow : UserControl
                     };
                     AutomationProperties.SetName(schedule, $"定时授权 {label}");
                     schedule.Click += (_, _) => OpenScheduleGrant(grant, label);
-                    Grid.SetColumn(schedule, 3);
+                    Grid.SetColumn(schedule, 4);
                     grid.Children.Add(schedule);
                 }
                 var unpair = new Button
@@ -342,7 +378,7 @@ public partial class LinkWindow : UserControl
                     reset.Stop();
                     await ActAsync(new("revokeDevice", grant));
                 };
-                Grid.SetColumn(unpair, 4);
+                Grid.SetColumn(unpair, 5);
                 grid.Children.Add(unpair);
             }
             var details = new StackPanel { Margin = new Thickness(21, 4, 0, 0) };
@@ -434,6 +470,7 @@ public partial class LinkWindow : UserControl
 
     private async Task BuildAgentListAsync()
     {
+        var discovery = EngineCatalog.RefreshAsync();
         List<ManagedAgent>? managed;
         try
         {
@@ -442,7 +479,10 @@ public partial class LinkWindow : UserControl
                 ? rows.Deserialize<List<ManagedAgent>>(LinkProtocol.Json) : null;
         }
         catch (Exception error) when (IsUnavailable(error)) { return; }
+        await discovery;
         if (managed is null) return;
+        EngineCatalog.ObserveManaged(managed);
+        PopulateRegisterEngines();
 
         var cards = WorkerCards.Enumerate();
         var current = WorkerCards.CurrentPaths();
@@ -451,6 +491,8 @@ public partial class LinkWindow : UserControl
             if (WorkerCards.TryRead(path) is { } attached) cards.Add(attached);
 
         RenderAgentList(managed, cards, current);
+        if (!agentProbing && IsVisible && Tabs.SelectedIndex == 1 && !quotaRefreshing)
+            _ = RefreshAgentQuotasAsync();
         if (agentProbing || !IsVisible || Tabs.SelectedIndex != 1) return;
         var stale = DateTime.UtcNow.AddSeconds(-30);
         var due = cards.FirstOrDefault(card =>
@@ -458,11 +500,31 @@ public partial class LinkWindow : UserControl
         if (due is not null) _ = ProbeAgentAsync(due.Path);
     }
 
+    private static string QuotaSnapshot() => string.Join("|", AgentQuotaStore.Quotas.OrderBy(pair => pair.Key)
+        .Select(pair => $"{pair.Key}:{pair.Value.Remaining:0.###}:{pair.Value.Primary.Label}:{pair.Value.Primary.ResetsAt?.UtcTicks}"));
+
+    private async Task RefreshAgentQuotasAsync()
+    {
+        quotaRefreshing = true;
+        try
+        {
+            var before = QuotaSnapshot();
+            await AgentQuotaStore.RefreshAsync();
+            if (QuotaSnapshot() != before)
+            {
+                agentListSig = null;
+                if (IsVisible && Tabs.SelectedIndex == 1) await BuildAgentListAsync();
+            }
+        }
+        finally { quotaRefreshing = false; }
+    }
+
     private void RenderAgentList(List<ManagedAgent> managed, List<TrayWorkerCard> cards, IReadOnlyList<string> current)
     {
         var sig = JsonSerializer.Serialize(new
         {
             Managed = managed,
+            Quotas = QuotaSnapshot(),
             External = cards.Select(card => new
             {
                 Card = card,
@@ -496,15 +558,7 @@ public partial class LinkWindow : UserControl
     private static string ManagedTitle(ManagedAgent agent)
     {
         var name = Path.GetFileName(agent.Project.TrimEnd(Path.DirectorySeparatorChar));
-        var engine = agent.Engine switch
-        {
-            "claude" => "Claude",
-            "codex" => "Codex",
-            "pi" => "Sage Pi",
-            "devin" => "Devin",
-            _ => agent.Engine,
-        };
-        return engine + " · " + (name is { Length: > 0 } ? name : "workspace");
+        return EngineCatalog.Name(agent.Engine) + " · " + (name is { Length: > 0 } ? name : "workspace");
     }
 
     private FrameworkElement ManagedRow(ManagedAgent agent)
@@ -515,6 +569,7 @@ public partial class LinkWindow : UserControl
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -536,13 +591,21 @@ public partial class LinkWindow : UserControl
         });
         Grid.SetColumn(texts, 1);
 
+        var quota = AgentQuotaStore.Quota(agent.Engine);
+        if (quota is not null)
+        {
+            var indicator = AgentQuotaStore.Indicator(quota, NativeSessions.Name(agent.Engine));
+            Grid.SetColumn(indicator, 2);
+            head.Children.Add(indicator);
+        }
+
         var chevron = new TextBlock
         {
             Text = expanded.Contains(expandKey) ? "▾" : "▸", FontSize = 11,
             Foreground = (Brush)Resources["LinkSecondary"],
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(chevron, 2);
+        Grid.SetColumn(chevron, 3);
 
         var toggle = new CheckBox
         {
@@ -551,7 +614,7 @@ public partial class LinkWindow : UserControl
             Margin = new Thickness(10, 0, 0, 0),
         };
         AutomationProperties.SetName(toggle, agent.Enabled ? $"停用 {ManagedTitle(agent)}" : $"启用 {ManagedTitle(agent)}");
-        Grid.SetColumn(toggle, 3);
+        Grid.SetColumn(toggle, 4);
         toggle.Click += async (_, _) =>
         {
             toggle.IsEnabled = false;
@@ -923,9 +986,22 @@ public partial class LinkWindow : UserControl
         RegisterProject.Focus();
     }
 
-    private void RegisterAgent_Click(object sender, RoutedEventArgs e) =>
-        RegisterForm.Visibility = RegisterForm.Visibility == Visibility.Visible
-            ? Visibility.Collapsed : Visibility.Visible;
+    private void PopulateRegisterEngines()
+    {
+        var current = RegisterEngine.Text?.Trim();
+        RegisterEngine.ItemsSource = EngineCatalog.RegistrationEngines().ToArray();
+        if (string.IsNullOrWhiteSpace(current)) RegisterEngine.SelectedIndex = 0;
+    }
+
+    private void RegisterAgent_Click(object sender, RoutedEventArgs e)
+    {
+        if (RegisterForm.Visibility != Visibility.Visible)
+        {
+            PopulateRegisterEngines();
+            RegisterForm.Visibility = Visibility.Visible;
+        }
+        else RegisterForm.Visibility = Visibility.Collapsed;
+    }
 
     private void RegisterCancel_Click(object sender, RoutedEventArgs e) =>
         RegisterForm.Visibility = Visibility.Collapsed;
@@ -1163,7 +1239,7 @@ public partial class LinkWindow : UserControl
 
     private Brush TintBrush(string? engine)
     {
-        if (TrayMenuModel.EngineTint(engine) is { } hex)
+        if (EngineCatalog.Tint(engine ?? "") is { } hex)
         {
             try { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
             catch (FormatException) { }

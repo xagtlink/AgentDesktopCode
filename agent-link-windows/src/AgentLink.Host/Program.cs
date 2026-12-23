@@ -72,6 +72,7 @@ internal sealed partial class LinkHost : IDisposable
     }) { Timeout = TimeSpan.FromSeconds(seconds) };
     private readonly HttpClient owner = OwnerClient(5);
     private readonly HttpClient scheduleOwner = OwnerClient(55);
+    private readonly HttpClient chatGptOwner = OwnerClient(60);
     private readonly string computer = Environment.MachineName;
     private readonly SemaphoreSlim mutations = new(1, 1);
     private readonly UpdateActivity updateActivity = new();
@@ -185,7 +186,6 @@ internal sealed partial class LinkHost : IDisposable
 
     private async Task RunGatewayAsync(CancellationToken cancellation)
     {
-        lastDirectoryCatalog = null;
         var data = Path.Combine(LinkProtocol.Root, "gateway");
         Directory.CreateDirectory(data);
         var portsFile = Path.Combine(LinkProtocol.Root, "ports.json");
@@ -449,8 +449,14 @@ internal sealed partial class LinkHost : IDisposable
         req.Headers.Authorization = new("Bearer", identity!.OwnerToken);
         req.Headers.Add("X-Client-Session", identity.ClientToken);
         if (body is not null) req.Content = System.Net.Http.Json.JsonContent.Create(body);
-        var client = route is "workbench-member" or "workbench-bots" or "local-schedules" or "local-pi-model" || route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
-            ? scheduleOwner : owner;
+        var client = route is "workbench-member" or "workbench-bots" or "local-schedules" or "local-pi-model"
+            or "relay-nodes/measure"
+            || route == ScheduleTransferRequests.Route || route.StartsWith(ScheduleTransferRequests.Route + "/", StringComparison.Ordinal)
+            ? scheduleOwner
+            : route == "account-usage" || route.StartsWith("mcp-readers", StringComparison.Ordinal)
+                || route.StartsWith("xagt-peers", StringComparison.Ordinal) || route.StartsWith("xagt-materials", StringComparison.Ordinal)
+                || route == "mcp-reader-choices"
+                ? chatGptOwner : owner;
         using var response = await client.SendAsync(req, cancellation);
         var text = await response.Content.ReadAsStringAsync(cancellation);
         var node = string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
@@ -469,6 +475,15 @@ internal sealed partial class LinkHost : IDisposable
         var available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
         await ApplyPhoneDirectoriesAsync(devices, cancellation);
         RefreshPhoneGroups(workspaceCatalog, available, devices);
+        if (managed.SetPreparedRoutes(PreparedRoutes(devices)))
+        {
+            await managed.ReconcileAsync(cancellation);
+            cap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation) ?? cap;
+            devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray ?? devices;
+            workspaceCatalog = cap?["localSource"] ?? workspaceCatalog;
+            available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
+            RefreshPhoneGroups(workspaceCatalog, available, devices);
+        }
         foreach (var key in workspaceAccess.Pending.ToArray())
         {
             var agent = managed.List().FirstOrDefault(row => row.Key == key);
@@ -478,7 +493,12 @@ internal sealed partial class LinkHost : IDisposable
             workspaceAccess.SetPending(key, false);
         }
         var scopesSynced = await SyncWorkspaceAccessAsync(available, devices, cancellation);
-        if (scopesSynced && devices != null) await PublishPhoneGroupsAsync(cancellation);
+        if (scopesSynced && devices != null)
+        {
+            devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray ?? devices;
+            await PublishPhoneGroupsAsync(devices, cancellation);
+            await RefreshDirectoryRequestsAsync(devices, cancellation);
+        }
         var requests = await OwnerAsync(HttpMethod.Get, "pairing-requests", null, cancellation) as JsonArray;
         var member = connector.GetSnapshot();
         var message = !enabled ? "手机连接已关闭" : scopesSynced ? "后台已就绪" : "手机授权同步暂未完成";
@@ -492,14 +512,23 @@ internal sealed partial class LinkHost : IDisposable
             cap?["dailyOrigin"]?.GetValue<string>(), pairingApproval,
             cap?["acsSessionCreate"]?.GetValue<bool>() == true,
             cap?["localSchedules"]?.GetValue<bool>() == true,
-            member.Qr, member.SignedIn, devices?.Count(LinkProtocol.OccupiesPairingSlot), member.EmailPending);
+            member.Qr, member.SignedIn, devices?.Count(LinkProtocol.OccupiesPairingSlot), member.EmailPending,
+            DirectoryRequests: directoryRequests);
     }
 
     private async Task<bool> SyncWorkspaceAccessAsync(IReadOnlySet<LaunchScope> available, JsonArray? devices, CancellationToken cancellation)
     {
         var selected = workspaceAccess.Read(devices);
+        var dynamicByDevice = new Dictionary<string,IReadOnlySet<string>>(StringComparer.Ordinal);
+        foreach (var device in devices?.OfType<JsonObject>() ?? [])
+            if ((string?)device["deviceGrantId"] is { Length: > 0 } deviceId)
+                dynamicByDevice[deviceId] = phoneGroups.PreparedProjectIds(deviceId);
+        IEnumerable<LaunchScope> PrivateScopes(string device) =>
+            phoneGroups.Scopes(device).Concat(available.Where(scope =>
+                dynamicByDevice.GetValueOrDefault(device)?.Contains(scope.ProjectId) == true));
         var synced = true;
-        foreach (var (deviceId, body) in DeviceScopeSync.Changes(selected, available, devices, phoneGroups.Scopes))
+        foreach (var (deviceId, body) in DeviceScopeSync.Changes(selected, available, devices, PrivateScopes,
+            phoneGroups.Restricted))
         {
             try
             {
@@ -693,7 +722,9 @@ internal sealed partial class LinkHost : IDisposable
                 try
                 {
                     var request = await LinkProtocol.ReadAsync<LinkRequest>(channel, deadline.Token);
-                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi" or "piModelSelect") deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                    if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi" or "piModelSelect"
+                        || request.Operation is "accountUsage" or "chatGptReaders" or "chatGptChoices" or "chatGptIssue" or "chatGptSnippet" or "chatGptTest" or "chatGptRevoke"
+                            or "chatGptPairTicket" or "chatGptPairOpen" or "chatGptPairConfirm" or "chatGptPeers" or "chatGptPeerRemove") deadline.CancelAfter(TimeSpan.FromSeconds(60));
                     if (request.Operation == "agentWorkbenchAttach") deadline.CancelAfter(TimeSpan.FromSeconds(110));
                     LinkReply reply;
                     try { reply = await HandleAsync(request, deadline.Token); }
@@ -775,6 +806,8 @@ internal sealed partial class LinkHost : IDisposable
             if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");
             return await ScheduleTransferRequests.HandleAsync(request, OwnerAsync, cancellation);
         }
+        if (request.Operation == "accountUsage") return await AccountUsageAsync(request, cancellation);
+        if (request.Operation.StartsWith("chatGpt", StringComparison.Ordinal)) return await ChatGptHandleAsync(request, cancellation);
         if (request.Operation is "relayNodes" or "relayMeasure" or "relaySelect")
         {
             if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");
@@ -794,6 +827,8 @@ internal sealed partial class LinkHost : IDisposable
         await mutations.WaitAsync(cancellation);
         try
         {
+            if (request.Operation == "acpDiscovery")
+                return new(true, Data: JsonSerializer.SerializeToNode(managed.DiscoveryView(), LinkProtocol.Json));
             if (request.Operation == "managedAgents")
             {
                 var rows = JsonSerializer.SerializeToNode(managed.List(), LinkProtocol.Json)!.AsArray();
@@ -952,6 +987,8 @@ internal sealed partial class LinkHost : IDisposable
                     return await PhoneRequestsAsync(cancellation);
                 case "decidePhoneWorkspace":
                     return await DecidePhoneWorkspaceAsync(request, cancellation);
+                case "acknowledgePhoneDirectory":
+                    return await AcknowledgePhoneDirectoryAsync(request, cancellation);
                 case "handoffSigningKey":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "work-handoffs/signing-key", null, cancellation));
                 case "handoffPeers":
@@ -1185,7 +1222,9 @@ internal sealed partial class LinkHost : IDisposable
                     var inviteCap = await readCapabilities;
                     var paired = await readDevices as JsonArray;
                     var selected = workspaceAccess.Read(paired);
-                    var scopes = LaunchScopes.FromCatalog(inviteCap?["localSource"]).Where(selected.Contains).ToArray();
+                    var restricted = phoneGroups.Restricted;
+                    var scopes = LaunchScopes.FromCatalog(inviteCap?["localSource"]).Where(scope =>
+                        selected.Contains(scope) && !restricted.Contains(scope.ProjectId)).ToArray();
                     var actions = new List<string> { "OBSERVE", "CONTROL", "INTERACT", "APPROVE" };
                     if (scopes.Length > 0)
                     {

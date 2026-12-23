@@ -18,6 +18,7 @@ public partial class LinkWindow
     private bool memberProfileRequested;
     private bool memberProfileLoading;
     private int memberProfileVersion;
+    private int? memberRelayLatency;
     private DateTimeOffset nextRelayRefresh;
 
     private bool MemberIsSignedIn => memberStatus is { MemberSignedIn: true } or { MemberState: "LINKED" };
@@ -64,6 +65,7 @@ public partial class LinkWindow
             SetMemberMessage(MemberProfileFeedback, null);
             SetMemberMessage(MemberRelayFeedback, null);
             MemberRelayInfo.Tag = null;
+            memberRelayLatency = null;
             nextRelayRefresh = default;
             if (MemberIsSignedIn || wasSignedIn)
             {
@@ -140,11 +142,21 @@ public partial class LinkWindow
                 : phase == "ERROR" ? T("远程中继暂不可用。", "The remote relay is unavailable.")
                 : T("正在连接远程中继…", "Connecting to the remote relay…");
         }
-        else if (nextRelayRefresh == default || MemberRelayInfo.Tag is not string node)
+        else if (nextRelayRefresh == default)
             MemberRelayInfo.Text = T("远程中继已连接。", "Remote relay connected.");
         else
-            MemberRelayInfo.Text = T($"远程中继已连接 · {node}", $"Remote relay connected · {node}");
-        if (!signedIn || phase != "LINKED") MemberRelayInfo.Tag = null;
+        {
+            var node = MemberRelayInfo.Tag as string;
+            var latency = memberRelayLatency is int ms ? $" ·  {ms} ms" : "";
+            MemberRelayInfo.Text = node is null
+                ? T($"远程中继已连接{latency}", $"Remote relay connected{latency}")
+                : T($"远程中继已连接 · {node}{latency}", $"Remote relay connected · {node}{latency}");
+        }
+        if (!signedIn || phase != "LINKED")
+        {
+            MemberRelayInfo.Tag = null;
+            memberRelayLatency = null;
+        }
 
         var qr = qrPending ? memberStatus?.MemberQr : null;
         if (qr != shownMemberQr)
@@ -345,7 +357,16 @@ public partial class LinkWindow
                 memberStatus?.MemberState == "LINKED" && reply.Ok)
             {
                 var route = RelayNodesWindow.Connected(reply.Data);
+                var connectedIds = RelayNodesWindow.ConnectedIds(reply.Data);
                 MemberRelayInfo.Tag = route is null ? null : RelayNodesWindow.NodeLabel(route);
+                if (connectedIds.Length > 0)
+                {
+                    await RelayMeasurements.LoadAsync();
+                    if (Tabs.SelectedItem != Member || !MemberIsSignedIn || memberStatus?.MemberId != id ||
+                        memberStatus?.MemberState != "LINKED") return;
+                    memberRelayLatency = RelayMeasurements.BestConnected(connectedIds);
+                }
+                else memberRelayLatency = null;
                 RenderMembership();
             }
         }

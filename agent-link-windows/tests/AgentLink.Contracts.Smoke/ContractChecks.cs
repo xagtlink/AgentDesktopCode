@@ -9,6 +9,7 @@ internal static class ContractChecks
         {
             case "contract-relay-lines": RelayLines(); break;
             case "contract-relay-invite": RelayInvite(); break;
+            case "contract-relay-latency": RelayLatencyCheck(); break;
             case "contract-launch-scopes": LaunchScopesCheck(); break;
             case "contract-phone-workspaces": PhoneWorkspaceCheck.Run(); break;
             case "contract-local-schedule-grant": LocalScheduleGrantCheck.RunAsync().GetAwaiter().GetResult(); break;
@@ -16,10 +17,53 @@ internal static class ContractChecks
             case "contract-menu-model": MenuModel(); break;
             case "contract-quick-configuration": QuickConfiguration(); break;
             case "contract-update-schedule": WindowsUpdateScheduleCheck.Run(); break;
+            case "contract-chatgpt-credentials": ChatGptCredentialsCheck(); break;
             case "contract-member-logout": MemberLogoutCheck(); break;
             default: throw new ArgumentException("Unknown contract case.");
         }
         Console.WriteLine($"PASS: {mode}.");
+    }
+
+    private static void ChatGptCredentialsCheck()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "Agent Link chatgpt smoke", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "env.properties");
+        var id = Guid.NewGuid().ToString("N").ToUpperInvariant();
+        var original = new byte[] { 0xEF, 0xBB, 0xBF }
+            .Concat(System.Text.Encoding.UTF8.GetBytes("OTHER=保留\r\nKEEP=1\r\nXAGT_CHATGPT_" + new string('A', 32) + "=old\r\n"))
+            .ToArray();
+        try
+        {
+            File.WriteAllBytes(file, original);
+            var profile = new ChatGptProfile("http://127.0.0.1:41001",
+                "xgr-" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24))
+                    .Replace('+', '-').Replace('/', '_').TrimEnd('='),
+                ["xagt_list_targets", "xagt_list_sessions", "xagt_get_activity"],
+                "xgrd-" + Guid.NewGuid(), DateTimeOffset.UtcNow.AddDays(5).ToString("O"));
+            ChatGptCredentials.Change(id, profile, file);
+            var written = File.ReadAllBytes(file);
+            if (!written.AsSpan(0, original.Length).SequenceEqual(original))
+                throw new InvalidOperationException("ChatGPT credential update did not preserve existing bytes.");
+            var line = System.Text.Encoding.ASCII.GetString(written, original.Length, written.Length - original.Length);
+            if (!line.StartsWith("XAGT_CHATGPT_" + id + "=", StringComparison.Ordinal) || !line.EndsWith('\n') ||
+                line.Contains('\r'))
+                throw new InvalidOperationException("ChatGPT credential row format is wrong.");
+            try { ChatGptCredentials.Change(id, profile, file); throw new InvalidOperationException("Duplicate row accepted."); }
+            catch (IOException) { }
+            if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(written))
+                throw new InvalidOperationException("Duplicate failure modified the credential file.");
+            var access = new FileInfo(file).GetAccessControl()
+                .GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+                .Cast<System.Security.AccessControl.FileSystemAccessRule>().ToArray();
+            if (access.Length == 0 || access.Any(rule => rule.IsInherited))
+                throw new InvalidOperationException("Credential file retained inherited access.");
+            ChatGptCredentials.Change(id, null, file);
+            if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(original))
+                throw new InvalidOperationException("Credential removal did not restore existing bytes.");
+            ChatGptCredentials.Change(id, null, file);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static void MemberLogoutCheck()
@@ -141,6 +185,32 @@ internal static class ContractChecks
 
         var httpRoute = new RelayRoute("svc-1", "asg-1", "http://api.steercrew.com", "host-1", "store-1", pin);
         if (RelayContract.TryInjectRelay(clean, httpRoute, cap)) throw new InvalidOperationException("http member origin injected");
+    }
+
+    private static void RelayLatencyCheck()
+    {
+        var measured = DateTimeOffset.Parse("2026-12-21T00:00:00.000Z", System.Globalization.CultureInfo.InvariantCulture);
+        var samples = new Dictionary<string, int> { ["a"] = 81, ["b"] = 45, ["c"] = -1, ["d"] = 120 };
+        if (RelayLatency.BestConnected(["a", "b"], samples, measured, measured.AddSeconds(300)) is not null)
+            throw new InvalidOperationException("stale measurement accepted at cache boundary");
+        if (RelayLatency.BestConnected(["a", "b"], samples, measured, measured.AddSeconds(299)) != 45)
+            throw new InvalidOperationException("fresh minimum among connected nodes rejected");
+        if (RelayLatency.BestConnected(["a", "d", "c"], samples, measured, measured.AddSeconds(1)) != 81)
+            throw new InvalidOperationException("negative or unrelated sample affected minimum");
+        if (RelayLatency.BestConnected([], samples, measured, measured) is not null ||
+            RelayLatency.BestConnected(["a"], samples, null, measured) is not null)
+            throw new InvalidOperationException("missing connection or timestamp returned latency");
+
+        var parsed = JsonNode.Parse("""
+            {"nodes":[{"nodeId":"a","latencyMs":81},{"nodeId":"b","latencyMs":null},
+                      {"nodeId":"c","latencyMs":-1},{"nodeId":"d","latencyMs":120}],
+             "measuredAt":"2026-12-21T00:00:00.000Z"}
+            """);
+        if (!RelayLatency.TryParseMeasure(parsed, out var next, out var at) ||
+            at != measured || next.Count != 2 || next["a"] != 81 || next["d"] != 120)
+            throw new InvalidOperationException("relay measure response parsed incorrectly");
+        if (RelayLatency.TryParseMeasure(JsonNode.Parse("""{"nodes":[]}"""), out _, out _))
+            throw new InvalidOperationException("measurement without timestamp accepted");
     }
 
     private static void LaunchScopesCheck()

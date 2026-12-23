@@ -10,6 +10,7 @@
   <ItemGroup>
     <Resource Include="Assets/AgentLink.ico" />
     <Resource Include="Assets/ClaudeDesktop.png;Assets/CodexDesktop.png" />
+    <EmbeddedResource Include="../../docs/vpn-routing.zh-CN.md" LogicalName="AgentLink.vpn-routing.zh-CN.md" WithCulture="false" />
     <None Update="NativeSessions.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <ProjectReference Include="../AgentLink.Contracts/AgentLink.Contracts.csproj" />

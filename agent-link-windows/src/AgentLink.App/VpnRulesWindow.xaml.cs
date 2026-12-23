@@ -35,6 +35,7 @@ internal partial class VpnRulesWindow : Window
         RelayNode.Content = ConnectionTestWindow.NodeTitle(Site.Relay);
         ServiceNode.Content = ConnectionTestWindow.NodeTitle(Site.Service);
         Retest.Content = T("返回并重测", "Retest");
+        Guide.Content = T("使用说明", "Guide");
         Clients.ItemsSource = VpnClient.All;
         Clients.SelectedItem = detected ?? VpnClient.All[0];
     }
@@ -111,6 +112,9 @@ internal partial class VpnRulesWindow : Window
         TestAgain = true;
         Close();
     }
+
+    private void Guide_Click(object sender, RoutedEventArgs e) =>
+        new VpnGuideWindow { Owner = this }.ShowDialog();
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {
