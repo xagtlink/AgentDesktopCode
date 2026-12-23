@@ -11,7 +11,7 @@ const clientId = 'agent-link';
 // Effective set = requested ∩ agent-kind cap (center scopes.py): work:*
 // + agent:self:* + relay:connect — the enrollment scope spec §10.1 fixes.
 const scopes = ['work:read', 'work:write', 'sync:write',
-  'agent:self:read', 'agent:self:revoke', 'relay:connect'];
+  'agent:self:read', 'agent:self:revoke', 'relay:connect', 'mail:use'];
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value);
 const credential = (value: unknown): value is string =>

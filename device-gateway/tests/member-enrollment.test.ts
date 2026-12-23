@@ -151,6 +151,7 @@ it('declares the device key and PAC relay trust in the enrollment binding', asyn
       .toEqual(['certificateSha256', 'personalHostId', 'storeId']);
     expect(Buffer.from(String(binding.pubkey), 'base64')).toHaveLength(32);
     expect(deviceBody!.scope).toContain('relay:connect');
+    expect(deviceBody!.scope).toContain('mail:use');
 
     vi.advanceTimersByTime(2000);
     expect(await member.poll(pending.id)).toMatchObject({ state: 'signed_in' });

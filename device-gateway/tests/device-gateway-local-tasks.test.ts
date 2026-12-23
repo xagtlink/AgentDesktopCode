@@ -2272,6 +2272,16 @@ describe('LocalTaskAccess multi-backend routing', () => {
     expect(fx.posts('/local/v1/task-preflights')).toHaveLength(0);
   });
 
+  it('reports explicit messages before a running task completes', async () => {
+    const { access, devices } = multiHarness();
+    fx2.tasks['pi-t1'] = {taskId:'pi-t1', state:'RUNNING', phoneMessages:[
+      {id:'msg-12345678-1234-1234-1234-123456789abc', text:'Build complete'},
+      {id:'bad', text:'ignore'}]};
+    const read = await access.signal(devices.get('dev1')!,
+      {kind:'WORKER_LOCAL',backendStoreId:PI,taskId:'pi-t1'}, Date.now()+5000);
+    expect(read.signals.map(row=>row.title)).toEqual(['Build complete']);
+  });
+
   it('signal reads from the backend named by the resource', async () => {
     const { access, devices } = multiHarness();
     const read = await access.signal(

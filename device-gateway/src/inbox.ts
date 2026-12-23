@@ -332,14 +332,15 @@ export class PersonalInbox implements GatewayInbox {
       }
       const byKind = new Map<string, Signal[]>();
       let inputs = 0;
-      let results = 0;
+      let results = 0, messages = 0;
       let attention = 0;
       let overflow = false;
       for (const signal of current) {
         if (signal == null || !KINDS.has(signal.kind) || signal.eventKey == null || !verifiedKinds.has(signal.kind)) continue;
-        const cap = signal.kind === 'NEEDS_INPUT' ? MAX_INPUT_ITEMS
+        const phone = signal.kind === 'RESULT_READY' && signal.eventKey.startsWith('phone:');
+        const cap = phone ? 8 : signal.kind === 'NEEDS_INPUT' ? MAX_INPUT_ITEMS
           : signal.kind === 'RESULT_READY' ? MAX_RESULT_ITEMS : MAX_ATTENTION_ITEMS;
-        const used = signal.kind === 'NEEDS_INPUT' ? ++inputs
+        const used = phone ? ++messages : signal.kind === 'NEEDS_INPUT' ? ++inputs
           : signal.kind === 'RESULT_READY' ? ++results : ++attention;
         if (used > cap) { overflow = true; continue; }
         const bucket = byKind.get(signal.kind);

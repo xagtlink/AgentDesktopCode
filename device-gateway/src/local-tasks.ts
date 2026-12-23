@@ -1837,6 +1837,21 @@ export class LocalTaskAccess {
         title: LocalTaskAccess.title(reason === '' ? state : reason, '需要注意'),
       });
     }
+    // Explicit phone updates can arrive before the final output.
+    if (Array.isArray(task.phoneMessages)) {
+      for (const message of task.phoneMessages.slice(-8)) {
+        if (!isRecord(message) || typeof message.id !== 'string' ||
+            !/^msg-[a-f0-9-]{36}$/.test(message.id) ||
+            typeof message.text !== 'string' || !message.text.trim() || message.text.length > 512) continue;
+        read.signals.push({
+          kind: 'RESULT_READY', eventKey: 'phone:' + message.id,
+          sourceRevision: hash(message.id), coverage: 'PARTIAL_RESULT',
+          subject: { type: 'NATIVE_TASK', taskId, state, generation, nativeSessionId: session,
+            nativeTurnId: asText(message.turn), currentCommandId: command },
+          title: LocalTaskAccess.title(message.text.slice(0, 120), 'Agent 消息'),
+        });
+      }
+    }
     if (RESULT_STATES.has(state) || quiescent) {
       try {
         const output = this.ok(await this.source(
