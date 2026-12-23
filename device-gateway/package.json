@@ -16,7 +16,7 @@
     "@types/node": "^26.6.1",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
-    "vitest": "^3.2.7"
+    "vitest": "4.1.12"
   },
   "dependencies": {
     "@js-temporal/polyfill": "0.5.1",

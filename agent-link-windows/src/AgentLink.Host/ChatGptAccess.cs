@@ -295,7 +295,7 @@ internal sealed partial class LinkHost
             args = [{{Quote(script)}}, "--chatgpt-read", {{Quote(id)}}]
             required = false
             tool_timeout_sec = 25
-            env = { LINK_PROFILE_FILE = {{Quote(ChatGptCredentials.DefaultFile)}} }
+            env = { LINK_PROFILE_FILE = {{Quote(ChatGptCredentials.ForProfile(id))}} }
             """;
     }
 
@@ -310,7 +310,7 @@ internal sealed partial class LinkHost
         launch.ArgumentList.Add(id);
         launch.Environment.Clear();
         launch.Environment["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
-        launch.Environment["LINK_PROFILE_FILE"] = ChatGptCredentials.DefaultFile;
+        launch.Environment["LINK_PROFILE_FILE"] = ChatGptCredentials.ForProfile(id);
         using var process = WindowsSession.StartChild(launch) ?? throw new IOException("测试进程启动失败。");
         try { process.StandardInput.Close(); } catch (IOException) { }
         _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);

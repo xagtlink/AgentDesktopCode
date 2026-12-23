@@ -1,1 +1,2 @@
-data/observations.db*
+data/*.db*
+data/*.sqlite*

@@ -25,6 +25,12 @@ public partial class LinkWindow : UserControl
     public LinkWindow()
     {
         InitializeComponent();
+        RegisterEngine.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+            new TextChangedEventHandler((_, e) =>
+            {
+                if (e.OriginalSource is TextBox editor)
+                    RegisterSkip.IsChecked = ManagedAgent.DefaultSkipPermissions(editor.Text);
+            }));
         ApplyTheme();
         InitializeMembership();
         IsVisibleChanged += (_, _) =>

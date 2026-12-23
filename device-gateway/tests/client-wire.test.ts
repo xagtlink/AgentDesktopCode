@@ -5,7 +5,7 @@ import { sourceKey, ref, unref, excerpt, exact, text, id } from '../src/client-w
 import { GatewayError } from '../src/protocol';
 
 // Java reference conformance fixtures shipped with the client-access contract.
-const VECTORS = process.env.CLIENT_ACCESS_CONTRACT_DIRECTORY ?? fileURLToPath(new URL('../../../AgentCodeService/agent-code-runtime/src/main/resources/contracts/client-access/v1', import.meta.url));
+const VECTORS = process.env.CLIENT_ACCESS_CONTRACT_DIRECTORY ?? fileURLToPath(new URL('../../client-access/contracts', import.meta.url));
 const sourceKeys = JSON.parse(readFileSync(`${VECTORS}/source-key-vectors.json`, 'utf8')) as { values: string[]; sourceKey: string }[];
 const refs = JSON.parse(readFileSync(`${VECTORS}/reference-vectors.json`, 'utf8')) as { reference: string; prefix: string; value: Record<string, unknown> }[];
 

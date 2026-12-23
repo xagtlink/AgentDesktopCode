@@ -11,15 +11,49 @@ internal sealed record ChatGptProfile(string Origin, string Token, string[] Tool
 
 internal sealed class ChatGptCredentials
 {
+    // Legacy installations only. Never create new profiles here by default.
     internal const string DefaultFile = @"D:\project\env\env.properties";
     private const string Prefix = "XAGT_CHATGPT_";
     private const int MaxBytes = 4 * 1024 * 1024;
+
+    private static string UserFile => Path.Combine(LinkProtocol.Root, "env.properties");
+    private static string? ConfiguredFile => Environment.GetEnvironmentVariable("LINK_PROFILE_FILE");
+
+    internal static string NoticeFile()
+    {
+        var configured = Environment.GetEnvironmentVariable("DEVICE_GATEWAY_NOTICE_PROPERTIES_FILE");
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+        // A new ChatGPT profile must not hide an existing notice configuration.
+        return File.Exists(DefaultFile) ? DefaultFile : UserFile;
+    }
+
+    internal static string ForProfile(string id) => ResolveFile(id, ConfiguredFile, UserFile, DefaultFile);
+
+    internal static string ResolveFile(string? id, string? configured, string current, string legacy)
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            if (!Path.IsPathFullyQualified(configured)) throw new IOException("凭据文件路径无效。");
+            return Path.GetFullPath(configured);
+        }
+        if (id is null || !File.Exists(legacy)) return current;
+        var owner = WindowsIdentity.GetCurrent().User ?? throw new IOException("无法确认当前 Windows 账户。");
+        var prefix = Encoding.ASCII.GetBytes(Prefix + id + "=");
+        bool HasProfile(string path)
+        {
+            if (!File.Exists(path)) return false;
+            if (IsReparse(Path.GetDirectoryName(path)!)) throw new IOException("凭据文件路径不安全。");
+            return Matches(ReadStrict(path, owner), prefix).Count > 0;
+        }
+        return !HasProfile(current) && HasProfile(legacy) ? legacy : current;
+    }
 
     internal static void Change(string id, ChatGptProfile? value, string? file = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-F0-9]{32}$"))
             throw new IOException("授权标识无效。");
-        file ??= DefaultFile;
+        file ??= ResolveFile(value is null ? id : null, ConfiguredFile, UserFile, DefaultFile);
+        if (value is null && !File.Exists(file)) return;
         if (!Path.IsPathFullyQualified(file)) throw new IOException("凭据文件路径无效。");
         var full = Path.GetFullPath(file);
         var directory = Path.GetDirectoryName(full) ?? throw new IOException("凭据文件目录无效。");

@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<9", "httpx>=0.28,<1"]
+test = ["pytest>=9.0.3,<10", "httpx>=0.28,<1"]
 s3 = ["botocore>=1.40,<2"]
 
 [project.scripts]

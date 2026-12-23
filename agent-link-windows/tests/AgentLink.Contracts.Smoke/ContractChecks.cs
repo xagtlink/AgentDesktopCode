@@ -42,6 +42,15 @@ internal static class ContractChecks
                 ["xagt_list_targets", "xagt_list_sessions", "xagt_get_activity"],
                 "xgrd-" + Guid.NewGuid(), DateTimeOffset.UtcNow.AddDays(5).ToString("O"));
             ChatGptCredentials.Change(id, profile, file);
+            var current = Path.Combine(dir, "current.properties");
+            if (ChatGptCredentials.ResolveFile(null, null, current, file) != current ||
+                ChatGptCredentials.ResolveFile(id, null, current, file) != file ||
+                ChatGptCredentials.ResolveFile(id, current, current, file) != current)
+                throw new InvalidOperationException("New, legacy or explicit profile path is wrong.");
+            ChatGptCredentials.Change(new string('B', 32), profile, current);
+            if (ChatGptCredentials.ResolveFile(id, null, current, file) != file ||
+                ChatGptCredentials.ResolveFile(new string('B', 32), null, current, file) != current)
+                throw new InvalidOperationException("Coexisting profiles were not resolved by id.");
             var written = File.ReadAllBytes(file);
             if (!written.AsSpan(0, original.Length).SequenceEqual(original))
                 throw new InvalidOperationException("ChatGPT credential update did not preserve existing bytes.");
@@ -215,6 +224,9 @@ internal static class ContractChecks
 
     private static void LaunchScopesCheck()
     {
+        if (ManagedAgent.DefaultSkipPermissions("claude") || ManagedAgent.DefaultSkipPermissions("Claude-Desktop") ||
+            ManagedAgent.DefaultSkipPermissions(null) || !ManagedAgent.DefaultSkipPermissions("codex"))
+            throw new InvalidOperationException("Unexpected registration permission defaults.");
         var catalog = JsonNode.Parse("""
             {"available":true,"backendStoreId":"backend-1","projects":[
               {"projectId":"proj-a","availability":"AVAILABLE"},
