@@ -36,13 +36,11 @@ Windows x64 预览包名为 `Sage Code Setup <版本>.exe`。安装后从开始�
 
 联验真实首条回复时，设置 `SAGE_CODE_TEST_EXECUTABLE`、`SAGE_LINK_TEST_HOST` 和模型环境，使用支持 `node:sqlite` 的 Node 运行 `node scripts/sage-pi-first-reply-e2e.mjs`。它用独立测试身份启用内置 Worker，发送随机标记，关闭并重新打开桌面，然后核对 Worker 的回复与任务 ID。可用 `SAGE_CODE_EVIDENCE_DIR` 指定截图与结果目录。
 
-跨端审批联验复用这个入口。先设置 `SAGE_APPROVAL_TEST_CONFIG` 为本机临时目录下一个尚未存在的 JSON 文件路径。桌面准备好后会创建短期测试配置。在 AgentMobileCode 的 `agent-control-mobile` 中运行 `flutter test -d <Android设备> --dart-define-from-file=<测试配置路径> integration_test/sage_code_approval_test.dart`，并事先用 `adb reverse tcp:<测试端口> tcp:<测试端口>` 将同一台设备接入桌面输出的回环测试端口。Control 使用正常配对、任务授权和 HTTPS 接口，测试配置只用于协调两端点击顺序。两端通过后核对 `approval-evidence.json` 的运行平台、原请求 ID 和决定。
+## 会话与变更
 
-Android 联验设置环境变量 `PAC_ANDROID_ACCEPTANCE=true` 使用独立验收包名。也可以在 Windows 开发机运行 `flutter test --dart-define-from-file=<测试配置路径> test/sage_code_approval_host_test.dart` 执行同一套 Control 页面和协议。此时证据的平台字段为 `windows`。
 左栏可以按 Agent 筛选会话，查看待答复和暂停的任务。按 Ctrl+K 搜索会话或操作。回复生成时可上翻、选择文字，也可打开「执行记录」并排查看工具输出。
-点击右上角「变更」审阅本轮记录或当前工作树，支持按文件、差异块暂存并提交，获取远端、快进拉取、推送、查看提交历史和切换工作树。打开 TUI 后，可从左栏停靠或弹出同一终端。用量面板显示 CC Switch 每日请求和账户可用额度。[查看工作台界面](docs/workbench-concepts/git-review/desktop.png)
+点击右上角「变更」审阅本轮记录或当前工作树，支持按文件、差异块暂存并提交，获取远端、快进拉取、推送、查看提交历史和切换工作树。打开 TUI 后，可从左栏停靠或弹出同一终端。用量面板显示 CC Switch 每日请求和账户可用额度。
 此入口直接连接当前用户的 Link Host，使用独立的默认桌面 profile。
-接口、草稿与请求恢复、验证命令和真实 CLI 双向联验结果见[详细设计](docs/agent-link-workbench-design.md)。
 
 ## Service 工作台
 
@@ -73,9 +71,14 @@ $env:CODEAGENT_DESKTOP_PROFILE = 'operator-a'
 .\start-with-service.ps1 -CheckOnly
 ```
 
-更完整的安装/升级/回滚顺序见
-[docs/mc-wu13-operations.md](docs/mc-wu13-operations.md)，故障诊断和取证见
-[docs/mc-wu13-debug.md](docs/mc-wu13-debug.md)。
+## 升级与恢复
+
+1. 暂停各客户端的新请求，确认在途任务和回执。退出桌面，记录版本、profile、服务实例和存储标识。共享服务要由其管理者确认进程和配置后停机。
+2. 保留原有 profile。服务停止后可用 [状态检查脚本](scripts/profile-state-audit.ps1) 的 `-Action Backup` 备份服务状态目录。指定 `-ProfileRoot`、`-Channel`、`-ProfileId`、`-ServiceConfig` 和尚不存在的 `-BackupDestination`。该备份不包含桌面 profile。
+3. 服务启动后先用 `-CheckOnly` 核对连接和协议，再检查历史任务和原请求回执。若请求结果未知，先按原键查询，避免重复提交。
+4. 回退桌面版本时保留新 profile，确认旧版可读后再接入。回退服务前先保留当前状态，使用匹配的旧版和经校验的停机备份恢复到独立目录。不要手工修改数据库版本。回退不会撤销已执行的外部操作。
+
+提交问题时附上版本、复现步骤和脱敏日志，移除令牌、会话正文与本机路径。
 
 ## Profile 与秘密边界
 
@@ -100,7 +103,7 @@ session-data/ logs/ crash-dumps/ diagnostics/
 bearer token、model API key 等秘密必须重新配置或通过一次性环境变量提供；不要把明文秘密写入
 `config.json`、命令行、备份清单或诊断包。safeStorage 不可用时 token 只留在本次进程内。
 
-## 当前实现的运维事实
+## 运行与诊断
 
 - `SHARED_ATTACH` attach 失败不会 fallback 到本地 child；`OWNED_PRIVATE` 启动 child 时使用随机端口、
   随机 token 和启动 nonce，并在 capability handshake 成功前保持失败态。
@@ -136,12 +139,7 @@ bearer token、model API key 等秘密必须重新配置或通过一次性环境
 `personal-access-ipc.test.ts`、`personal-access-loopback.test.ts`（回环 HTTP 线路，非真实 ACS）、
 `tests/renderer/personal-access-panel.test.tsx`。
 
-本节的通过范围仅限上述本机测试/构建；真实 PAC 配对、真实模型旅程与其它前端采用不在本节范围内。
-
-## 证据边界
-
-本目录的 `pnpm test`、`pnpm build` 和 `-CheckOnly` 只能证明对应的本地测试/构建/握手结果。除非另有
-完整运行记录，不得据此宣称真实跨进程多客户端 E2E、升级回滚 E2E、故障注入、Provider 或 GA 已通过。
+以上测试覆盖本地接口与回环通信。真实配对、模型调用和升级恢复需要独立环境验证。
 
 ## 本机个人 Mac 任务入口
 
@@ -159,8 +157,4 @@ endpoint、cookie、bearer 或任意 HTTP 权限。该网关采用本机 owner �
 后续按钮只读取原回执。任务状态、公开输出、活动与成果来自原来源；成果核对实际 bytes 的
 SHA-256，STOP 的请求受理、remoteStopConfirmed、localQuiescent、quiescent 分别呈现。
 
-`pnpm e2e:mac` 需由 EDC `distribution/macos/verify-web-electron.py --lane electron`
-注入独立真实 Host/管理网关环境；同时传入 `--drop-create-reply` 验证回执丢失后的原键恢复。
-runner 使用真实 Electron 窗口点击、进程重启、preload/IPC 与 main HTTP，不装假 bridge 或路由响应。
-输出 `MAC_E2E_OUTPUT_DIR/result.json`（`mac-electron-e2e/1`）及过程截图；真实资格仍需核对
-外层 runtime 的 Host 账本、Apple 验收报告和 STOP 事实，客户端退出码不能单独授予整链资格。
+使用 `pnpm e2e:mac` 前需另外准备隔离的 Mac Host、管理网关与测试项目。测试通过真实 Electron 窗口提交任务并验证重启恢复，结果和截图保存在 `MAC_E2E_OUTPUT_DIR`。核对 Host 账本、Apple 测试报告和 STOP 回执后再判断任务是否已完成或停止。

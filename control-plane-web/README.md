@@ -1,55 +1,27 @@
 # Agent Operations Console (control-plane-web)
 
-## Worker Lab 本机体验页
-
-入口 `/worker.html` 消费 Desktop 的公开合同、ServiceClient 和协作面板，覆盖主会话控制、冻结快照、旁路问答、边界建议、画像接管以及隔离写候选、预览和显式采纳。
-
-在本目录运行：
-
-```powershell
-powershell.exe -NoProfile -File .\scripts\start-worker-lab.ps1
-```
-
-打开 `http://127.0.0.1:8796/worker.html`，点击“连接本机 Host”和“创建 / 打开体验任务”。默认从中央环境读取 OpenCode 的 `MODEL_BASE_URL`、`MODEL_NAME` 和 `MODEL_API_KEY`，运行 `demo-springboot-crud` 的独立克隆，预填员工计数接口与回归测试场景。页面会明确显示真实模型名称。原项目与并行施工目录不作为写入目标。
-
-1. 等待项目初始化完成，在“可写协作”创建计划、确认范围和预算、授权并开始。
-2. 点击“推进一步”让主任务到达冻结边界。子任务使用真实模型独立产出候选；预览不会修改主目录。
-3. 选择候选、固定选择、创建预览并明确采纳。主任务暂停时，采纳同样会执行真实 Maven 验证并提交 V6 上下文。
-4. 在“旁路与接管”冻结材料、独立提问、明确发送建议或切换 reviewer。暂停/恢复/接管均持续查询原回执；手动步进模式下，需要“推进一步”让等待中的主模型返回并到达控制边界。
-5. “允许主任务连续执行”释放后续主模型响应。每次启动最多转发 48 个 HTTP 请求，每次输出最多 4096 tokens；任务终态后可创建下一次隔离任务。“第二端打开”提供独立标签页注册。
-
-脚本支持 `-Port`、`-SkipBuild`、`-RealProject`、`-ModelProvider Central`；`-ProtocolModel` 使用不调用外部模型的 x.txt 协议样例。当前预填业务场景针对 `demo-springboot-crud`。Ctrl+C 关闭当前启动器创建的服务。所有服务只监听 loopback；密钥仅经中央环境、内存和私有进程管道传递。
-
-运行输入为封存 `.7` Host/Product/Worker JAR 加独立的本地修正 JAR，启动时核对发行 manifest、修正包哈希及实际 Daemon 回归 PASS。不会覆盖封存发行物，也不把本地修正标为正式发行。修正源码位于独立 `worker-live-e2e-*` 工作区。
-
-重建修正包（先编译 Worker 回归测试）：
-
-```powershell
-mvn -B -ntp -o '-Dmaven.repo.local=D:/project/workspace/.worktrees/worker-phase3-acs/.local/r7/m2' -f D:/project/workspace/.worktrees/worker-live-e2e-worker/pom.xml -pl agent-worker-core -am '-Dtest=GitEvidenceBaselineTest' '-Dsurefire.failIfNoSpecifiedTests=false' test
-python scripts/worker-regression.py --release-root D:/project/workspace/.worktrees/worker-phase3-acs/.local/r7 --worker-root D:/project/workspace/.worktrees/worker-live-e2e-worker --acs-root D:/project/workspace/AgentCodeService --runtime-patch-source D:/project/workspace/.worktrees/worker-live-e2e-acs --product-patch-source D:/project/workspace/.worktrees/worker-live-e2e-products --out .local/worker-live-e2e/regression-final
-```
-
-启动后，使用启动器打印的本次目录保存真实 E2E 证据：
-
-```powershell
-python scripts/worker-e2e.py --url http://127.0.0.1:8796 --out .local/worker-live-e2e/<本次run目录>/evidence.json
-```
-
-该测试沿真实 demo-control → daemon → provider → ACS → Product 执行；检查精确 Worker 绑定、PAUSE/RESUME 回执、冻结快照、真实模型候选、采纳前后文件隔离、实际 Maven 验证、独立隐藏验收、打包后的 HTTP 接口、真实旁路回答、同 Run 画像接管、显式边界建议、主任务终态及 Worker 交付。原始模型响应、哈希、测试和应用日志只保留在忽略的 `.local/`。
-
-连接已有 ACS：通过中央环境加载 `WORKER_CONTROL_API_URL`、`WORKER_CONTROL_API_TOKEN`，运行 `npm run worker:build` 和 `npm run worker:serve`。此模式不提供本地样例的推进按钮，能力以目标会话为准。原只读分析台保持独立入口。
-
 React + TypeScript + ECharts operations console over the existing SQLite
 observation store. All reads go through a local read-only Node API
 (`server/`, `/api/v2`); the observation database is never modified and
 registration semantics are unchanged.
 
-Design: `../../docs/2026-09-19-react-agent-operations-control-plane-detailed-design.md`
+## Worker Lab and personal console
+
+To connect `/worker.html` to an existing ACS, supply `WORKER_CONTROL_API_URL`
+and `WORKER_CONTROL_API_TOKEN` in the server environment. After installing dependencies,
+run `pnpm worker:build` and `pnpm worker:serve`. Open the loopback URL printed by the
+server. Available operations depend on the selected session. Use an isolated project
+when testing actions that run tools or apply changes.
+
+For `/personal.html`, see the [gateway](server/management/README.md),
+[report service](server/management/reports/README.md) and [page operations](src/personal/README.md).
+Optional integration tests require a [native Worker](verification/native-worker/README.md),
+[a local service stack](verification/personal-web/README.md) or a [Mac Host](tests/real-mac/README.md).
 
 ## Commands
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev:all          # API (:8788) + Vite dev server (:5180)
 pnpm dev:server       # API only; also serves dist/ when built
 pnpm dev              # Vite only (proxies /api -> :8788)
@@ -60,7 +32,7 @@ pnpm check-source     # baseline audit of configured observation DBs
 pnpm generate-demo    # rebuild demo-data/agent-operations-demo.db
 ```
 
-## 个人管理台 E2E（L1）
+## 个人管理台浏览器测试
 
 `tests/e2e/` 是 Playwright 端到端套件：真浏览器 × 进程内管理 BFF × node 假守护进程。
 不需要 java、不需要封存发行树，也不读写 `.local/personal-console/`。

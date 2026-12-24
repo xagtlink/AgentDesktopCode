@@ -1,5 +1,7 @@
 # Local service configuration
 
+These templates require a separately installed service and CLI. Set `SERVICE_CLI` to the full path of your CLI launcher in each terminal.
+
 `service.properties` and the launch scripts are tracked templates with no
 secrets. Runtime state under `state/` and `sandbox-state/` is ignored by Git.
 `model-providers.properties` is a machine-local catalog that must be provided
@@ -24,20 +26,20 @@ helper before invoking the CLI:
 
 ```powershell
 . .\service-config\set-cli-env.ps1
-.\distribution\build\business-agent-code-0.2.0-wp10-20260827-r3\bin\business-agent.ps1 --server http://127.0.0.1:8765 --json health
+& $env:SERVICE_CLI --server http://127.0.0.1:8765 --json health
 ```
 
 To use the prompt loop, start the same launcher without arguments:
 
 ```powershell
 . .\service-config\set-cli-env.ps1
-.\distribution\build\business-agent-code-0.2.0-wp10-20260827-r3\bin\business-agent.ps1
+& $env:SERVICE_CLI
 ```
 
 The defaults are in `interactive.properties`. Each entered prompt is submitted
 through create → fingerprint approval → run → polling, and `:q` exits.
 
-Never commit this directory or place a real model key in
+Keep generated state out of Git. Never place a real model key in
 `model-providers.properties`.
 
 TencentDB memory is configured in the same local `service.properties`, while

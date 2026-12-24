@@ -83,13 +83,11 @@ The build uses `cli-bridge/host.mjs` from the sibling `AgentWorkersCode` checkou
 
 For a self-contained build with Bot approvals, pass the official `python-3.13.17-embed-amd64.zip` to `-BotHookPythonArchive`. The packaging script verifies its SHA-256 and bundles Python under `runtime/python` for the Bot approval hook.
 
-**Transcript page:** the session window embeds the same self-contained page the Mac transcript window renders (`src/AgentLink.App/Transcript/`, built by `WebTranscript/` in the agent-link repo). `tools/sync-transcript.ps1` refreshes that copy from a sibling `AgentMobileCode` checkout and stamps `Transcript/source.json` with the source commit and file hashes. The App build runs it before compiling: with the checkout present it re-copies any drifted file; without it, it verifies the embedded copy against its `resource-manifest.json` SHA-256 table and fails on corruption. `-p:LinkTranscriptSync=check` turns drift into a build error instead of a sync (CI gate); `-p:LinkTranscriptSync=false` disables the step.
-
 **cc-switch routing:** when `~/.cc-switch` is present, each managed workspace follows that engine's app route. `direct` mode injects nothing — the CLI's own config (`~/.claude/settings.json`, `~/.codex/auth.json`) rules. `proxy` mode (app attached to a route) injects `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` pointing at cc-switch's local gateway plus its gateway token, so spawned runs keep the user's provider metering and failover. The card detail shows `cc:<route>` while proxied.
 
-`-ConnectorPackage` accepts the locked `control-relay-package/1` artifact produced by `AgentCodeService/build/package-control-relay.py`; its contents install under `components/connector` and enable the member relay. Omitting it produces a direct-connectivity-only build where the member card reports the component as unavailable.
+`-ConnectorPackage` accepts the locked `control-relay-package/1` artifact; its contents install under `components/connector` and enable the member relay. Omitting it produces a direct-connectivity-only build where the member card reports the component as unavailable.
 
-Build the file worker from the `AgentMobileCode` Control Android package with `dart compile exe tool/link_files.dart -o agent-link-files.exe`. Pass that executable to `-LinkFilesWorker` together with the member connector. The Windows Host and the worker exchange requests over process pipes, and the tray uses the current-user-only file pipe.
+If you have a compatible `agent-link-files.exe`, pass it to `-LinkFilesWorker` together with the member connector. The Windows Host and the worker exchange requests over process pipes, and the tray uses the current-user-only file pipe.
 
 The output directory contains the MSI, the full payload ZIP, and a manifest of the packaged files. The ZIP and MSI use the same payload tree. The build prints both SHA-256 values. The supplied build script produces an unsigned internal preview. The MSI installs the application and its runtimes in the current user's Programs folder. For a preview upgrade or uninstall, exit through the tray first. Removing the package preserves the user's local state.
 

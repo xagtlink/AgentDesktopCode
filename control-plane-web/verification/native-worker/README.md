@@ -2,13 +2,14 @@
 
 This runs the same `PersonalTasks` / `NativeTasks` consumer used by the personal web console against a separately started Pi TypeScript or Codex Rust Worker. It does not create an ACS session or implement a second execution authority. Start the host with its own state, project copy, loopback port and bearer token first.
 
-From `apps/control-plane-web`, load credentials through the central helper and provide the selected host token by environment reference:
+Run from `control-plane-web/`. Inject `NWF_HOST_TOKEN` through the environment.
+Use the engine ID from the host manifest and set `MODEL_NAME` to the expected model.
+This test sends real model requests and can incur charges.
 
 ```powershell
-. $env:AGENT_ENV_PS1  # central env loader
 $env:NWF_HOST_URL = 'http://127.0.0.1:<isolated-port>'
-$env:NWF_HOST_TOKEN = & $env:AGENT_ENV_PS1 -Get <registered-host-token-key>
-$env:NWF_ENGINE = 'pi' # or codex
+$env:NWF_ENGINE = 'sage-pi' # Select the advertised ID, e.g. pi or codex for an external host
+$env:NWF_EXPECT_MODEL = $env:MODEL_NAME
 $env:NWF_CONSUMER_OUT = '<new-isolated-evidence-directory>'
 npm run worker:native-smoke
 ```
@@ -19,6 +20,6 @@ The test verifies authenticated `worker-host/1` discovery, source identity and e
 
 Codex command approvals are answered only for the original native question guards, exact owned workspace, and the exact PowerShell scripts issued by this fixture to write or read `native-smoke.txt`. Other approvals fail the test without sending a response. No session-wide command policy is granted.
 
-`evidence.json` records the actual manifest, source binding, honest capability states and observed results. A failure does not qualify the host or platform. This acceptance covers the native ordinary compatibility path; advanced pause, checkpoint recovery, collaboration and enterprise stage qualification remain separate scenarios.
+Keep `evidence.json` and the test registry outside the source tree.
 
 Installed legacy Java ordinary sources still use `/local/v1` when the manifest endpoint returns 404. A present incompatible manifest, denied discovery, malformed capabilities, changed authority/store or engine version fails closed. Discovery never enables new UCA actions or changes legacy pause/resume flags.
