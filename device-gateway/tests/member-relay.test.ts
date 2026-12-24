@@ -313,7 +313,8 @@ it('retries connection-admission failures only — certificate and read errors s
   expect(connectFailure(new Error('boom'))).toBe(false);
 });
 
-it('maintains independent connectors on two relay nodes and revokes all on logout', async () => {
+it.each([[undefined,4], [6,6], [99,6]] as const)('bounds independent connectors with advertised limit %s and revokes all on logout', async (limit, count) => {
+  const ids = Array.from('abcdefg').slice(0, count);
   const dir = mkdtempSync(join(tmpdir(), 'member-parallel-relay-'));
   try {
     const deviceKeys = new DeviceKeys(new FileDeviceKeyStore(join(dir,'pac-device-key.json')));
@@ -334,7 +335,7 @@ it('maintains independent connectors on two relay nodes and revokes all on logou
         const node = data.assignmentId === 'primary' ? 'a' : String(data.assignmentId).slice(4);
         return Response.json({ticket:data.assignmentId,endpoint:`https://${node}.test`,nodeId:node});
       }
-      if (url.pathname.endsWith('/nodes')) return Response.json({parallelRouting:true,nodes:[{nodeId:'a',selectable:true},{nodeId:'b',selectable:true}]});
+      if (url.pathname.endsWith('/nodes')) return Response.json({parallelRouting:true,parallelRouteLimit:limit,nodes:Array.from('aabcdefg',nodeId=>({nodeId,selectable:true}))});
       if (url.pathname.endsWith('/agent/self/revoke')) return Response.json({changed:true});
       if (url.pathname.endsWith('/agent/self')) return Response.json({agentInstanceId:'inst-1',bindingRevision:1});
       throw new Error('unexpected member call '+url.pathname);
@@ -350,9 +351,9 @@ it('maintains independent connectors on two relay nodes and revokes all on logou
       }});
     relay.start();
     await until(()=>sockets.get('a.test')?.length===2 && sockets.get('b.test')?.length===1,'three independent lanes');
-    await until(()=>relay.endpoints().length===2,'two endpoints');
+    await until(()=>relay.endpoints().length===count,'independent endpoints');
     await until(()=>sockets.get('b.test')?.[0]?.frames().some(f=>f.type==='AUTH')===true,'second AUTH');
-    expect(assignments).toEqual(['primary','a','b']);expect(proofs).toBe(1);
+    expect(assignments).toEqual(['primary',...ids]);expect(proofs).toBe(1);
     const b=sockets.get('b.test')![0]!;sockets.get('a.test')![1]!.close();
     expect(b.closed).toBe(false);
     await member.logout();

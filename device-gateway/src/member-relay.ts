@@ -276,11 +276,15 @@ export class MemberRelay {
     try {
       const catalog = await this.request(relay)('GET', '/member/relay/nodes?assignmentId=' + encodeURIComponent(binding.assignmentId), undefined);
       if (this.active !== relay || relay.abort.signal.aborted || catalog.parallelRouting !== true || !Array.isArray(catalog.nodes)) return;
-      // Four independent node lanes maximum; the original connector remains
-      // for older phones, and no phone can move a parallel lane to another node.
+      // Keep the legacy limit unless the service advertises more lanes.
+      // The service also enforces its limit when issuing each assignment.
       const eligible = catalog.nodes.filter(isRecord).filter(node => node.selectable === true && typeof node.nodeId === 'string');
-      const candidates = eligible.map(node => String(node.nodeId)).slice(0, 4);
+      const advertised = catalog.parallelRouteLimit;
+      const limit = typeof advertised === 'number' && Number.isInteger(advertised) && advertised > 0
+        ? Math.min(6, advertised) : 4;
+      const candidates = [...new Set(eligible.map(node => String(node.nodeId)))].slice(0, limit);
       for (const node of candidates) {
+        if (relay.parallel.size >= limit) break;
         if (relay.parallel.has(node)) continue;
         const lane: ParallelLane = { connected: false, abort: new AbortController() };
         relay.parallel.set(node, lane);
