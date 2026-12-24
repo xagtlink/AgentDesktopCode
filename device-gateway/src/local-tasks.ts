@@ -324,6 +324,38 @@ export class LocalTaskAccess {
     fail('LOCAL_SOURCE_IDENTITY_CHANGED', 409);
   }
 
+  // A task grant may outlive its worker. Only a complete identity scan
+  // can establish absence. Read-only task grants need no launch scope.
+  // Never use this projection for authorization or dispatch.
+  private async missingTaskStores(d: Device): Promise<Set<string>> {
+    const launching = new Set(d.launchScopes?.map(scope => scope.backendStoreId));
+    const missing = new Set((d.resources ?? [])
+      .filter(r => r.kind === 'WORKER_LOCAL' && !launching.has(r.backendStoreId))
+      .map(r => r.backendStoreId));
+    if (!missing.size) return missing;
+    const rows = this.transport.workerLocalRows();
+    if (!rows.length) return new Set();
+    const deadline = Date.now() + 2000;
+    const queue = rows.values();
+    let incomplete = false;
+    const probe = async () => {
+      while (missing.size && !incomplete) {
+        const next = queue.next();
+        if (next.done) return;
+        const id = next.value.connectionId;
+        try {
+          const store = await this.transport.identity(id, deadline);
+          this.connectionCache.set(store, id);
+          missing.delete(store);
+        } catch {
+          incomplete = true;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, rows.length) }, probe));
+    return incomplete ? new Set() : missing;
+  }
+
   /** Every reachable worker-local storeId (primary first); unreachable candidates are skipped. */
   private async identities(deadlineMillis?: number): Promise<{ connectionId: string; storeId: string }[]> {
     const rows = this.transport.orderedWorkerLocalRows?.() ?? this.transport.workerLocalRows();
@@ -877,6 +909,9 @@ export class LocalTaskAccess {
   ): Promise<LocalResult> {
     const d = await this.auth.authenticate(token);
     if (path === ROOT && method === 'GET') {
+      const revision = d.revision;
+      const missing = await this.missingTaskStores(d);
+      if ((await this.auth.authenticate(token)).revision !== revision) fail('GRANT_REVISION_CONFLICT', 409);
       const requests = this.store.list<DeviceRequest>(LAUNCH);
       const byTask = new Map<string, DeviceRequest>();
       for (const request of requests) {
@@ -887,6 +922,7 @@ export class LocalTaskAccess {
       const resources: Json[] = [];
       for (const r of d.resources ?? []) {
         if (r.kind !== 'WORKER_LOCAL') continue;
+        if (missing.has(r.backendStoreId)) continue;
         const ref: Json = { kind: r.kind, backendStoreId: r.backendStoreId };
         if (r.sessionId !== undefined) ref.sessionId = r.sessionId;
         if (r.taskId !== undefined) ref.taskId = r.taskId;
@@ -897,7 +933,8 @@ export class LocalTaskAccess {
         }
         resources.push(ref);
       }
-      return { status: 200, body: { schemaVersion: 'personal-local-access/1', resources, launchScopes: d.launchScopes ?? [] } };
+      return { status: 200, body: { schemaVersion: 'personal-local-access/1', resources, launchScopes: d.launchScopes ?? [],
+        ...(missing.size && { unavailableBackendStoreIds: [...missing] }) } };
     }
     if (!path.startsWith(`${ROOT}/`)) fail('OPERATION_NOT_ALLOWED', 403);
     const p = path.substring(ROOT.length + 1).split('/');
