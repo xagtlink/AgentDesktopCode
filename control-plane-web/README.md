@@ -22,7 +22,7 @@ Optional integration tests require a [native Worker](verification/native-worker/
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm dev:all          # API (:8788) + Vite dev server (:5180)
+pnpm dev:all          # API (:8788) + Vite dev server (:5190)
 pnpm dev:server       # API only; also serves dist/ when built
 pnpm dev              # Vite only (proxies /api -> :8788)
 pnpm build            # production build -> dist/
