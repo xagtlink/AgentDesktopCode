@@ -166,6 +166,7 @@ export function createClientAccess(deps: ClientAccessDeps): GatewayClientAccess 
   const visible = async (token: string): Promise<Obj[]> => {
     const d = await auth.authenticate(token);
     const out: Obj[] = [];
+    const changed = new Set<string>();
     for (const r of d.resources ?? []) {
       if (r.kind === 'ACS_SESSION') {
         if ((d.actions ?? []).includes('OBSERVE')) {
@@ -173,8 +174,19 @@ export function createClientAccess(deps: ClientAccessDeps): GatewayClientAccess 
           out.push(conversation(r, null));
         }
       } else if (r.kind === 'WORKER_LOCAL' && (d.actions ?? []).includes('OBSERVE') && nativeAccess !== undefined) {
+        if (changed.has(r.backendStoreId)) continue;
         const loc = conversation(r, 'unobserved');
-        const detail = await native(token, loc, 'GET', '', null, null);
+        let detail: JsonObject;
+        try {
+          detail = await native(token, loc, 'GET', '', null, null);
+        } catch (error) {
+          // Only isolate a confirmed store mismatch during enumeration.
+          // Direct reads, writes, grant failures and revision checks stay strict.
+          if (!(error instanceof GatewayError) || error.httpStatus !== 409 ||
+              error.code !== 'LOCAL_SOURCE_IDENTITY_CHANGED') throw error;
+          changed.add(r.backendStoreId);
+          continue;
+        }
         const engine = asText(detail.engineId);
         if (engine === '') continue;
         out.push(conversation(r, engine));

@@ -1,3 +1,4 @@
+import { createClientAccess } from "../src/client-access";
 /**
  * LocalTaskAccess.remote() + LocalTransport conformance against a fake
  * worker-local source (node:http). Exercises the Java route table end to end:
@@ -2291,5 +2292,48 @@ describe('LocalTaskAccess multi-backend routing', () => {
     expect(read.verifiedKinds.has('RESULT_READY')).toBe(true);
     expect(fx2.gets('/local/v1/tasks/pi-t1').length).toBeGreaterThanOrEqual(1);
     expect(fx.gets('/local/v1/tasks/pi-t1')).toHaveLength(0);
+  });
+});
+
+describe('retired task sources', () => {
+  const old = { kind: 'WORKER_LOCAL', backendStoreId: 'old', taskId: 'old-task' };
+
+  it('keeps read-only grants, skips absent stores and rediscovers them without changing the grant', async () => {
+    const { access, devices } = harness();
+    const device = devices.get('dev1')!;
+    device.launchScopes = [];
+    device.resources!.unshift(old);
+    const index = await remote(access, 'GET', ROOT);
+    expect(index.body).toMatchObject({
+      resources: [{ backendStoreId: STORE }], unavailableBackendStoreIds: ['old'],
+    });
+    expect(device.resources).toHaveLength(2);
+    expect(await codeOf(remote(access, 'GET', ROOT + '/old/tasks/old-task')))
+      .toEqual({ status: 409, code: 'LOCAL_SOURCE_IDENTITY_CHANGED' });
+    fx.storeId = 'old';
+    expect((await remote(access, 'GET', ROOT)).body).toMatchObject({ resources: [old] });
+  });
+
+  it('does not infer retirement when identity probing fails', async () => {
+    const { access, devices, transport } = multiHarness();
+    devices.get('dev1')!.resources!.push(old);
+    transport.identity = async () => { throw new Error('offline'); };
+    expect((await remote(access, 'GET', ROOT)).body).toMatchObject({
+      resources: expect.arrayContaining([old]),
+    });
+  });
+
+  it('enumerates healthy agents after a stale grant but still propagates access failures', async () => {
+    const { access, devices } = harness();
+    const d = devices.get('dev1')!;
+    d.resources!.unshift(old);
+    d.launchScopes = [];
+    const auth = Object.assign(new Auth(devices), { authorize: () => d });
+    const client = createClientAccess({ auth, localTasks: access, storeId: STORE,
+      bootId: 'boot', source: async () => ({}) });
+    const agents = async () => client.handle(DEVICE_TOKEN, 'GET', '/agents', null, null, null);
+    expect(await agents()).toMatchObject({ items: [expect.anything()] });
+    access.remote = async () => { throw new GatewayError('DEVICE_SCOPE_DENIED', 403); };
+    expect(await codeOf(agents())).toEqual({ status: 403, code: 'DEVICE_SCOPE_DENIED' });
   });
 });
