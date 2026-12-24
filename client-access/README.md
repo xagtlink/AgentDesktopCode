@@ -8,6 +8,6 @@ Pass a stable `connectionId` from trusted connection setup, representing the dev
 
 Use `connect`, `agents`, `conversations`, `conversation`, `send`, `replies`, `content`, `action`, and `lookup`. Supported action shapes are limited to NONE/TEXT/CONFIRM/SELECT/DECISION. A product must display the full question context before using approval shapes. This port is a reference consumer, not a new CLI/App or a general network proxy.
 
-Run deterministic checks with `node --test apps/client-access/client-access.test.mjs`. The UCA-001 coordination and source acceptance evidence live in EnterpriseDevopsAI.
+From the repository root, run `node --test client-access/client-access.test.mjs` for deterministic checks.
 
 `trial.mjs` and `actions-trial.mjs` are explicit acceptance drivers over the same port, with temporary file-backed intentions from `test-file-pending.mjs`. They are not an end-user CLI product. The latter restores a fresh consumer instance and queries the original stop receipt. Model tests do not persist provider credentials in these records.
