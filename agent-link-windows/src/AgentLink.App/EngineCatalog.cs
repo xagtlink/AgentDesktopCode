@@ -121,7 +121,11 @@ internal static class EngineCatalog
                 }
                 else RefreshFromDisk();
             }
-            catch (Exception error) when (MainWindow.IsUnavailable(error)) { RefreshFromDisk(); }
+            catch (Exception error) when (error is IOException or TimeoutException
+                or OperationCanceledException or System.Text.Json.JsonException)
+            {
+                RefreshFromDisk();
+            }
             finally { loadedAt = DateTimeOffset.UtcNow; }
         }
         finally { gate.Release(); }
