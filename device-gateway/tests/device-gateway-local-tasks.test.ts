@@ -176,7 +176,8 @@ class Fixture {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
       const project = params.get('projectId');
-      send(200, { schemaVersion: 'worker-local-history/2', items: params.get('q') === 'originTest' ?
+      send(200, { schemaVersion: 'worker-local-history/2', items: params.get('q') === 'pointerTest' ?
+        [{engine:'codex-desktop',id:'s',directoryPointer:'spoof'}] : params.get('q') === 'originTest' ?
         [{engine:'claude',id:'s',source:'phone',originTaskId:'native-first',taskId:'native-latest'}] : [], pages: [{ engine: 'devin', cursor: 'next-page' }],
         ...(project ? { projectId: project } : {}),
         ...(project === 'p1' && (params.get('limit') === '100' || params.get('q') === 'originTest') ? { engineId: 'claude' } : {}) });
@@ -829,6 +830,18 @@ describe('LocalTaskAccess session history', () => {
     const body = out.body as Record<string, unknown>;
     expect(body.backendStoreId).toBe(STORE);
     expect((body.items as unknown[]).length).toBe(1);
+  });
+
+  it('binds opaque desktop pointers to this gateway and ignores worker-supplied pointers', async () => {
+    const { access } = harness();
+    const read = async (client: typeof access) => {
+      const result = await remote(client, 'GET', `${ROOT}/${STORE}/history`, null, null, 'engine=codex-desktop&q=pointerTest');
+      return (result.body as {items: {directoryPointer: string}[]}).items[0].directoryPointer;
+    };
+    const first = await read(access);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(await read(access)).toBe(first);
+    expect(await read(harness().access)).not.toBe(first);
   });
 
   it('GET history denies without LAUNCH scope', async () => {
