@@ -242,6 +242,16 @@
                                           Content="自动批准配对" Style="{StaticResource Switch}"
                                           ToolTip="扫码和同账号始终直接配对，关闭后可在电脑上批准附近手机发来的请求"/>
                             </Border>
+                            <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,8,0,0">
+                                <StackPanel>
+                                    <CheckBox x:Name="SessionApprovalEnabled" Click="SessionApprovalEnabled_Click"
+                                              Content="手机审批通知" Style="{StaticResource Switch}" IsEnabled="False"/>
+                                    <TextBlock Text="关闭后，本机和手机发起的会话都不会向手机发送审批请求。"
+                                               Style="{StaticResource SecondaryText}" Margin="0,5,0,8"/>
+                                    <Button x:Name="SessionApprovalsButton" Content="会话审批…" Click="SessionApprovals_Click"
+                                            HorizontalAlignment="Left" IsEnabled="False"/>
+                                </StackPanel>
+                            </Border>
                             <TextBlock x:Name="StartupNotice" Style="{StaticResource SecondaryText}" Margin="0,8,0,0"/>
                             <Border x:Name="UpdateSettings" Visibility="Collapsed" Padding="11"
                                     Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,8,0,0">

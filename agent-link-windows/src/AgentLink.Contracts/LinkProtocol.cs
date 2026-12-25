@@ -55,7 +55,8 @@ public static class LinkProtocol
     public static bool IsScheduleTransfer(string operation) => operation is "scheduleTransferDirectory" or "transferSchedule";
 
     private static bool IsExtended(string operation) =>
-        IsScheduleTransfer(operation) || operation is "accountUsage" or "relayMeasure" ||
+        IsScheduleTransfer(operation) || operation is "accountUsage" or "relayMeasure"
+            or "setSessionApprovalMode" or "setSessionApprovalChannel" or "codexHookStatus" ||
         operation.StartsWith("chatGpt", StringComparison.Ordinal);
 
     public static async Task<LinkReply> CallFilesAsync(LinkRequest request, CancellationToken cancellation = default)

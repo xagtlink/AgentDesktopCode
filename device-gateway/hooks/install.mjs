@@ -16,27 +16,36 @@ const hook = join(staged, 'agent_pre_tool.mjs');
 const intentFile = join(root, 'agent-hooks.json');
 const settings = { claude: '.claude/settings.json', codex: '.codex/hooks.json', gemini: '.gemini/settings.json' };
 const events = { claude: ['PreToolUse'], codex: ['PreToolUse', 'PermissionRequest'], gemini: ['BeforeTool'] };
-const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const windows = process.platform === 'win32';
+const quote = value => windows
+  ? '"' + value.replaceAll('"', '""') + '"'
+  : "'" + value.replaceAll("'", "'\\''") + "'";
 const timeout = agent => agent === 'gemini' ? 360000 : 360;
 
 function command(agent) {
+  // Windows CLI hosts run hook commands through cmd.exe, which has no shim;
+  // the skip marker check lives at the top of agent_pre_tool.mjs instead.
+  if (windows) return [process.execPath, hook, agent].map(quote).join(' ');
   const shim = '[ -z "$AGENT_LINK_TASK" ] && [ -f "$HOME/.agent-gateway/cli-hook-skip-$1" ] && exit 0; exec "$2" "$3" "$1"';
   return '/bin/sh -c ' + [shim, 'link-hook', agent, process.execPath, hook].map(quote).join(' ');
 }
+
+// Windows commands and raw JSON text carry escaped or doubled backslashes.
+const hookPath = /(?:^|[\\/]+)(?:\.agent-gateway|device-gateway|Contents[\\/]+Resources)[\\/]+hooks[\\/]+agent_pre_tool\.(py|mjs)\b/i;
 
 function owned(value, registered) {
   if (typeof value !== 'string' || !/agent_pre_tool\.(py|mjs)\b/.test(value)) return false;
   // Older shims nest shell quoting. Match a Link-owned path, or our exact
   // intent record, so a user's script with the same basename survives.
-  return value === registered || /\/(?:\.agent-gateway|device-gateway|Contents\/Resources)\/hooks\/agent_pre_tool\.(py|mjs)\b/.test(value);
+  return value === registered || hookPath.test(value);
 }
 
 // The global hook registry is shared across installations. Never adopt a
 // Beta command during migration or remove it when editing the standard app.
-const betaResource = /\/xagt link Beta\.app\/Contents\/Resources\/|\/Steercrew\/Agent Link Beta\/hooks\//i;
+const betaResource = /[\\/]+xagt link Beta\.app[\\/]+Contents[\\/]+Resources[\\/]+|[\\/]+Steercrew[\\/]+Agent Link Beta[\\/]+hooks[\\/]+/i;
 function betaRegistration(data, rec) {
   const peer = value => typeof value === 'string' && betaResource.test(value)
-    && /\/hooks\/agent_pre_tool\.(py|mjs)\b/.test(value);
+    && /[\\/]+hooks[\\/]+agent_pre_tool\.(py|mjs)\b/i.test(value);
   return peer(rec?.command) || Object.values(data.hooks ?? {}).some(groups =>
     Array.isArray(groups) && groups.some(group => Array.isArray(group?.hooks)
       && group.hooks.some(item => peer(item?.command))));

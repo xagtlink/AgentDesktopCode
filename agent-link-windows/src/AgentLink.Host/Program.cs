@@ -87,6 +87,7 @@ internal sealed partial class LinkHost : IDisposable
     private string AttachedFile => Path.Combine(LinkProtocol.Root, "worker-cards.json");
     private readonly Dictionary<string, WorkerCard> registered = new(StringComparer.Ordinal);
     private readonly ManagedAgents managed;
+    private readonly SessionApprovals sessionApprovals;
     private readonly BundledPi bundledPi = new(InstallRoot);
     private readonly WorkspaceAccess workspaceAccess = new();
     private readonly ConnectorSupervisor connector;
@@ -96,6 +97,7 @@ internal sealed partial class LinkHost : IDisposable
     internal LinkHost()
     {
         managed = new ManagedAgents(InstallRoot, OwnerAsync);
+        sessionApprovals = new SessionApprovals(installRoot: InstallRoot, available: managed.IsEngineAvailable);
         connector = new ConnectorSupervisor(MemberOrigin, OwnerAsync,
             updateActivity: updateActivity);
         fileService = new WindowsLinkFiles(InstallRoot, MemberOrigin, updateActivity);
@@ -200,13 +202,21 @@ internal sealed partial class LinkHost : IDisposable
             chosen = chosen with { Relay = FreeLoopbackPort() };
             persistPorts = true;
         }
-        if (chosen.Phone is < 1024 or > 65535 || chosen.Owner is < 1024 or > 65535 || chosen.Phone == chosen.Owner)
+        if (chosen.Hooks is < 1024 or > 65535 || chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay)
+        {
+            do { chosen = chosen with { Hooks = FreeLoopbackPort() }; }
+            while (chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay);
+            persistPorts = true;
+        }
+        if (chosen.Phone is < 1024 or > 65535 || chosen.Owner is < 1024 or > 65535 ||
+            chosen.Phone == chosen.Owner || chosen.Hooks is < 1024 or > 65535 ||
+            chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay)
             throw new InvalidDataException("Invalid saved ports.");
         // A persisted port is only trustworthy while it still binds — Windows
         // port-exclusion ranges and port thieves would otherwise wedge every
-        // restart. Re-pick all three at once rather than half-patching (same
+        // restart. Re-pick all four at once rather than half-patching (same
         // rule the Mac service uses on gateway respawn).
-        if (!persistPorts && !(PortFree(chosen.Phone) && PortFree(chosen.Owner) && PortFree(chosen.Relay)))
+        if (!persistPorts && !(PortFree(chosen.Phone) && PortFree(chosen.Owner) && PortFree(chosen.Relay) && PortFree(chosen.Hooks)))
         {
             chosen = AllocatePorts();
             persistPorts = true;
@@ -262,6 +272,7 @@ internal sealed partial class LinkHost : IDisposable
         variables["DEVICE_GATEWAY_PORT"] = chosen.Phone.ToString();
         variables["DEVICE_GATEWAY_OWNER_PORT"] = chosen.Owner.ToString();
         variables["DEVICE_GATEWAY_RELAY_PORT"] = chosen.Relay.ToString();
+        variables["DEVICE_GATEWAY_HOOKS_PORT"] = chosen.Hooks.ToString();
         variables["DEVICE_GATEWAY_ORIGIN"] = origin;
         variables["DEVICE_GATEWAY_DISPLAY_NAME"] = computer;
         variables["DEVICE_GATEWAY_MDNS_NAME"] = computer;
@@ -287,6 +298,8 @@ internal sealed partial class LinkHost : IDisposable
             stdout = DrainAsync(gateway.Process.StandardOutput);
             ports = chosen;
             managed.GatewayRestarted();
+            sessionApprovals.Maintain(chosen.Hooks);
+            await sessionApprovals.HealAsync(chosen.Hooks, cancellation);
             await mutations.WaitAsync(cancellation);
             try
             {
@@ -308,11 +321,17 @@ internal sealed partial class LinkHost : IDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
             var exited = gateway.Process.WaitForExitAsync(cancellation);
             var refreshFailures = 0;
+            var lastHookHeal = DateTimeOffset.UtcNow;
             while (!exited.IsCompleted)
             {
                 var tick = timer.WaitForNextTickAsync(cancellation).AsTask();
                 if (await Task.WhenAny(tick, exited) == exited) break;
                 await tick;
+                if (DateTimeOffset.UtcNow - lastHookHeal >= TimeSpan.FromSeconds(15))
+                {
+                    lastHookHeal = DateTimeOffset.UtcNow;
+                    await sessionApprovals.HealAsync(chosen.Hooks, cancellation);
+                }
                 await mutations.WaitAsync(cancellation);
                 try
                 {
@@ -357,7 +376,8 @@ internal sealed partial class LinkHost : IDisposable
             if (item?["listener"]?.GetValue<string>() == "device-gateway" &&
                 item?["port"]?.GetValue<int>() == chosen.Phone &&
                 item?["owner"]?["port"]?.GetValue<int>() == chosen.Owner &&
-                item?["relay"]?["port"]?.GetValue<int>() == chosen.Relay) return;
+                item?["relay"]?["port"]?.GetValue<int>() == chosen.Relay &&
+                item?["hooks"]?["port"]?.GetValue<int>() == chosen.Hooks) return;
         }
         throw new IOException("Gateway exited before opening its listeners.");
     }
@@ -390,14 +410,18 @@ internal sealed partial class LinkHost : IDisposable
             using var phone = new TcpListener(IPAddress.IPv6Any, 0);
             using var owner = new TcpListener(IPAddress.Loopback, 0);
             using var relay = new TcpListener(IPAddress.Loopback, 0);
+            using var hooks = new TcpListener(IPAddress.Loopback, 0);
             phone.Server.DualMode = true;
             phone.Start();
             owner.Start();
             relay.Start();
+            hooks.Start();
             var chosen = new Ports(((IPEndPoint)phone.LocalEndpoint).Port,
-                ((IPEndPoint)owner.LocalEndpoint).Port, ((IPEndPoint)relay.LocalEndpoint).Port);
+                ((IPEndPoint)owner.LocalEndpoint).Port, ((IPEndPoint)relay.LocalEndpoint).Port,
+                ((IPEndPoint)hooks.LocalEndpoint).Port);
             if (attempt == 2 || chosen.Phone != chosen.Owner && chosen.Phone != chosen.Relay
-                && chosen.Owner != chosen.Relay) return chosen;
+                && chosen.Phone != chosen.Hooks && chosen.Owner != chosen.Relay
+                && chosen.Owner != chosen.Hooks && chosen.Relay != chosen.Hooks) return chosen;
         }
     }
 
@@ -724,7 +748,8 @@ internal sealed partial class LinkHost : IDisposable
                     var request = await LinkProtocol.ReadAsync<LinkRequest>(channel, deadline.Token);
                     if (LinkProtocol.IsScheduleTransfer(request.Operation) || request.Operation is "studioBotCreate" or "studioMember" or "studioScheduleCreate" or "sagePiMemberModels" or "configureSagePi" or "piModelSelect"
                         || request.Operation is "accountUsage" or "chatGptReaders" or "chatGptChoices" or "chatGptIssue" or "chatGptSnippet" or "chatGptTest" or "chatGptRevoke"
-                            or "chatGptPairTicket" or "chatGptPairOpen" or "chatGptPairConfirm" or "chatGptPeers" or "chatGptPeerRemove") deadline.CancelAfter(TimeSpan.FromSeconds(60));
+                            or "chatGptPairTicket" or "chatGptPairOpen" or "chatGptPairConfirm" or "chatGptPeers" or "chatGptPeerRemove"
+                            or "setSessionApprovalMode" or "setSessionApprovalChannel" or "codexHookStatus") deadline.CancelAfter(TimeSpan.FromSeconds(60));
                     if (request.Operation == "agentWorkbenchAttach") deadline.CancelAfter(TimeSpan.FromSeconds(110));
                     LinkReply reply;
                     try { reply = await HandleAsync(request, deadline.Token); }
@@ -920,7 +945,31 @@ internal sealed partial class LinkHost : IDisposable
                     ["session"] = binding.Session,
                 });
             }
+            if (request.Operation == "sessionApprovals")
+                return new(true, Data: sessionApprovals.View(ports?.Hooks ?? 0));
+            if (request.Operation == "setSessionApprovalEnabled" && request.Args is JsonObject approvalArgs)
+            {
+                if (approvalArgs["enabled"] is not JsonValue approvalValue || !approvalValue.TryGetValue<bool>(out var approvalEnabled))
+                    return new(false, "INVALID_REQUEST");
+                sessionApprovals.SetEnabled(approvalEnabled);
+                return new(true, Data: JsonValue.Create(true));
+            }
             if (!status.Ready || ports is null) return new(false, "后台网关暂未就绪");
+            if (request.Operation == "setSessionApprovalMode" && request.Args is JsonObject modeArgs)
+            {
+                await sessionApprovals.SetModeAsync((string?)modeArgs["agent"] ?? "", (string?)modeArgs["mode"] ?? "",
+                    ports.Hooks, cancellation);
+                return new(true, Data: sessionApprovals.View(ports.Hooks));
+            }
+            if (request.Operation == "setSessionApprovalChannel" && request.Args is JsonObject channelArgs)
+            {
+                await sessionApprovals.SetChannelAsync((string?)channelArgs["agent"] ?? "", (string?)channelArgs["channel"] ?? "",
+                    ports.Hooks, cancellation);
+                return new(true, Data: sessionApprovals.View(ports.Hooks));
+            }
+            if (request.Operation == "codexHookStatus" && request.Args is JsonObject codexArgs)
+                return new(true, Data: JsonValue.Create(await sessionApprovals.CodexHookStatusAsync(
+                    (string?)codexArgs["engine"] ?? "", cancellation)));
             if (request.Operation == "sagePiStatus") return new(true, Data: JsonValue.Create(bundledPi.Status));
             if (request.Operation == "sagePiModel") {
                 var saved = PiModel.Read();
@@ -1416,4 +1465,4 @@ internal sealed partial class LinkHost : IDisposable
     private sealed record PreparedUpdate(LinkUpdateHandoff Receipt, Ports Ports, IDisposable Activity);
 }
 
-internal sealed record Ports(int Phone, int Owner, int Relay);
+internal sealed record Ports(int Phone, int Owner, int Relay, int Hooks);
