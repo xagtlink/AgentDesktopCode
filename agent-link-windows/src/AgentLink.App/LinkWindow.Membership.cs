@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Net.Mail;
 using System.Text.Json.Nodes;
 using System.Windows;
@@ -15,6 +17,12 @@ public partial class LinkWindow
     private string? memberAction;
     private string? memberActionError;
     private string? shownMemberQr;
+    private bool passwordFlow;
+    private bool passwordPosting;
+    private static readonly HttpClient MemberPasswordHttp = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false
+    }) { Timeout = TimeSpan.FromSeconds(15) };
     private bool memberProfileRequested;
     private bool memberProfileLoading;
     private int memberProfileVersion;
@@ -33,6 +41,12 @@ public partial class LinkWindow
         MemberEmailSend.Content = T("发送验证码", "Send code");
         MemberCodeConfirm.Content = T("确认登录", "Sign in");
         MemberChangeEmail.Content = T("更换邮箱", "Change email");
+        MemberPasswordStart.Content = T("用密码登录", "Use password");
+        PasswordIdentityLabel.Text = T("邮箱或用户名", "Email or username");
+        MemberPasswordLabel.Text = T("密码", "Password");
+        MemberPasswordSubmit.Content = T("登录并注册此电脑", "Sign in and register this PC");
+        MemberForgot.Content = T("忘记密码？", "Forgot password?");
+        MemberSecurity.Content = T("登录与安全", "Login and security");
         MemberQrStart.Content = T("用 Control 扫码登录", "Sign in with Control");
         MemberQrCancel.Content = T("返回邮箱登录", "Back to email sign-in");
         MemberLogout.Content = T("退出登录…", "Sign out…");
@@ -164,8 +178,18 @@ public partial class LinkWindow
             shownMemberQr = qr;
             MemberQrImage.SetContent(qr);
         }
-        MemberQrFrame.Visibility = VisibilityOf(qr is not null);
-        MemberUserCode.Text = qrPending ? memberStatus?.MemberInfo ?? "" : "";
+        var password = qrPending && passwordFlow && PasswordEndpoint(qr) is not null;
+        MemberPasswordPanel.Visibility = VisibilityOf(password);
+        MemberPasswordPanel.IsEnabled = !passwordPosting;
+        MemberSecurity.Visibility = VisibilityOf(signedIn && TrustedCenter() is not null);
+        if (!password) MemberPassword.Clear();
+        if (signedIn) PasswordIdentity.Clear();
+        if (password) {
+            MemberHeading.Text = T("密码登录", "Password sign-in");
+            MemberInfo.Text = T("注册后，当前会员的手机可连接这台电脑。", "Registration lets your phones connect to this PC.");
+        }
+        MemberQrFrame.Visibility = VisibilityOf(!password && qr is not null);
+        MemberUserCode.Text = qrPending && !password ? memberStatus?.MemberInfo ?? "" : "";
         var hostError = !signedIn && memberAvailable && !backendBusy && !qrPending ? memberStatus?.MemberInfo : null;
         SetMemberMessage(MemberFeedback, memberActionError ?? (hostError is null ? null : MemberError(hostError)));
     }
@@ -226,7 +250,67 @@ public partial class LinkWindow
 
     private async void MemberEmailSend_Click(object sender, RoutedEventArgs e) => await SendMemberEmailAsync();
     private async void MemberCodeConfirm_Click(object sender, RoutedEventArgs e) => await ConfirmMemberEmailAsync();
-    private async void MemberQrStart_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("memberLogin"));
+    private async void MemberQrStart_Click(object sender, RoutedEventArgs e)
+    {
+        passwordFlow = sender == MemberPasswordStart;
+        PasswordIdentity.Text = MemberEmail.Text.Trim();
+        await RunMemberActionAsync(new("memberLogin"));
+    }
+
+    private Uri? TrustedCenter()
+    {
+        if (Uri.TryCreate(memberStatus?.MemberServiceOrigin, UriKind.Absolute, out var center)
+            && center.Scheme == "https" && center.IsDefaultPort && center.UserInfo.Length == 0
+            && center.AbsolutePath == "/" && center.Query.Length == 0 && center.Fragment.Length == 0
+            && center.Host is "api.steercrew.com" or "stg-api.steercrew.com" or "dev-api.steercrew.com")
+            return center;
+        return null;
+    }
+
+    private Uri? PasswordEndpoint(string? qr)
+    {
+        var center = TrustedCenter();
+        if (center == null || !Uri.TryCreate(qr, UriKind.Absolute, out var target)
+            || target.GetLeftPart(UriPartial.Authority) != center.GetLeftPart(UriPartial.Authority)
+            || target.AbsolutePath != "/member/device" || !target.Query.StartsWith("?qrToken=", StringComparison.Ordinal)
+            || target.Query.Length < 25 || target.Query.Contains('&')) return null;
+        return new Uri(center, "/api/daily/v1/member/link/password-confirm");
+    }
+
+    private void MemberSecurity_Click(object sender, RoutedEventArgs e)
+    {
+        if (TrustedCenter() is not { } center) return;
+        MemberPassword.Clear();
+        var page = new Uri(center, sender == MemberForgot ? "/member/login?reset=1" : "/member/account");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true });
+    }
+
+    private async void MemberPasswordSubmit_Click(object sender, RoutedEventArgs e)
+    {
+        var qr = shownMemberQr;
+        if (!passwordFlow || passwordPosting || qr == null || PasswordEndpoint(qr) is not { } endpoint) return;
+        passwordPosting = true;
+        MemberPasswordPanel.IsEnabled = false;
+        var body = new { username = PasswordIdentity.Text.Trim(), password = MemberPassword.Password,
+            qrToken = Uri.UnescapeDataString(new Uri(qr).Query["?qrToken=".Length..]) };
+        MemberPassword.Clear();
+        try
+        {
+            using var response = await MemberPasswordHttp.PostAsJsonAsync(endpoint, body);
+            response.EnsureSuccessStatusCode();
+            memberActionError = null;
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            if (qr == shownMemberQr)
+                memberActionError = T("请检查账号、密码和电脑授权。", "Check your credentials and device access.");
+        }
+        finally
+        {
+            passwordPosting = false;
+            MemberPasswordPanel.IsEnabled = true;
+        }
+    }
     private async void MemberCancel_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("memberCancel"));
 
     private async void MemberEmail_KeyDown(object sender, KeyEventArgs e)

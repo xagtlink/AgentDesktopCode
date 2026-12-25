@@ -796,7 +796,7 @@ internal sealed partial class LinkHost : IDisposable
                 MemberSignedIn = account.SignedIn,
                 MemberInfo = account.UserCode ?? account.Detail
                     ?? (!account.PackagePresent ? "此安装不包含会员连接组件" : null),
-                MemberQr = account.Qr,
+                MemberQr = account.Qr, MemberServiceOrigin = MemberOrigin,
                 MemberEmailPending = account.EmailPending,
                 MemberAvailable = account.PackagePresent,
                 MemberWorking = account.Working,
