@@ -322,3 +322,24 @@ it('rejects device verification that points at a different origin', async () => 
   await expect(member.begin(origin)).rejects.toMatchObject({ code: 'MEMBER_VERIFICATION_URL_INVALID' });
   expect(member.status()).toEqual({ state: 'signed_out' });
 });
+
+it('forwards only known verification failures without establishing a session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'verification-errors-'));
+  try {
+    const keys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'device.json')));
+    const pacRelay = { personalHostId: 'host', storeId: 'store', certificateSha256: 'a'.repeat(64) };
+    const path = join(dir, 'session.json');
+    for (const code of ['EMAIL_CODE_TOO_SOON', 'EMAIL_CODE_DAILY_LIMIT', 'EMAIL_CODE_PAUSED',
+      'EMAIL_CODE_DELIVERY_FAILED', 'UNEXPECTED_PROVIDER_ERROR']) {
+      const member = new MemberEnrollment(path, 'installation', () => {},
+        async () => Response.json({ code, message: 'not forwarded' }, { status: 429 }),
+        { device: () => keys.identity(), pacRelay });
+      await expect(member.begin(origin, false, { email: 'user@example.test' })).rejects.toMatchObject({
+        code: code.startsWith('EMAIL_CODE_') ? code : 'MEMBER_DEVICE_REQUEST_REJECTED',
+      });
+      expect(existsSync(path)).toBe(false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
