@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type Server } from 'node:https';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -293,6 +293,24 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
           JSON.stringify({ cliSessionId: sessionId, cwd: join(root, 'host-only'), lastActivityAt: Date.now() }),
         );
       }
+      const longReply = 'abcä¸­ðŸ™‚\n'.repeat(12000) + 'END-REPLY';
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQMHAAAAEEAJGibWOuAAAAAElFTkSuQmCC';
+      if (engineId === 'claude-desktop') {
+        appendFileSync(join(root, '.claude', 'projects', 'qa', sessionId + '.jsonl'),
+          JSON.stringify({type: 'assistant', message: {content: longReply}}) + '\n');
+      } else if (engineId === 'codex-desktop') {
+        const changes = Object.fromEntries(['a', 'b', 'c'].map(name => [
+          join(root, 'host-only', name), {type: 'update', unified_diff: '@@ -1 +1 @@\n-old\n+new'},
+        ]));
+        appendFileSync(join(root, '.codex', 'sessions', 'rollout-' + sessionId + '.jsonl'), [
+          {type: 'event_msg', payload: {type: 'task_started', turn_id: 'review-1'}},
+          {type: 'response_item', payload: {type: 'message', role: 'user', content:
+            Array.from({length: 4}, () => ({type: 'input_image', image_url: 'data:image/png;base64,' + png}))}},
+          {type: 'event_msg', payload: {type: 'item_completed', turn_id: 'review-1',
+            item: {type: 'FileChange', status: 'completed', id: 'change-1', changes}}},
+          {type: 'event_msg', payload: {type: 'task_complete', turn_id: 'review-1'}},
+        ].map(row => JSON.stringify(row)).join('\n') + '\n');
+      }
       const page = await ok(
         path + '/history/sessions/' + sessionId + '?engine=' + engineId + '&limit=20&continuation=1',
       );
@@ -305,6 +323,31 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
       expect((await call(scoped)).status).toBe(404);
       expect((await call(scoped + '&hostSession=1')).status).toBe(400);
       expect((await call(scoped + '&sessionRoute=' + '0'.repeat(64))).status).toBe(403);
+      const auth = '&sessionRoute=' + page.continuation.route;
+      if (engineId === 'claude-desktop') {
+        const ref = page.items.at(-1).textRef;
+        const text = scoped + '&textRef=' + ref + '&textIndex=';
+        expect((await call(text + 0)).status).toBe(404);
+        const bytes = [];
+        for (const i of [0, 1]) {
+          const {textPart} = await ok(text + i + auth);
+          expect(textPart.ref).toBe(ref);
+          bytes.push(Buffer.from(textPart.data, 'base64'));
+        }
+        expect(Buffer.concat(bytes).toString()).toBe(longReply);
+      } else if (engineId === 'codex-desktop') {
+        const detail = scoped + '&display=control';
+        const review = detail + '&reviewTurn=review-1';
+        expect((await call(review)).status).toBe(404);
+        expect((await ok(review + auth)).review.changes).toHaveLength(3);
+        const refs = page.items.find((row: Json) => row.userImages)?.userImages;
+        expect(new Set(refs).size).toBe(4);
+        for (const ref of refs) {
+          const image = detail + '&imageRef=' + ref + '&imageIndex=0';
+          expect((await call(image)).status).toBe(404);
+          expect((await ok(image + auth)).image).toMatchObject({ref, index: 0, data: png});
+        }
+      }
       writeFileSync(join(root, 'host-only', 'route-mention.txt'), 'fixture');
       const fileSearch = path + '/projects/' + page.continuation.projectId + '/file-search?engine=' + engineId
         + '&q=route-mention&sessionId=' + sessionId;

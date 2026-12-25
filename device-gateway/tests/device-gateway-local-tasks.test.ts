@@ -211,6 +211,7 @@ class Fixture {
         const turnId = params.get('reviewTurn'), ref = params.get('imageRef');
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
           projectId: params.get('projectId'), projection: 'codex-desktop-timeline/1', items: [],
+          ...(params.has('textRef') ? {textPart: {ref: params.get('textRef')}} : {}),
           ...(turnId ? { review: { turnId } } : {}), ...(ref ? { image: { ref, index: 0 } } : {}) });
         return;
       }
@@ -896,6 +897,10 @@ describe('LocalTaskAccess session history', () => {
       projection: 'codex-desktop-timeline/1', backendStoreId: STORE, projectId: 'desktop-project',
     });
     expect(fx.gets(worker + '?' + query + '&after=8&wait=2&liveSeq=0')).toHaveLength(1);
+    const part = '&textRef=3.' + ref + '&textIndex=0';
+    expect((await read(query + part)).body).toMatchObject({textPart: {ref: '3.' + ref}});
+    expect(await codeOf(read(query.replace('desktop-project', 'other') + part)))
+      .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
     expect((await read(query + '&reviewTurn=turn-1')).body).toMatchObject({ review: { turnId: 'turn-1' } });
     expect((await read(query + '&imageRef=' + ref + '&imageIndex=0')).body).toMatchObject({ image: { ref, index: 0 } });
     expect(await codeOf(read(query.replace('desktop-project', 'other-project'))))
@@ -904,6 +909,9 @@ describe('LocalTaskAccess session history', () => {
       'engine=codex-desktop&display=control',
       query.replace('codex-desktop', 'codex'),
       query.replace('display=control', 'display=workbench'),
+      query + part + '&before=3', query + part + '&reviewTurn=turn-1', query + part + '&textIndex=1',
+      query + '&textIndex=0', query + '&textRef=live.' + ref, query + part.replace('3.', '0.'),
+      query + part.replace('Index=0','Index=43'),
       query + '&reviewTurn=turn-1&before=3',
       query + '&imageRef=' + ref,
       query + '&imageIndex=0',

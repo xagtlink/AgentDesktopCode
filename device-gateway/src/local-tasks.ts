@@ -1981,6 +1981,8 @@ export class LocalTaskAccess {
       if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       if (transcript && (name === 'contextOnly' || name === 'extensionsOnly') && value === '1') continue;
       if (transcript && name === 'display' && value === 'control') continue;
+      if (transcript && name === 'textRef' && /^(?:live|[1-9]\d{0,14})\.[a-f0-9]{64}$/.test(value)) continue;
+      if (transcript && name === 'textIndex' && /^(?:0|[1-9]\d?)$/.test(value) && Number(value) <= 42) continue;
       if (transcript && name === 'reviewTurn' && /^[A-Za-z0-9._-]{1,128}$/.test(value)) continue;
       if (transcript && name === 'imageRef' && /^[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'imageIndex' && /^(0|[1-9][0-9]?)$/.test(value)) continue;
@@ -1996,6 +1998,12 @@ export class LocalTaskAccess {
     if ((seen.has('contextOnly') || seen.has('extensionsOnly')) && (!seen.has('projectId') || seen.size !== (seen.has('sessionRoute') ? 4 : 3) || (seen.has('contextOnly') && seen.has('extensionsOnly')))) fail('INVALID_REQUEST', 400);
     if (seen.has('display') && (params.get('engine') !== 'codex-desktop' || !seen.has('projectId'))) {
       fail('INVALID_REQUEST', 400);
+    }
+    if (seen.has('textRef') || seen.has('textIndex')) {
+      if (!seen.has('textRef') || !seen.has('textIndex') || !seen.has('engine') ||
+          [...seen].some(k => !['engine', 'projectId', 'sessionRoute', 'display', 'textRef', 'textIndex'].includes(k))) {
+        fail('INVALID_REQUEST', 400);
+      }
     }
     const review = seen.has('reviewTurn');
     const image = seen.has('imageRef') || seen.has('imageIndex');
