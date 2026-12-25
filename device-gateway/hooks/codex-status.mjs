@@ -7,13 +7,19 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 
 const home = homedir();
 const source = join(home, '.codex', 'hooks.json');
+const windows = process.platform === 'win32';
+const normalize = value => windows ? value.replaceAll('\\', '/').toLowerCase() : value;
+const samePath = (a, b) => typeof a === 'string' && typeof b === 'string' && normalize(a) === normalize(b);
+const sameKey = (actual, expected) => typeof actual === 'string' &&
+  (actual === expected || (windows && normalize(actual) === normalize(expected)));
+const hookPath = /(?:^|[\\/]+)(?:\.agent-gateway|device-gateway|Contents[\\/]+Resources|Steercrew[\\/]+Agent Link Beta)[\\/]+hooks[\\/]+agent_pre_tool\.(?:py|mjs)\b/i;
 const events = [
   ['PreToolUse', 'pre_tool_use', 'preToolUse'],
   ['PermissionRequest', 'permission_request', 'permissionRequest'],
 ];
 
 function inspect(registration, result) {
-  const rows = result?.data?.filter(entry => entry.cwd === home);
+  const rows = result?.data?.filter(entry => samePath(entry.cwd, home));
   if (rows?.length !== 1 || rows[0].errors?.length || !Array.isArray(rows[0].hooks)) return 'unknown';
   const states = [];
   for (const [event, key, eventName] of events) {
@@ -21,10 +27,10 @@ function inspect(registration, result) {
     const before = states.length;
     for (const [i, group] of groups.entries()) {
       for (const [j, entry] of (group.hooks ?? []).entries()) {
-        if (!/\/(?:\.agent-gateway|device-gateway|Contents\/Resources|Steercrew\/Agent Link Beta)\/hooks\/agent_pre_tool\.(?:py|mjs)\b/.test(entry.command ?? '')) continue;
+        if (!hookPath.test(entry.command ?? '')) continue;
         // Codex keys user hooks by the original group and command indexes.
-        const matches = rows[0].hooks.filter(h => h.source === 'user' && h.sourcePath === source &&
-          h.eventName === eventName && h.key === source + ':' + key + ':' + i + ':' + j);
+        const matches = rows[0].hooks.filter(h => h.source === 'user' && samePath(h.sourcePath, source) &&
+          h.eventName === eventName && sameKey(h.key, source + ':' + key + ':' + i + ':' + j));
         if (matches.length !== 1) return 'unknown';
         const hook = matches[0];
         states.push(hook.enabled === false ? 'disabled' : hook.enabled === true ? hook.trustStatus : 'unknown');
@@ -42,7 +48,9 @@ async function probe(binary) {
   const original = readFileSync(source, 'utf8');
   const registration = JSON.parse(original);
   const child = spawn(binary, ['app-server'], {
-    stdio: ['pipe', 'pipe', 'ignore'], cwd: home,
+    stdio: ['pipe', 'pipe', 'ignore'], cwd: home, windowsHide: true,
+    // Node refuses to spawn .cmd shims directly on Windows.
+    shell: windows && /\.(?:cmd|bat)$/i.test(binary),
     env: { ...process.env, PATH: [dirname(binary), dirname(process.execPath), process.env.PATH].join(delimiter) },
   });
   const send = (method, params, id) =>
@@ -79,7 +87,7 @@ async function probe(binary) {
           if (msg.method || msg.id == null) continue;
           if (msg.error) return finish();
           if (msg.id === 1 && !initialized) {
-            if (msg.result?.codexHome !== dirname(source)) return finish();
+            if (!samePath(msg.result?.codexHome, dirname(source))) return finish();
             initialized = true;
             send('initialized');
             send('hooks/list', { cwds: [home] }, 2);

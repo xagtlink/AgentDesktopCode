@@ -43,6 +43,10 @@ public partial class LinkWindow : UserControl
         CloseToTray.Content = Ui.CloseToTrayLabel;
         PairingApproval.Content = Ui.AutoApproveLabel;
         PairingApproval.ToolTip = Ui.AutoApproveTip;
+        SessionApprovalEnabled.Content = Ui.SessionApprovalLabel;
+        SessionApprovalEnabled.ToolTip = Ui.SessionApprovalTip;
+        SessionApprovalEnabled.IsChecked = true;
+        SessionApprovalsButton.Content = Ui.SessionApprovalsButton;
         AutoUpdate.Content = Ui.AutoUpdateLabel;
         PauseMetered.Content = Ui.PauseMeteredLabel;
         UpdateAutostart();
@@ -131,6 +135,7 @@ public partial class LinkWindow : UserControl
             UpdateMembership(state);
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = state.Ready;
+            if (Tabs.SelectedItem == Settings) await RefreshSessionApprovalAsync();
             if (!state.Ready) return;
 
             if (Tabs.SelectedIndex == 1) await BuildAgentListAsync();
@@ -159,6 +164,8 @@ public partial class LinkWindow : UserControl
         RenderMembership();
         AgentList.IsEnabled = false;
         DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = false;
+        SessionApprovalEnabled.IsEnabled = false;
+        SessionApprovalsButton.IsEnabled = false;
     }
 
     private static async Task<JsonArray?> ReadListAsync(string operation)
@@ -1279,6 +1286,49 @@ public partial class LinkWindow : UserControl
         if (working) return;
         await ActAsync(new("pairingApproval",
             Args: new JsonObject { ["required"] = PairingApproval.IsChecked != true }));
+    }
+
+    private async Task RefreshSessionApprovalAsync()
+    {
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new("sessionApprovals"));
+            if (!reply.Ok || reply.Data is not JsonObject view) return;
+            SessionApprovalEnabled.IsChecked = view["enabled"]?.GetValue<bool>() ?? true;
+            SessionApprovalEnabled.IsEnabled = true;
+            SessionApprovalsButton.IsEnabled = true;
+        }
+        catch (Exception error) when (IsUnavailable(error)) { }
+    }
+
+    private async void SessionApprovalEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (working) return;
+        working = true;
+        SessionApprovalEnabled.IsEnabled = false;
+        try
+        {
+            var reply = await LinkProtocol.CallAsync(new("setSessionApprovalEnabled",
+                Args: new JsonObject { ["enabled"] = SessionApprovalEnabled.IsChecked == true }));
+            if (!reply.Ok) SessionApprovalEnabled.IsChecked = SessionApprovalEnabled.IsChecked != true;
+        }
+        catch (Exception error) when (IsUnavailable(error))
+        {
+            SessionApprovalEnabled.IsChecked = SessionApprovalEnabled.IsChecked != true;
+        }
+        finally
+        {
+            working = false;
+            SessionApprovalEnabled.IsEnabled = true;
+        }
+        await RefreshSessionApprovalAsync();
+    }
+
+    private async void SessionApprovals_Click(object sender, RoutedEventArgs e)
+    {
+        new SessionApprovalsWindow(request => LinkProtocol.CallAsync(request))
+            { Owner = Window.GetWindow(this) }.ShowDialog();
+        await RefreshSessionApprovalAsync();
     }
 
     private async Task ActAsync(LinkRequest request)

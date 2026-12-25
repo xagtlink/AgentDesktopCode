@@ -48,6 +48,7 @@ internal static class WindowsGatewayProbe
         env["DEVICE_GATEWAY_PORT"] = ports.Phone.ToString();
         env["DEVICE_GATEWAY_OWNER_PORT"] = ports.Owner.ToString();
         env["DEVICE_GATEWAY_RELAY_PORT"] = ports.Relay.ToString();
+        env["DEVICE_GATEWAY_HOOKS_PORT"] = ports.Hooks.ToString();
         env["DEVICE_GATEWAY_OWNER_TOKEN"] = identity.OwnerToken;
         env["DEVICE_GATEWAY_OWNER_CLIENT_TOKEN"] = identity.ClientToken;
         env["DEVICE_GATEWAY_STORE_KEY"] = identity.StoreKey;

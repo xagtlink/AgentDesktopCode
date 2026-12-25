@@ -79,6 +79,10 @@ internal static class Ui
     internal static string AutoApproveLabel => T("自动批准配对", "Approve pairing automatically");
     internal static string AutoApproveTip => T("扫码和同账号始终直接配对，关闭后可在电脑上批准附近手机发来的请求",
         "QR and same-account pairing always connect directly; turn off to approve requests from nearby phones here");
+    internal static string SessionApprovalLabel => T("手机审批通知", "Phone approval notifications");
+    internal static string SessionApprovalTip => T("关闭后，本机和手机发起的会话都不会向手机发送审批请求。",
+        "When off, sessions launched here or from the phone won't send approval requests to the phone.");
+    internal static string SessionApprovalsButton => T("会话审批…", "Session approvals…");
     internal static string StartupDisabledNote => T("请在 Windows 的「启动应用」设置中启用 xagt link。",
         "Enable xagt link in Windows “Startup apps” settings.");
     internal static string StartupNote => T("登录后在托盘运行，关闭面板时后台继续连接。",

@@ -3,12 +3,16 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readl
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+const windows = process.platform === 'win32';
 const root = join(homedir(), '.agent-gateway');
 const agent = process.argv[2] || 'claude';
 const bot = process.argv[3] === '--bot-workspace';
+// POSIX installs wrap this script in a shim that applies the marker check;
+// Windows cmd.exe has no equivalent, so apply it here as well.
+if (!process.env.AGENT_LINK_TASK && existsSync(join(root, 'cli-hook-skip-' + agent))) process.exit(0);
 const permissionKeys = ['reason', 'permissions', 'additionalPermissions', 'grantRoot',
   'proposedExecpolicyAmendment', 'proposedNetworkPolicyAmendment'];
 const safeKeys = ['file_path', 'path', 'command', 'cmd', 'url', 'query', 'pattern', 'notebook_path',
@@ -74,9 +78,37 @@ function permissionQuestion(details, fallback) {
   return reason && summary ? reason.slice(0, 120) + ' — ' + summary : reason || summary || fallback;
 }
 
+const samePath = (a, b) => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+function inside(path, base) {
+  if (samePath(path, base)) return true;
+  return windows
+    ? path.toLowerCase().startsWith((base.endsWith('\\') ? base : base + '\\').toLowerCase())
+    : path.startsWith(base + sep);
+}
+
 // Resolve existing ancestors before adding a new filename (and before processing ..).
 function realPath(path, depth = 0) {
   if (depth > 40) throw new Error('Too many symbolic links');
+  if (windows) {
+    const normalized = path.replaceAll('/', '\\');
+    const rootPart = parse(normalized).root;
+    if (!rootPart) throw new Error('Expected an absolute path');
+    let current = rootPart;
+    for (const part of normalized.slice(rootPart.length).split(/[\\/]+/)) {
+      if (!part || part === '.') continue;
+      if (part === '..') { current = dirname(current); continue; }
+      current = join(current, part);
+      try { current = realpathSync.native(current); } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        let target;
+        try { target = readlinkSync(current); } catch (linkError) {
+          if (!['ENOENT','ENOTDIR','EINVAL'].includes(linkError.code)) throw linkError;
+        }
+        if (target) current = realPath(isAbsolute(target) ? target : join(dirname(current), target), depth + 1);
+      }
+    }
+    return current;
+  }
   let current = '/';
   for (const part of path.split('/')) {
     if (!part || part === '.') continue;
@@ -96,16 +128,21 @@ function realPath(path, depth = 0) {
 }
 
 function workspaceOK(details, cwd) {
-  const project = realPath(cwd || '/');
+  const project = realPath(cwd || (windows ? homedir() : '/'));
   const home = realPath(homedir());
   function allowed(value) {
     if (typeof value !== 'string' || !value.trim()) return true;
-    let path = value.trim().replace(/^~(?=\/|$)/, homedir())
-      .replace(/\$\{([^}]+)\}|\$(\w+)/g, (raw, braced, plain) => process.env[braced || plain] ?? raw);
-    path = realPath(path.startsWith('/') ? path : project + '/' + path);
-    if (path === project || path.startsWith(project + sep)) return true;
-    if (path !== home && !path.startsWith(home + sep)) return true;
-    const top = path.slice(home.length + 1).split('/')[0];
+    let path = value.trim().replace(/^~(?=[\\/]|$)/, homedir())
+      .replace(/\$\{([^}]+)\}|\$(\w+)/g, (raw, braced, plain) => process.env[braced || plain] ?? raw)
+      .replace(/%([^%]+)%/g, (raw, name) => process.env[name] ?? raw);
+    if (windows) {
+      const driveRelative = /^[A-Za-z]:(?![\\/])/.test(path);
+      if (!isAbsolute(path) || driveRelative) path = join(project, path);
+    } else if (!path.startsWith('/')) path = join(project, path);
+    path = realPath(path);
+    if (inside(path, project)) return true;
+    if (!inside(path, home) || samePath(path, home)) return true;
+    const top = path.slice(home.length + 1).split(/[\\/]/)[0];
     return top.startsWith('.') && !['.ssh', '.gnupg', '.aws', '.azure', '.kube'].includes(top);
   }
   const paths = ['file_path', 'path', 'old_path', 'new_path', 'notebook_path'].map(key => details[key]);
@@ -113,16 +150,22 @@ function workspaceOK(details, cwd) {
   if (!paths.every(allowed)) return false;
   const cmd = Array.isArray(details.command) ? details.command.join(' ') : details.command;
   if (typeof cmd !== 'string') return true;
+  const pathToken = windows
+    ? /(^[\\/~.]|^[A-Za-z]:|\\|%[^%]+%|\$\{?HOME)/i
+    : /(^[/~.]|\/|\$\{?HOME)/;
   for (const raw of cmd.split(/\s+/)) {
     let token = raw.replace(/^["']+|["']+$/g, '').replace(/^[\d<>]+/, '').replace(/^["']+|["']+$/g, '');
-    if (token.includes('=') && !/^[/~.]/.test(token)) token = token.slice(token.indexOf('=') + 1);
-    if (token.includes('://') || token.startsWith('/dev') || !/(^[/~.]|\/|\$\{?HOME)/.test(token)) continue;
+    if (token.includes('=') && !/^([/\\~.]|[A-Za-z]:)/.test(token)) token = token.slice(token.indexOf('=') + 1);
+    if (token.includes('://') || /^\/dev([\\/]|$)/.test(token) || !pathToken.test(token)) continue;
     if (!allowed(token)) return false;
   }
   return true;
 }
 
 function desktopHost() {
+  // Windows hosts launch CLI sessions directly; there is no .app bundle
+  // ancestor to detect, so keep the per-session grant scope.
+  if (windows) return false;
   let pid = process.ppid;
   try {
     for (let i = 0; i < 8 && pid > 1; i++) {
@@ -209,7 +252,7 @@ async function handle(payload) {
   if (event !== 'PermissionRequest' && (agent === 'codex' || !asks)) return;
 
   const flag = suffix => join(root, 'auto-' + agent + '-' + suffix);
-  const usableSession = session && !session.includes('/') && !session.includes('\0');
+  const usableSession = session && !/[\\/:*?"<>|\0]/.test(session);
   const desktop = desktopHost();
   if ((usableSession && existsSync(flag(session))) || (desktop && existsSync(flag('desktop')))) return decision(event, true);
   const config = readJSON('hooks.json');

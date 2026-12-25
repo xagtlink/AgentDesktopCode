@@ -19,6 +19,7 @@ internal static class ContractChecks
             case "contract-update-schedule": WindowsUpdateScheduleCheck.Run(); break;
             case "contract-chatgpt-credentials": ChatGptCredentialsCheck(); break;
             case "contract-member-logout": MemberLogoutCheck(); break;
+            case "contract-session-approvals": SessionApprovalsCheck.Run(); break;
             default: throw new ArgumentException("Unknown contract case.");
         }
         Console.WriteLine($"PASS: {mode}.");

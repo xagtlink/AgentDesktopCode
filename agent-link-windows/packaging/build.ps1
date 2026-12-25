@@ -115,7 +115,9 @@ Copy-Item -LiteralPath (Join-Path $gateway 'dist/device-gateway.mjs') -Destinati
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/xagt-collab-mcp.mjs') -Destination $gatewayOutput
 Copy-Item -LiteralPath (Join-Path $gateway 'dist/mcp-probe.mjs') -Destination $gatewayOutput
 $gatewayHooks = (New-Item -ItemType Directory -Path (Join-Path $gatewayOutput 'hooks')).FullName
-Copy-Item -LiteralPath (Join-Path $gateway 'hooks/agent_pre_tool.py') -Destination $gatewayHooks
+foreach ($hookFile in 'agent_pre_tool.py', 'agent_pre_tool.mjs', 'install.mjs', 'codex-status.mjs') {
+    Copy-Item -LiteralPath (Join-Path $gateway "hooks/$hookFile") -Destination $gatewayHooks
+}
 
 if ($BotHookPythonArchive) {
     $pythonSha256 = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
