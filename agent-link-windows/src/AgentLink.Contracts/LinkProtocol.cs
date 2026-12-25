@@ -15,7 +15,7 @@ public sealed record LinkStatus(bool Ready, string Message, string Computer, str
     bool PairingApprovalRequired = false, bool AcsSessionCreate = false, bool LocalSchedules = false,
     string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null,
     bool MemberEmailPending = false, bool? MemberAvailable = null, bool MemberWorking = false,
-    string? MemberId = null, DateTimeOffset? MemberResendAt = null, string[]? DirectoryRequests = null);
+    string? MemberId = null, DateTimeOffset? MemberResendAt = null, string[]? DirectoryRequests = null, string? MemberServiceOrigin = null);
 
 public static class LinkProtocol
 {

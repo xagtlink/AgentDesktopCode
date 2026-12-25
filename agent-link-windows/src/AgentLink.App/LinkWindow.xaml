@@ -334,6 +334,8 @@
                                             <TextBox x:Name="MemberEmail" Style="{StaticResource MemberField}" MaxLength="160"
                                                      MinWidth="245" KeyDown="MemberEmail_KeyDown"/>
                                         </DockPanel>
+                                        <Button x:Name="MemberPasswordStart" Click="MemberQrStart_Click"
+                                                Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
                                         <Button x:Name="MemberQrStart" Click="MemberQrStart_Click"
                                                 Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
                                     </StackPanel>
@@ -354,6 +356,16 @@
                                         </WrapPanel>
                                     </StackPanel>
                                     <StackPanel x:Name="MemberQrRow" Visibility="Collapsed" Margin="0,15,0,0">
+                                        <StackPanel x:Name="MemberPasswordPanel" Visibility="Collapsed">
+                                            <TextBlock x:Name="PasswordIdentityLabel" />
+                                            <TextBox x:Name="PasswordIdentity" Style="{StaticResource MemberField}" MaxLength="160"/>
+                                            <TextBlock x:Name="MemberPasswordLabel" Margin="0,8,0,2"/>
+                                            <PasswordBox x:Name="MemberPassword" Padding="8" />
+                                            <WrapPanel Margin="0,10,0,10">
+                                                <Button x:Name="MemberPasswordSubmit" Click="MemberPasswordSubmit_Click" Style="{StaticResource PrimaryButton}"/>
+                                                <Button x:Name="MemberForgot" Click="MemberSecurity_Click" Style="{StaticResource MemberSecondaryButton}"/>
+                                            </WrapPanel>
+                                        </StackPanel>
                                         <Border x:Name="MemberQrFrame" Background="White" CornerRadius="8" Padding="8"
                                                 HorizontalAlignment="Left">
                                             <local:PairingQr x:Name="MemberQrImage" Width="168" Height="168"/>
@@ -366,6 +378,8 @@
                                     <TextBlock x:Name="MemberFeedback" Style="{StaticResource SecondaryText}" Visibility="Collapsed"
                                                Foreground="{DynamicResource LinkWarn}"
                                                Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button x:Name="MemberSecurity" Click="MemberSecurity_Click" Visibility="Collapsed"
+                                            Style="{StaticResource MemberSecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"/>
                                     <StackPanel x:Name="MemberProfile" Visibility="Collapsed" Margin="0,16,0,0">
                                         <Border BorderBrush="{DynamicResource LinkLine}" BorderThickness="0,1,0,0" Padding="0,13,0,0">
                                             <StackPanel>
