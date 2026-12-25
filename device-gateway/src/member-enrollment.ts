@@ -19,6 +19,7 @@ const credential = (value: unknown): value is string =>
 const safeSeconds = (value: unknown, max: number, min = 1): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const emailErrors = new Set(['VALIDATION', 'SERVICE_BUSY', 'NOT_FOUND', 'ACCOUNT_NOT_FOUND',
+  'EMAIL_CODE_TOO_SOON', 'EMAIL_CODE_DAILY_LIMIT', 'EMAIL_CODE_PAUSED', 'EMAIL_CODE_DELIVERY_FAILED',
   'ACCOUNT_DISABLED', 'ENTITLEMENT_REQUIRED', 'DEVICE_LIMIT', 'POLICY_UNCONFIGURED']);
 const memberEmailError = (value: Json) =>
   typeof value.code === 'string' && emailErrors.has(value.code) ? value.code : 'MEMBER_DEVICE_REQUEST_REJECTED';
