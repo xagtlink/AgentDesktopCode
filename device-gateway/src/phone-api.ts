@@ -954,6 +954,9 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   if (path === scheduleRoot || path.startsWith(scheduleRoot + '/')) {
     const scheduler = ctx.localSchedules;
     if (!scheduler) fail('NOT_FOUND', 404);
+    if (path === scheduleRoot + '/preview' && method === 'POST') {
+      return { status: 200, body: scheduler.preview(jsonBody(req), device.id) };
+    }
     if (path === scheduleRoot) {
       if (method === 'GET') return { status: 200, body: scheduler.list(device.id) };
       if (method === 'POST') return { status: 201, body: await scheduler.create(jsonBody(req), device.id) };

@@ -9,7 +9,12 @@ import { continueNative, nativeReceipt, type NativeSession } from './xagt/native
 
 type Json = Record<string, unknown>;
 type Schedule = { kind: 'once'; at: string } | { kind: 'interval'; everySeconds: number }
-  | { kind: 'daily'; timeOfDay: string } | { kind: 'weekly'; timeOfDay: string; dayOfWeek: number };
+  | { kind: 'daily'; timeOfDay: string } | { kind: 'weekly'; timeOfDay: string; dayOfWeek: number }
+  | { kind: 'weekdays'; timeOfDay: string; days: number[] }
+  | { kind: 'monthly'; timeOfDay: string; day: number | 'last' };
+
+const calendarRule = (s: Schedule) => s.kind === 'weekdays' || s.kind === 'monthly';
+const calendarRules = 'local-schedule-calendar-rules';
 import {directories, checkDirectories, type Directory} from './workspace-selection.js';
 type LaunchOptions = { additionalWorkspaces?:Directory[]; model?: string; modelName?: string; effort?: string; context?: number; cwd?: string };
 type Configuration = {
@@ -167,6 +172,15 @@ function configuration(value: Json, prior?: Configuration): Configuration {
     if (raw.kind === 'daily') {
       exact(raw, 'kind', 'timeOfDay');
       schedule = { kind: 'daily', timeOfDay };
+    } else if (raw.kind === 'weekdays') {
+      exact(raw, 'kind', 'days', 'timeOfDay');
+      if (!Array.isArray(raw.days) || !raw.days.length || raw.days.length > 7) fail('INVALID_SCHEDULE', 400);
+      const days = raw.days.map(day => integer(day, 0, 6)).sort((a,b) => a - b);
+      if (new Set(days).size !== days.length) fail('INVALID_SCHEDULE', 400);
+      schedule = { kind: 'weekdays', timeOfDay, days };
+    } else if (raw.kind === 'monthly') {
+      exact(raw, 'kind', 'day', 'timeOfDay');
+      schedule = { kind: 'monthly', timeOfDay, day: raw.day === 'last' ? 'last' : integer(raw.day, 1, 31) };
     } else if (raw.kind === 'weekly') {
       exact(raw, 'kind', 'timeOfDay', 'dayOfWeek');
       schedule = { kind: 'weekly', timeOfDay, dayOfWeek: integer(raw.dayOfWeek, 0, 6) };
@@ -186,9 +200,11 @@ export function nextLocalFire(rule: Pick<Configuration, 'schedule' | 'timezone' 
   const firstDay = Temporal.Instant.fromEpochMilliseconds(after).toZonedDateTimeISO(timezone).toPlainDate();
   // The compatible mapping chooses the first side of a fold and moves a gap
   // forward by the change in offset, matching the Hosted wall-clock rules.
-  for (let offset = 0; offset < 16; offset++) {
+  for (let offset = 0; offset < (schedule.kind === 'monthly' ? 370 : 16); offset++) {
     const day = firstDay.add({ days: offset });
     if (schedule.kind === 'weekly' && day.dayOfWeek - 1 !== schedule.dayOfWeek) continue;
+    if (schedule.kind === 'weekdays' && !schedule.days.includes(day.dayOfWeek - 1)) continue;
+    if (schedule.kind === 'monthly' && day.day !== (schedule.day === 'last' ? day.daysInMonth : schedule.day)) continue;
     const wall = day.toPlainDateTime(schedule.timeOfDay);
     const candidate = wall.toZonedDateTime(timezone, { disambiguation: 'compatible' });
     if (dstPolicy === 'skip' && !candidate.toPlainDateTime().equals(wall)) continue;
@@ -285,6 +301,23 @@ export class LocalSchedules {
       nextFireAt: rule.removed || authorizationRequired || nextFire === null ? null : new Date(nextFire).toISOString() };
   }
 
+  preview(value: Json, deviceId?: string): Json {
+    if (deviceId) this.requirePhoneGrant(deviceId);
+    const fields = exact(value, 'schedule', 'timezone', 'dstPolicy');
+    const config = configuration({ ...fields, target: { backendStoreId: 'preview', projectId: 'preview', engineId: 'preview' },
+      instruction: 'preview' });
+    const dates: string[] = [];
+    let cursor = this.now();
+    for (let i = 0; i < 3; i++) {
+      const fire = nextLocalFire(config, cursor);
+      if (fire === null) break;
+      dates.push(Temporal.Instant.fromEpochMilliseconds(fire).toZonedDateTimeISO(config.timezone)
+        .toPlainDateTime().toString({ smallestUnit: 'second' }));
+      cursor = fire;
+    }
+    return { schemaVersion: 'local-schedule-preview/1', timezone: config.timezone, dates };
+  }
+
   list(deviceId?: string, continuationId?: string): Json {
     const grant = deviceId ? this.requirePhoneGrant(deviceId) : undefined;
     const items = this.allRules().filter(rule => {
@@ -299,21 +332,24 @@ export class LocalSchedules {
 
   private allRules(): Rule[] {
     const transferred = this.store.list<Rule>(transferredRules);
+    const calendar = this.store.list<Rule>(calendarRules);
     const extended = this.store.list<Rule>(extendedRules);
+    const superseded = new Set(calendar.map(rule => rule.ruleId));
     const replaced = new Set([...transferred, ...extended].map(rule => rule.ruleId));
     return [rules, pairedRules, continuationRules].flatMap(kind => this.store.list<Rule>(kind))
-      .filter(rule => !replaced.has(rule.ruleId)).concat(transferred, extended);
+      .filter(rule => !replaced.has(rule.ruleId)).concat(transferred, extended)
+      .filter(rule => !superseded.has(rule.ruleId)).concat(calendar);
   }
 
   private saveRule(rule: Rule): void {
-    const kind = rule.extended ? extendedRules : rule.continuation ? continuationRules
+    const kind = calendarRule(rule.schedule) ? calendarRules : rule.extended ? extendedRules : rule.continuation ? continuationRules
       : rule.ownership ? transferredRules : rule.phone ? pairedRules : rules;
     this.store.put(kind, rule.ruleId, rule);
   }
 
   private requireRule(ruleId: string, deviceId?: string): Rule {
     id(ruleId);
-    const value = this.store.get<Rule>(extendedRules, ruleId) ?? this.store.get<Rule>(transferredRules, ruleId) ?? this.store.get<Rule>(pairedRules, ruleId)
+    const value = this.store.get<Rule>(calendarRules, ruleId) ?? this.store.get<Rule>(extendedRules, ruleId) ?? this.store.get<Rule>(transferredRules, ruleId) ?? this.store.get<Rule>(pairedRules, ruleId)
       ?? this.store.get<Rule>(continuationRules, ruleId) ?? (!deviceId ? this.store.get<Rule>(rules, ruleId) : undefined);
     if (!value || (deviceId && value.phone?.deviceId !== deviceId && value.continuation?.botDeviceId !== deviceId)) fail('NOT_FOUND', 404);
     if (deviceId) this.requirePhoneGrant(deviceId, value.continuation ? undefined : value.target);
@@ -386,7 +422,7 @@ export class LocalSchedules {
       : deviceId ? JSON.stringify([this.hostId, deviceId, key]) : `${this.hostId}:${key}`;
     const ruleId = `local-sched-${hash(keyScope)}`;
     const replay = (): Rule | undefined => {
-      const prior = this.store.get<Rule>(extendedRules, ruleId)
+      const prior = this.store.get<Rule>(calendarRules, ruleId) ?? this.store.get<Rule>(extendedRules, ruleId)
         ?? this.store.get<Rule>(continuation ? continuationRules : deviceId ? pairedRules : rules, ruleId);
       if (prior && prior.requestDigest !== requestDigest) fail('IDEMPOTENCY_PAYLOAD_MISMATCH', 409);
       return prior && (this.store.get<Rule>(transferredRules, ruleId) ?? prior);
@@ -403,7 +439,7 @@ export class LocalSchedules {
       if (raced) return this.view(raced);
       const nextFire = nextLocalFire(config, this.now());
       if (nextFire === null) fail('SCHEDULE_TIME_PASSED', 409);
-      const extended = config.schedule.kind === 'once' || config.launch || continuation?.botDeviceId ? true : undefined;
+      const extended = calendarRule(config.schedule) || config.schedule.kind === 'once' || config.launch || continuation?.botDeviceId ? true : undefined;
       const rule: Rule = { ...config, ruleId, requestDigest, owner: 'local', revision: 1,
         paused: false, removed: false, nextFire, sequence: 0, phone, continuation, extended };
       if (continuation && !this.canRun(rule)) fail('SCHEDULE_GRANT_REQUIRED', 403);
@@ -420,6 +456,9 @@ export class LocalSchedules {
     if (!remove && Object.keys(body).length === 1) fail('INVALID_SCHEDULE', 400);
     if (body.paused !== undefined && typeof body.paused !== 'boolean') fail('INVALID_SCHEDULE', 400);
     const config = configuration(body, prior);
+    // A legacy editor must not overwrite an unrecognised calendar as a daily rule.
+    if (calendarRule(prior.schedule) && !calendarRule(config.schedule)) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
+    if (calendarRule(config.schedule) && (prior.ownership || prior.continuation)) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
     const targetChanged = JSON.stringify(prior.target) !== JSON.stringify(config.target);
     if (prior.continuation && (targetChanged || config.launch)) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
     if (prior.ownership && (config.launch || config.schedule.kind === 'once')) fail('SCHEDULE_TARGET_UNSUPPORTED', 409);
@@ -442,8 +481,8 @@ export class LocalSchedules {
         (['schedule', 'timezone', 'dstPolicy'].some(field => field in body) || (current.paused && !paused) || phone !== current.phone);
       const nextFire = recompute ? nextLocalFire(config, this.now()) : current.nextFire;
       if (recompute && nextFire === null) fail('SCHEDULE_TIME_PASSED', 409);
-      const extended = current.extended || config.schedule.kind === 'once' || config.launch ? true : undefined;
-      if (extended && !current.extended) this.saveRule({ ...current, removed: true, paused: true, revision: revision + 1 });
+      const extended = calendarRule(config.schedule) || current.extended || config.schedule.kind === 'once' || config.launch ? true : undefined;
+      if (extended && (!current.extended || (calendarRule(config.schedule) && !calendarRule(current.schedule)))) this.saveRule({ ...current, removed: true, paused: true, revision: revision + 1 });
       const fresh: Rule = { ...current, ...config, phone, paused, removed: remove,
         revision: revision + 1, nextFire, extended };
       this.saveRule(fresh);

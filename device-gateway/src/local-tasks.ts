@@ -1,7 +1,7 @@
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
 import {checkDirectories} from './workspace-selection.js';
 import { workspacePhone, privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 /**
  * LocalTaskAccess — faithful port of Java `PersonalLocalTaskAccess`
@@ -1165,6 +1165,17 @@ export class LocalTaskAccess {
         const choices = new Map<string,ReturnType<typeof this.workspaceChoices>>();
         for (const row of history.items) {
           if (!isRecord(row)) continue;
+          delete row.directoryPointer;
+          if ((row.engine === 'codex-desktop' || row.engine === 'claude-desktop') &&
+              typeof row.id === 'string' && row.id) {
+            let seed = this.store.get<string>('session-directory', 'seed');
+            if (!seed) {
+              seed = randomBytes(32).toString('hex');
+              this.store.put('session-directory', 'seed', seed);
+            }
+            row.directoryPointer = createHmac('sha256', seed)
+              .update(JSON.stringify([backend, row.engine, row.id])).digest('hex');
+          }
           const origin = row.originTaskId;
           delete row.originTaskId;
           delete row.originDeviceLabel;

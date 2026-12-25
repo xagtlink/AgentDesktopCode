@@ -277,3 +277,23 @@ it.each([true, false])('rechecks Grok Auto on restart (available=%s)', async ava
     ]);
   } finally { f.close(); }
 });
+
+it('previews calendar occurrences without creating rules and preserves them through restart', async () => {
+  const f = fixture();
+  try {
+    const service = f.build();
+    const monthly = { kind: 'monthly', timeOfDay: '09:00', day: 31 };
+    const preview = (schedule: object) => service.preview({ timezone: 'UTC', schedule }).dates;
+    expect(preview(monthly)).toEqual(['2026-12-31T09:00:00', '2027-01-31T09:00:00', '2027-03-31T09:00:00']);
+    expect(preview({ ...monthly, day: 'last' })).toEqual(
+      ['2026-11-30T09:00:00', '2026-12-31T09:00:00', '2027-01-31T09:00:00']);
+    expect(preview({ kind: 'weekdays', timeOfDay:'09:00', days:[0,4] })).toEqual(
+      ['2026-11-23T09:00:00','2026-11-27T09:00:00','2026-11-30T09:00:00']);
+    for (const days of [[], [7], [1,1]]) expect(() => preview({kind:'weekdays', timeOfDay:'09:00', days})).toThrow();
+    expect(service.list().items).toHaveLength(0);
+    const rule = await service.create({...request, schedule: monthly});
+    expect(f.restart().list().items).toHaveLength(1);
+    expect(await f.build().create({...request, schedule: monthly})).toEqual(rule);
+    await expect(f.build().update(String(rule.ruleId), {expectedRevision:1,schedule:request.schedule})).rejects.toThrow();
+  } finally { f.close(); }
+});
