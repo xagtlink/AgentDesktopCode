@@ -35,7 +35,7 @@ it('preserves the local device scope rejection on relay ingress', async () => {
     commercial:{authorize: async () => fail('CONTROL_AUTHORIZATION_REQUIRED',403)},
     localTasks:{remote: async (...args:unknown[]) => {
       calls++;
-      expect(args).toEqual(['phone','POST',path,body,body.requestKey,null]);
+      expect(args).toEqual(['phone','POST',path,body,body.requestKey,null,undefined]);
       fail('DEVICE_SCOPE_DENIED',403);
     }},
   } as unknown as GatewayContext;

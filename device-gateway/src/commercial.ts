@@ -44,6 +44,8 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     if (req.method === 'POST' && (req.path === '/personal/v1/local-schedules'
         || /^\/personal\/v1\/local-schedules\/local-sched-[a-f0-9]{64}\/remove$/.test(req.path))) return false;
     if (req.method === 'PUT' && /^\/personal\/v1\/local-schedules\/local-sched-[a-f0-9]{64}$/.test(req.path)) return false;
+    // Host PTYs use the paired phone grant. Relay transport is metered separately.
+    if (req.method === 'POST' && /^\/personal\/v1\/terminals(?:\/term-[a-f0-9-]+\/(?:input|resize|close))?$/.test(req.path)) return false;
     // Scoped PTYs still pass through LocalTaskAccess.authorizeLaunch and
     // the device/workspace principal check, including over a metered relay.
     if (req.method === 'POST' && new RegExp(`^/personal/v1/local-tasks/${id}/terminals(?:/${id}/(?:input|resize|close))?$`).test(req.path)) {

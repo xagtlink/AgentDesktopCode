@@ -619,6 +619,44 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     else if (ctx.config.allowUnlicensedDevelopment !== true) fail('ENTITLEMENT_CHECK_REQUIRED',503);
   }
 
+  const canOpenTerminal = () => actions.has('OBSERVE') && !ctx.botTasks?.selectsWorkspaces?.(device.id) &&
+    (device.memberPaired === true ||
+      // For grants predating the pairing marker, require a verified owner
+      // and an existing non-read-only grant. Never infer ownership from scopes.
+      (principal && ctx.localTasks?.historyAttested?.(device.id, principal) === true &&
+        (actions.has('LAUNCH') || (actions.has('CONTROL') && actions.has('INTERACT')))));
+
+  const terminal = /^\/personal\/v1\/terminals(?:\/(term-[a-f0-9-]+)\/(events|input|resize|close))?$/.exec(path);
+  if (terminal) {
+    if (!ctx.hostTerminal) fail('TERMINAL_UNAVAILABLE', 503);
+    if (!canOpenTerminal()) fail('DEVICE_SCOPE_DENIED', 403);
+    const [, terminalId, action] = terminal;
+    if (action ? method !== (action === 'events' ? 'GET' : 'POST') : method !== 'GET' && method !== 'POST') {
+      fail('OPERATION_NOT_ALLOWED', 403);
+    }
+    // Never accept a shell, cwd or owner from the client. A directory grant
+    // revision must not detach a live terminal from the same paired phone.
+    const query = new URLSearchParams(req.rawQuery ?? '');
+    if ([...query.keys()].some(k => action !== 'events' || k !== 'since') || query.getAll('since').length > 1) {
+      fail('INVALID_REQUEST', 400);
+    }
+    query.set('principal', createHash('sha256').update(JSON.stringify(['host-pty/1', device.id])).digest('hex'));
+    const body = method === 'POST' ? jsonBody(req) : {};
+    if (method === 'POST') {
+      if (!action) {
+        exact(body, 'mode', 'requestKey', 'cols', 'rows');
+        if (body.mode !== 'pty' || !req.idempotencyKey || req.idempotencyKey !== body.requestKey) fail('INVALID_REQUEST', 400);
+      } else if (action === 'input') {
+        exact(body, 'data', 'inputId', 'inputSeq');
+        if (!body.inputId || !body.inputSeq) fail('INVALID_REQUEST', 400);
+      } else if (action === 'resize') exact(body, 'cols', 'rows');
+      else exact(body);
+    }
+    if ((await ctx.auth.authenticate(token)).revision !== device.revision) fail('DEVICE_SCOPE_DENIED', 403);
+    const result = await ctx.hostTerminal.handle(method, terminalId && action ? [terminalId, action] : [], body, query);
+    return { status: 200, body: result };
+  }
+
   if (path.startsWith('/personal/v1/client/')) {
     const version = req.clientAccessVersion;
     if (version !== undefined && version !== 'client-access/1') fail('PROTOCOL_VERSION_UNSUPPORTED', 409);
@@ -672,6 +710,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
         view.launchScopes=[...view.launchScopes.filter(preferred),...view.launchScopes.filter(scope=>!preferred(scope))];
       }
     }
+    if (ctx.hostTerminal && canOpenTerminal()) capabilities.hostTerminal = true;
     capabilities.questionWorkspace = true;
     capabilities.executionPolicy = true;
     capabilities.manageExecutionPolicy = actions.has('POLICY');

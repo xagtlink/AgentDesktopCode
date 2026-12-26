@@ -19,6 +19,7 @@ export class UpdatePreparation {
     private readonly bootId: string,
     private readonly transport: Transport,
     private readonly hasPendingApproval: () => boolean,
+    private readonly terminalBusy: () => boolean = () => false,
   ) {}
 
   private current(): Reservation | undefined {
@@ -46,7 +47,7 @@ export class UpdatePreparation {
 
   async prepare(operationId: string): Promise<JsonObject> {
     const current = this.checkedOwner(operationId);
-    const busyReason = this.inFlight ? 'GATEWAY_ACTIVITY' : this.hasPendingApproval() ? 'PENDING_APPROVAL' : undefined;
+    const busyReason = this.inFlight || this.terminalBusy() ? 'GATEWAY_ACTIVITY' : this.hasPendingApproval() ? 'PENDING_APPROVAL' : undefined;
     if (busyReason) {
       if (current) await this.clear(current);
       return this.busy(busyReason);

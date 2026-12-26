@@ -1879,3 +1879,57 @@ it('keeps the existing Agent grant requirement outside listed folders',async()=>
   expect((await request()).status).toBe(200);
   expect(ctx.device.launchScopes).toHaveLength(1);
 });
+
+describe('host terminal', () => {
+  const root = '/personal/v1/terminals';
+  const create = { mode: 'pty', cols: 80, rows: 24, requestKey: 'create-1' };
+  const auth = authed({ idempotencyKey: 'create-1' });
+  function setup() {
+    const ctx = fakeCtx();
+    ctx.device.resources = [];
+    ctx.device.launchScopes = [];
+    ctx.device.actions = ['OBSERVE'];
+    ctx.device.memberPaired = true;
+    ctx.hostTerminal = {
+      start() {}, busy: () => false,
+      handle: (method, path, body, query) => ({ method, path, body, owner: query.get('principal'), since: query.get('since') }),
+    };
+    return ctx;
+  }
+
+  it('creates and resumes on a paired host without an engine, worker or project', async () => {
+    const ctx = setup();
+    expect(ctx.localTasks).toBeUndefined();
+    const post = await handlePhoneRoute(ctx, jsonReq('POST', root, create, auth));
+    expect(post).toMatchObject({ status: 200, body: { path: [], body: create } });
+    const owner = (post.body as Record<string, unknown>).owner;
+    expect(owner).toMatch(/^[a-f0-9]{64}$/);
+    const events = req('GET', root + '/term-123/events', authed({ rawQuery: 'since=8' }));
+    expect(await handlePhoneRoute(ctx, events)).toMatchObject({
+      status: 200, body: { path: ['term-123', 'events'], owner, since: '8' },
+    });
+    ctx.device.id = 'second-phone';
+    expect((await handlePhoneRoute(ctx, events)).body).not.toMatchObject({ owner });
+    expect(ctx.calls.remote).toEqual([]);
+  });
+
+  it('does not grant a shell to read-only devices or unverified launch-only invites', async () => {
+    const ctx = setup();
+    delete ctx.device.memberPaired;
+    expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(403);
+    ctx.device.actions = ['OBSERVE', 'LAUNCH'];
+    expect((await handlePhoneRoute(ctx, jsonReq('POST', root, create, auth))).status).toBe(403);
+    expect((await handlePhoneRoute(ctx, req('GET', root))).status).toBe(401);
+  });
+
+  it('rejects client routing, custom shell, missing creation keys and unsequenced input', async () => {
+    const ctx = setup();
+    for (const request of [
+      req('GET', root, authed({ rawQuery: 'principal=other' })),
+      jsonReq('POST', root, { ...create, cwd: '/tmp' }, auth),
+      jsonReq('POST', root, { ...create, shell: 'other' }, auth),
+      jsonReq('POST', root, create, authed()),
+      jsonReq('POST', root + '/term-123/input', { data: 'x' }, auth),
+    ]) expect((await handlePhoneRoute(ctx, request)).status).toBe(400);
+  });
+});

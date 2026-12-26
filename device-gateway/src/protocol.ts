@@ -191,6 +191,8 @@ export interface Invite extends ScopeRecord {
 }
 
 export interface Pairing extends ScopeRecord {
+  /** Set by the gateway only after a member-attested pairing. */
+  memberPaired?: boolean;
   id: string;
   inviteId?: string;
   installationId?: string;
@@ -207,6 +209,8 @@ export interface Pairing extends ScopeRecord {
 }
 
 export interface Device extends ScopeRecord {
+  /** Set by the gateway only after a member-attested pairing. */
+  memberPaired?: boolean;
   id: string;
   label?: string;
   installationId?: string;
