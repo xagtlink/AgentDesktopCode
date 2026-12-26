@@ -1143,3 +1143,53 @@ describe('member cloud binding', () => {
     expectFail(() => devices.recoverBinding(body), 'DEVICE_REVOKED');
   });
 });
+
+describe('verified owner phone defaults', () => {
+  it('uses the current owner proof for legacy phones without copying actions to the grant', () => {
+    const resource = localRes('local-task');
+    const { issued } = mintDevice({ resources: [resource], actions: ['OBSERVE'] });
+    const id = issued.deviceGrantId as string, token = issued.accessToken as string;
+    patch<Device>('device', id, d => { delete d.ownerDefaults; d.terminalOwner = 'first'; });
+    let owner: string | undefined = 'first';
+    devices.setPhoneOwner(() => owner);
+    expect(devices.authenticate(token).ownerPhone).toBeUndefined();
+    store.put('history-owner', id, 'first');
+    expect(devices.authenticate(token).ownerPhone).toBe(true);
+    expect(devices.authorizeLocal(token, 'wl-1', 'local-task', 'INTERACT').id).toBe(id);
+    expect(devices.authorizeLocalDevice(id, 'wl-1', 'local-task', 'CONTROL').id).toBe(id);
+    expect(devices.activeDevices()[0]?.actions).toContain('APPROVE');
+    expect(devices.activeDevice(id).actions).toContain('HANDOFF');
+    expect(devices.activeDevice(id).actions).not.toContain('CREATE');
+    expectFail(() => devices.authorizeLocal(token, 'wl-1', 'other', 'CONTROL'), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => devices.authorizeLaunch(token, 'wl-1', 'p1', 'pi'), 'DEVICE_SCOPE_DENIED');
+    devices.updateScopeResources(id, next('scope-sync'), '1', [resource], [launch('pi')], ['OBSERVE', 'LAUNCH']);
+    expect(devices.authenticate(token).ownerPhone).toBe(true);
+    expect(deviceRecord(id).actions).toEqual(['LAUNCH','OBSERVE']);
+    expect(devices.devices()[0]?.actions).toEqual(['LAUNCH','OBSERVE']);
+    for (owner of ['second', undefined]) {
+      expect(devices.authenticate(token).ownerPhone).toBeUndefined();
+      expectFail(() => devices.authorizeLocalDevice(id, 'wl-1', 'local-task', 'INTERACT'), 'DEVICE_SCOPE_DENIED');
+    }
+    owner = 'first';
+    devices.updateScopeResources(id, next('manual'), '2', [resource], [], ['OBSERVE']);
+    expect(devices.authenticate(token).ownerPhone).toBeUndefined();
+    expectFail(() => devices.authorizeLocal(token, 'wl-1', 'local-task', 'INTERACT'), 'DEVICE_SCOPE_DENIED');
+    devices.revoke(id);
+    expect(() => devices.authenticate(token)).toThrow();
+  });
+
+  it('supports member pairing before a worker is registered, but never upgrades a restricted invite', () => {
+    const poll = secret(), rid = next('phone');
+    devices.memberRequest({ pairingRequestId: rid, installationId: 'new-phone',
+      label: 'Phone', pollingSecretHash: hash(poll) }, { actions: ['OBSERVE'] });
+    const issued = devices.redeem(rid, poll, next('redeem'));
+    devices.setPhoneOwner(() => 'member');
+    store.put('history-owner', issued.deviceGrantId as string, 'member');
+    expect(devices.authenticate(issued.accessToken as string)).toMatchObject({ ownerPhone: true, launchScopes: [] });
+    const restricted = mintDevice({ launchScopes: [launch('pi')], actions: ['OBSERVE','LAUNCH'] }).issued;
+    const id = restricted.deviceGrantId as string;
+    store.put('history-owner', id, 'member');
+    devices.updateScopeResources(id, next('widen'), '1', [], [], ['OBSERVE']);
+    expect(devices.authenticate(restricted.accessToken as string).actions).toEqual(['OBSERVE']);
+  });
+});

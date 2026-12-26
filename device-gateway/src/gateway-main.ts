@@ -59,7 +59,7 @@ import { createGatewayListener, createHooksListener, createOwnerListener, create
 import { certificateInfo, fingerprintOfCertPem, provisionTlsMaterial, type TlsMaterial } from './tls.js';
 import { startMdns } from './mdns.js';
 import { tailscaleNames } from './tailscale.js';
-import { fail, GatewayError, id, resourceKey, text } from './protocol.js';
+import { fail, GatewayError, id, phonePrincipal, resourceKey, text } from './protocol.js';
 import type { Device, InboxItem, Resource } from './protocol.js';
 import { GatewayStore } from './store.js';
 import { Devices } from './devices.js';
@@ -1093,7 +1093,13 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       },
     })
     : undefined;
-  if (member !== undefined) ctx.member = member;
+  if (member !== undefined) {
+    ctx.member = member;
+    devices.setPhoneOwner(id => {
+      const identity = member.current();
+      return identity && !ctx.botTasks?.selectsWorkspaces?.(id) ? phonePrincipal(identity) : undefined;
+    });
+  }
   // Encrypted session-blob mirror (PAC-003): ACS-side sessions visible to
   // paired devices are serialized into a sealed envelope and PUT as one
   // blob per session — changed sessions only, 60s flush.

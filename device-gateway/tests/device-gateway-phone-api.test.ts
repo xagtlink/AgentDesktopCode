@@ -1930,6 +1930,9 @@ describe('host terminal', () => {
     const { createHash } = await import('node:crypto');
     ctx.device.terminalOwner = createHash('sha256').update(JSON.stringify(Object.values(identity))).digest('hex');
     expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(200);
+    ctx.device.ownerDefaults = false;
+    expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(403);
+    delete ctx.device.ownerDefaults;
     identity.memberId = 'second';
     expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(403);
   });
@@ -1944,4 +1947,21 @@ describe('host terminal', () => {
       jsonReq('POST', root + '/term-123/input', { data: 'x' }, auth),
     ]) expect((await handlePhoneRoute(ctx, request)).status).toBe(400);
   });
+});
+
+it('allows screen input and keep-awake independently of agent actions for verified phones only', async () => {
+  const ctx = fakeCtx();
+  ctx.device.actions = ['OBSERVE'];
+  delete ctx.config.screenUrl;
+  for (const action of ['awake','input']) {
+    const post = () => handlePhoneRoute(ctx, jsonReq('POST', '/personal/v1/screen/' + action, {}, authed()));
+    delete ctx.device.ownerPhone;
+    expect((await post()).status).toBe(403);
+    ctx.device.ownerPhone = true;
+    // An authorized request reaches the screen provider even without any task.
+    expect((await post()).status).toBe(503);
+  }
+  ctx.config.screenUrl = 'http://127.0.0.1:9876';
+  expect((await handlePhoneRoute(ctx, req('GET','/personal/v1/host',authed()))).body)
+    .toMatchObject({capabilities:{ownerPhone:true,screen:true,screenInput:true,screenAwake:true}});
 });
