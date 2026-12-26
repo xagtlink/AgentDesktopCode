@@ -35,7 +35,7 @@ internal static class DirectoryAccessRequests
 
 public partial class MainWindow
 {
-    internal async Task ShowWorkspaceRequestsAsync()
+    internal async Task ShowBotRequestsAsync()
     {
         JsonNode? data;
         try
@@ -46,51 +46,23 @@ public partial class MainWindow
         catch (Exception error) when (IsUnavailable(error)) { data = null; }
         if (data == null)
         {
-            MessageBox.Show(this, "无法读取手机申请，请检查电脑连接后重试。");
+            MessageBox.Show(this, "无法读取 Bot 申请，请检查电脑连接后重试。");
             return;
         }
         var list = new StackPanel { Margin = new Thickness(20) };
         var dialog = new Window
         {
             Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Title = "手机目录和 Bot 工作区申请", Width = 610, Height = 510,
+            Title = "Bot 工作区申请", Width = 610, Height = 510,
             Content = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
         };
         LinkTheme.Apply(dialog.Resources);
         var phones = data["phones"]!.AsArray().ToDictionary(p => (string)p!["id"]!, p => (string?)p!["label"]);
-        var accessRequests = data["accessRequests"]?.Deserialize<string[]>(LinkProtocol.Json) ?? [];
-        DirectoryAccessRequests.Set(accessRequests);
         void ShowDetails(string device, string detail)
         {
             var id = device[..Math.Min(8, device.Length)];
             list.Children.Add(SectionLabel($"{phones.GetValueOrDefault(device) ?? "手机"} · {id}"));
             list.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 8) });
-        }
-        if (accessRequests.Length > 0)
-        {
-            list.Children.Add(SectionLabel("手机目录访问申请"));
-            foreach (var device in accessRequests)
-            {
-                var row = new DockPanel { Margin = new(0, 3, 0, 3) };
-                var ack = LibraryButton("确认并设置目录", async () =>
-                {
-                    dialog.Close();
-                    await AcknowledgeDirectoryAsync(device);
-                    await ShowWorkspaceRequestsAsync();
-                });
-                DockPanel.SetDock(ack, Dock.Right);
-                row.Children.Add(ack);
-                var id = device[..Math.Min(8, device.Length)];
-                var label = new TextBlock
-                {
-                    Text = $"{phones.GetValueOrDefault(device) ?? "手机"} · {id} · 申请目录授权",
-                    VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap,
-                    Margin = new(0, 0, 8, 0),
-                };
-                label.SetResourceReference(TextBlock.ForegroundProperty, "LinkWarn");
-                row.Children.Add(label);
-                list.Children.Add(row);
-            }
         }
         async void Decide(string device, string id, bool allow, bool bot = false, JsonNode? project = null, bool revoke = false)
         {
@@ -101,69 +73,14 @@ public partial class MainWindow
                 ["id"] = id, ["allow"] = allow, ["bot"] = bot,
                 ["project"] = project?.DeepClone(), ["revoke"] = revoke
             };
-            await SetScopeAsync(new("decidePhoneWorkspace", device, args));
-        }
-
-        foreach (var device in phones.Keys)
-        {
-            ShowDetails(device,"手机可以浏览和搜索以下目录；查询目录本身不授予 Agent 文件读写权限。授权后可在指定目录下添加工作区并执行任务。");
-            if (data["roots"]?[device] is JsonArray roots)
+            scopeBusy = true;
+            try
             {
-                foreach (var root in roots.OfType<JsonObject>())
-                {
-                    var path = (string)root["path"]!;
-                    var status = (bool?)root["queryOnly"] == true ? " · 仅查询目录"
-                        : (bool?)root["browseOnly"] == true ? " · 仅浏览目录" : "";
-                    list.Children.Add(new TextBlock { Text = path + status, TextWrapping = TextWrapping.Wrap });
-                    var label = new TextBox { Text = (string?)root["remark"] ?? "", ToolTip = "显示备注", MaxLength = 60 };
-                    list.Children.Add(label);
-                    list.Children.Add(LibraryButton("保存显示备注", async () => {
-                        dialog.Close();
-                        await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject { ["path"]=path, ["rename"]=true, ["remark"]=label.Text }));
-                    }));
-                    if ((bool?)root["system"] == true) { list.Children.Add(SectionLabel("默认工作区 · 不可移除")); continue; }
-                    list.Children.Add(LibraryButton("移除目录授权", async () => {
-                        dialog.Close();
-                        await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject { ["path"]=path, ["remove"]=true }));
-                    }));
-                }
+                var reply = await LinkProtocol.CallAsync(new("decidePhoneWorkspace", device, args));
+                if (!reply.Ok) ShowError(reply.Error ?? "无法处理 Bot 申请。");
             }
-            var choices = new List<(string Engine, CheckBox Box)>();
-            foreach (var engine in EngineCatalog.DirectoryEngines(managed))
-            {
-                var check = new CheckBox
-                {
-                    Content = EngineCatalog.Name(engine),
-                    IsChecked = engine is "codex" or "claude",
-                    ToolTip = engine,
-                };
-                choices.Add((engine, check));
-                list.Children.Add(check);
-            }
-            var queryOnly = new CheckBox { Content="仅用于目录查询，不授予 Agent 文件读写权限" };
-            var browseOnly = new CheckBox { Content="仅浏览目录，不允许添加工作区" };
-            var create = new CheckBox { Content="允许新建子目录" };
-            var exclude = new TextBox { ToolTip="排除目录名，英文逗号分隔" };
-            list.Children.Add(queryOnly);
-            list.Children.Add(browseOnly);
-            list.Children.Add(create);
-            list.Children.Add(SectionLabel("排除目录名，英文逗号分隔"));
-            list.Children.Add(exclude);
-            async void AddRoot()
-            {
-                var picker = new Microsoft.Win32.OpenFolderDialog();
-                if (picker.ShowDialog(dialog) != true) return;
-                var engines = new JsonArray();
-                foreach (var (engine, check) in choices)
-                    if (check.IsChecked == true) engines.Add(engine);
-                if (engines.Count==0 && browseOnly.IsChecked!=true && queryOnly.IsChecked!=true) return;
-                dialog.Close();
-                await SetScopeAsync(new("setPhoneDirectory",device,new JsonObject {
-                    ["path"]=picker.FolderName, ["engines"]=engines, ["queryOnly"]=queryOnly.IsChecked==true,
-                    ["browseOnly"]=browseOnly.IsChecked==true, ["create"]=create.IsChecked==true, ["exclude"]=exclude.Text
-                }));
-            }
-            list.Children.Add(LibraryButton("添加授权目录…",AddRoot));
+            catch (Exception error) when (IsUnavailable(error)) { ShowError("暂时无法确认 Bot 申请状态，请刷新后检查。"); }
+            finally { scopeBusy = false; }
         }
 
         if (data["bot"] is JsonObject bot)
@@ -196,25 +113,15 @@ public partial class MainWindow
             }
         }
         else list.Children.Add(SectionLabel("暂时无法读取 Bot 工作区申请，请稍后重试。"));
-        if (list.Children.Count == 0) list.Children.Add(SectionLabel("暂无待处理申请"));
         foreach (var group in data["groups"]!.AsArray().OfType<JsonObject>())
         {
             var device = (string)group["device"]!;
             var key = (string)group["groupId"]!;
-            var organized = (string?)group["operation"] == "organize";
-            var state = organized
-                ? ((bool?)group["preparedReady"] == true ? "项目已同步" : "等待项目同步")
-                : group["grants"]!.AsArray().Count == 0 ? "等待 Worker 就绪" : "已批准";
-            var paths = group["paths"]!.AsArray().Select(item => {
-                var path = (string)item!;
-                if (!organized || group["prepared"]?[path] is not JsonArray prepared || prepared.Count == 0) return path;
-                return $"{path} · {string.Join(", ", prepared)}";
-            });
-            var engineText = organized ? "" : " · " + string.Join(", ", group["engines"]!.AsArray());
-            ShowDetails(device, $"{state} · {group["name"]}{engineText}\n" + string.Join("\n", paths));
-            if (key == "dir:system-default") continue;
-            list.Children.Add(LibraryButton("撤回此项授权", () => Decide(device, key, false, revoke: true)));
+            if (!key.StartsWith("bot:", StringComparison.Ordinal)) continue;
+            ShowDetails(device, "已批准 · " + string.Join("、", group["paths"]!.AsArray().Select(p => (string)p!)));
+            list.Children.Add(LibraryButton("撤回 Bot 授权", () => Decide(device, key, false, revoke: true)));
         }
+        if (list.Children.Count == 0) list.Children.Add(SectionLabel("暂无 Bot 工作区申请"));
         dialog.ShowDialog();
     }
 

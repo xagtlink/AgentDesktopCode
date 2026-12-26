@@ -12,7 +12,7 @@ namespace AgentLink;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] SettingsPages = ["工作区", "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台", "高级配置"];
+    private static readonly string[] SettingsPages = ["手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台", "高级配置"];
     private readonly NativeSessions catalog;
     private readonly LinkWindow connection = new();
     private readonly PhoneConnectionPage phoneConnection;
@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     private bool scopeBusy;
     private bool initializing = true;
     private int pageVersion;
-    private string? notice;
+    private string? directoryDevice;
     private string PreferencesPath => Path.Combine(LinkProtocol.Root, "main-window.json");
     private bool closeToTray = true;
     internal event Action? ExitRequested;
@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         LinkTheme.Apply(Resources);
         try { if (File.Exists(PreferencesPath)) closeToTray = JsonSerializer.Deserialize<bool>(File.ReadAllText(PreferencesPath)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "工作区" : "");
+        SectionButton.Click += (_, _) => Open(current.Length == 0 || current == "连接手机" ? "手机列表" : "");
         Closing += (_, e) =>
         {
             e.Cancel = true;
@@ -143,7 +143,7 @@ public partial class MainWindow : Window
         if (current.Length != 0 && current != "连接手机")
         {
             AddNavLabel(Ui.SectionSettings);
-            foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(Ui.PageLabel(page), null, current == page, () => Open(page)));
+            foreach (var page in SettingsPages) Navigation.Children.Add(NavButton(Ui.PageLabel(page), null, current == page || (page == "手机列表" && current == "可查询目录"), () => Open(page)));
             return;
         }
         if (current.Length == 0) RenderLibrarySidebar();
@@ -201,6 +201,7 @@ public partial class MainWindow : Window
                     phoneConnection.AutoApprove.Style = (Style)Resources["MobileSwitch"];
                     phoneConnection.Open(phoneSection);
                     return;
+                case "可查询目录": await RenderPhoneDirectoriesAsync(version); return;
                 case "手机列表": case "会员信息": case "启动与后台":
                     Page.Content = connection;
                     if (current == "手机列表") connection.OpenConnectionTab();
@@ -234,8 +235,7 @@ public partial class MainWindow : Window
             await worker;
             if (version != pageVersion) return;
             Navigate();
-            if (current == "工作区") await RenderWorkspacesAsync(version);
-            else RenderSessions();
+            RenderSessions();
         }
         catch (Exception error) when (IsUnavailable(error))
         {
@@ -294,45 +294,10 @@ public partial class MainWindow : Window
         return body;
     }
 
-    private NativeWorkspace[] Workspaces()
-    {
-        var found = catalog.Current.Workspaces.ToList();
-        foreach (var agent in managed)
-        {
-            if (!found.Any(row => row.Engine == agent.Engine && PathsEqual(row.Directory, agent.Project)))
-                found.Add(new("managed:" + agent.Key, agent.Engine, agent.Project, TrayMenuModel.WorkspaceName(agent)));
-        }
-        return [.. found];
-    }
-
-    private static bool PathsEqual(string first, string second) =>
-        string.Equals(Path.TrimEndingDirectorySeparator(first), Path.TrimEndingDirectorySeparator(second), StringComparison.OrdinalIgnoreCase);
-
     internal string SessionSource(NativeSession session)
     {
         var title = catalog.Current.Workspaces.FirstOrDefault(row => row.Key == session.WorkspaceKey)?.Name;
         return NativeSessions.Name(session.Engine) + (title is null ? "" : " · " + title);
-    }
-
-    private async Task SetScopeAsync(LinkRequest request)
-    {
-        if (scopeBusy) return;
-        scopeBusy = true;
-        try
-        {
-            var reply = await LinkProtocol.CallAsync(request);
-            notice = !reply.Ok ? reply.Error ?? "无法保存手机工作区授权。" : request.Operation switch
-            {
-                "addPhoneWorkspace" => "工作区已添加。",
-                "decidePhoneWorkspace" => "已处理申请，手机权限将在同步后更新。",
-                "enableDiscoveredWorkspace" => "已加入手机控制，正在准备工作区。",
-                "cancelDiscoveredWorkspace" => reply.Data?["synced"]?.GetValue<bool>() == true ? "已关闭手机控制。" : "已关闭，后台正在重试同步。",
-                _ => reply.Data?["synced"]?.GetValue<bool>() == true ? "手机工作区授权已更新。" : "已保存，后台正在重试同步。",
-            };
-        }
-        catch (Exception error) when (IsUnavailable(error)) { notice = "暂时无法确认授权状态，已重新读取。"; }
-        finally { scopeBusy = false; }
-        if (current == "工作区") await RenderAsync();
     }
 
     internal static bool IsUnavailable(Exception error) =>

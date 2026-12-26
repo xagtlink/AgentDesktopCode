@@ -17,7 +17,7 @@ internal static class Ui
 
     internal static string PageLabel(string key) => En ? key switch
     {
-        "工作区" => "Workspaces",
+        "可查询目录" => "Searchable folders",
         "手机列表" => "Phones",
         "Agent 接入" => "Agent access",
         "设备列表" => "Devices",
@@ -48,14 +48,14 @@ internal static class Ui
     internal static string PairComputer => T("配对这台电脑", "Pair this computer");
     internal static string DownloadControlApp => T("下载 Control App", "Download Control App");
     internal static string PendingRequests => T("待批准的请求", "Pending requests");
-    internal static string DirectoryAccessRequest => T("申请目录授权", "Directory access requested");
-    internal static string PhoneWorkspaces => T("手机工作区…", "Phone workspaces…");
+    internal static string DirectoryAccessRequest => T("申请查询目录", "Directory access requested");
+    internal static string PhoneDirectories => T("可查询目录", "Searchable folders");
     internal static string PendingSummary(int pairings, int directories) => (pairings, directories) switch
     {
-        (> 0, > 0) => T($"{pairings} 个待批准请求，{directories} 个目录授权申请",
+        (> 0, > 0) => T($"{pairings} 个待批准请求，{directories} 个目录查询申请",
             $"{pairings} pending requests, {directories} directory access requests"),
         (> 0, _) => T($"{pairings} 个待批准请求", $"{pairings} pending requests"),
-        (_, > 0) => T($"{directories} 个目录授权申请", $"{directories} directory access requests"),
+        (_, > 0) => T($"{directories} 个目录查询申请", $"{directories} directory access requests"),
         _ => "",
     };
     internal static string PendingCount(int count) => T($"{count} 待批准", $"{count} pending");

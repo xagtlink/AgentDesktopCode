@@ -155,6 +155,10 @@ internal sealed class ManagedAgents : IDisposable
         acpCandidates.TryGetValue(engine, out var candidate) &&
         Path.IsPathFullyQualified(candidate.ProviderCommand) && File.Exists(candidate.ProviderCommand);
 
+    internal bool CanSeedPhoneCli(string engine) =>
+        engine is "codex" or "claude" && !disabledStores.Contains(engine) &&
+        !entries.Any(row => row.Engine == engine) && IsEngineAvailable(engine);
+
     internal bool IsEngineAvailable(string engine)
     {
         if (!IsDelegatedEngine(engine)) return false;

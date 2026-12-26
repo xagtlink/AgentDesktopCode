@@ -9,6 +9,7 @@ internal static class PhoneWorkspaceCheck
         ScopeIsolation();
         RestrictedScopeFiltering();
         DirectoryRules();
+        SearchRootsAndPhoneDefaults();
         PreparedGroupIdentity();
         HistoryRestoration();
     }
@@ -106,13 +107,17 @@ internal static class PhoneWorkspaceCheck
         {
             var queryOnly = new PhoneWorkspaceGroups.Root(dir, ["codex"], false, false, [],
                 QueryOnly: true);
-            if (!PhoneWorkspaceGroups.Permits([queryOnly], nested, ["codex"]) ||
+            if (PhoneWorkspaceGroups.Permits([queryOnly], nested, ["codex"]) ||
                 PhoneWorkspaceGroups.Permits([queryOnly], nested, ["claude"]))
-                throw new InvalidOperationException("Query-only directory permit rules diverged from Mac.");
-            var browseOnly = queryOnly with { BrowseOnly = true };
+                throw new InvalidOperationException("A query-only root granted a legacy engine.");
+            var legacy = queryOnly with { QueryOnly = false };
+            if (!PhoneWorkspaceGroups.Permits([legacy], nested, ["codex"]) ||
+                PhoneWorkspaceGroups.Permits([legacy], nested, ["claude"]))
+                throw new InvalidOperationException("Legacy engine restrictions changed.");
+            var browseOnly = legacy with { BrowseOnly = true };
             if (PhoneWorkspaceGroups.Permits([browseOnly], nested, ["codex"]))
                 throw new InvalidOperationException("Browse-only directory was permitted for workspace use.");
-            var excluded = queryOnly with { Exclude = ["secret"] };
+            var excluded = legacy with { Exclude = ["secret"] };
             if (PhoneWorkspaceGroups.Permits([excluded], nested, ["codex"]))
                 throw new InvalidOperationException("Excluded directory segment was permitted.");
             if (!PhoneWorkspaceGroups.ValidLocation(Path.GetFullPath(safe)) ||
@@ -130,6 +135,107 @@ internal static class PhoneWorkspaceCheck
             Directory.Delete(dir, recursive: true);
             Directory.Delete(safe, recursive: true);
         }
+    }
+
+    private static void SearchRootsAndPhoneDefaults()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, ".phone-roots-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(root, "Projects");
+        var work = Path.Combine(folder, "Demo");
+        Directory.CreateDirectory(work);
+        try
+        {
+            var query = PhoneWorkspaceGroups.NewQueryRoot(folder, "Work", "archive, archive，demo/hidden", []);
+            if (query.Engines.Length != 0 || query.System || query.Create || query.BrowseOnly || !query.QueryOnly ||
+                !query.Exclude.SequenceEqual(["archive", "demo/hidden"]) ||
+                !PhoneWorkspaceGroups.Listed([query], folder) || !PhoneWorkspaceGroups.Listed([query], work) ||
+                PhoneWorkspaceGroups.Permits([query], work, ["codex"]) ||
+                PhoneWorkspaceGroups.Listed([query with { System = true }], work) ||
+                PhoneWorkspaceGroups.Listed([query with { BrowseOnly = true }], work) ||
+                PhoneWorkspaceGroups.Listed([], work))
+                throw new InvalidOperationException("Search roots must list directories without granting execution.");
+            foreach (var name in new[] { "archive", @"Demo\Hidden", @"Demo\.git", @"Demo\build", "node_modules" })
+            {
+                var child = Directory.CreateDirectory(Path.Combine(folder, name)).FullName;
+                if (PhoneWorkspaceGroups.Listed([query], child))
+                    throw new InvalidOperationException("An excluded or hidden folder was listed.");
+            }
+            foreach (var conflict in new[] { root, folder, work })
+            {
+                try { PhoneWorkspaceGroups.NewQueryRoot(conflict, null, null, [query]); }
+                catch (IOException) { continue; }
+                throw new InvalidOperationException("An overlapping root was allowed.");
+            }
+
+            var a = PhoneWorkspaceGroups.DefaultName("a");
+            var b = PhoneWorkspaceGroups.DefaultName("b");
+            if (a != "Sessions-CA978112CA1BBDCAFAC2" || a == b)
+                throw new InvalidOperationException("The existing per-phone directory identity changed.");
+            var phone = JsonNode.Parse("""
+                {"deviceGrantId":"a","state":"ACTIVE","grantActive":true,"actions":["LAUNCH"],
+                 "launchScopes":[{"projectId":"public","engineId":"claude"}]}
+                """)!.AsObject();
+            var restricted = new HashSet<string> { a, b };
+            phone["launchScopes"]!.AsArray().Add(new JsonObject { ["engineId"] = "codex", ["projectId"] = a });
+            phone["launchScopes"]!.AsArray().Add(new JsonObject { ["engineId"] = "grok", ["projectId"] = b });
+            if (!PhoneWorkspaceGroups.RemoteEngines(phone, restricted, true, a).SetEquals(["codex", "claude"]) ||
+                PhoneWorkspaceGroups.RemoteEngines(phone, restricted).Count > 0)
+                throw new InvalidOperationException("Launch-only phone did not respect its listed path and own default.");
+            phone["actions"] = new JsonArray("OBSERVE", "CONTROL", "INTERACT");
+            if (PhoneWorkspaceGroups.RemoteEngines(phone, restricted, true, a).Count > 0)
+                throw new InvalidOperationException("A listed directory must not grant LAUNCH.");
+            if (!PhoneWorkspaceGroups.DefaultEngines(phone, work, [], true, e => e == "codex", _ => true)
+                    .SequenceEqual(["codex"]) ||
+                PhoneWorkspaceGroups.DefaultEngines(phone, work, [], false, _ => true, _ => true).Length > 0)
+                throw new InvalidOperationException("Fresh private CLI setup ignored the Link setting.");
+            phone["actions"] = new JsonArray("LAUNCH", "CONTROL", "INTERACT");
+            if (!PhoneWorkspaceGroups.RemoteEngines(phone, restricted).SetEquals(["claude"]))
+                throw new InvalidOperationException("Manually entered paths inherited a private registration.");
+
+            var store = new PhoneWorkspaceGroups(root);
+            var group = new PhoneWorkspaceGroups.Group("a", "dir:test", "Demo", [work], [], [], [],
+                Delegated: true, Operation: "organize", Prepared: new() { [work] = ["codex"] });
+            store.Save([group, group with { Device = "b" }], [a, b]);
+            var system = new PhoneWorkspaceGroups.Root(Path.Combine(root, "XAGT", a), ["codex"], true, true, []);
+            store.SaveRoots(new() { ["a"] = [system] });
+            if (LinkHost.UpdatePhoneDirectory(store, "a", new() { ["path"] = system.Path, ["remove"] = true }).Ok ||
+                LinkHost.UpdatePhoneDirectory(store, "a", new() { ["path"] = system.Path, ["edit"] = true }).Ok)
+                throw new InvalidOperationException("Default workspace was editable.");
+            if (!LinkHost.UpdatePhoneDirectory(store, "a", new()
+                {
+                    ["path"] = folder, ["queryOnly"] = true, ["create"] = true,
+                    ["engines"] = new JsonArray("codex"), ["remark"] = "Work"
+                }).Ok || !LinkHost.UpdatePhoneDirectory(store, "a", new()
+                {
+                    ["path"] = folder, ["edit"] = true, ["remark"] = "  Demo  ", ["exclude"] = "archive，demo/hidden"
+                }).Ok) throw new InvalidOperationException("Failed to save phone search folders.");
+            var savedRoot = store.Policies["a"].Single(r => !r.System);
+            if (!savedRoot.QueryOnly || savedRoot.Engines.Length != 0 || savedRoot.Create ||
+                savedRoot.Remark != "Demo" || !savedRoot.Exclude.SequenceEqual(query.Exclude))
+                throw new InvalidOperationException("Editing search metadata changed the directory policy.");
+            var other = phone.DeepClone().AsObject();
+            other["deviceGrantId"] = "b";
+            other["launchScopes"] = new JsonArray(new JsonObject { ["projectId"] = b, ["engineId"] = "codex" });
+            other["controlDisabledEngines"] = new JsonArray("codex");
+            var id = PhoneWorkspaceGroups.WorkspaceId("codex", work);
+            if (!store.PreparedProjectIds("a", phone).SetEquals([id]) ||
+                store.PreparedProjectIds("b", other).Count > 0 || store.Policies.ContainsKey("b"))
+                throw new InvalidOperationException("A shared project leaked a disabled engine or a search root.");
+            if (!LinkHost.UpdatePhoneDirectory(store, "a", new() { ["path"] = folder, ["remove"] = true }).Ok)
+                throw new InvalidOperationException("Could not remove the search folder.");
+            var saved = new PhoneWorkspaceGroups(root);
+            if (saved.Groups.Length != 2 || !saved.PreparedProjectIds("a", phone).SetEquals([id]) ||
+                saved.Policies["a"] is not [{ System: true }] || !Directory.Exists(work))
+                throw new InvalidOperationException("Removing a search root changed saved projects or files.");
+            foreach (var field in new[] { "grantActive", "botWorkspaceSelection" })
+            {
+                var denied = phone.DeepClone().AsObject();
+                denied[field] = field != "grantActive";
+                if (saved.PreparedProjectIds("a", denied).Count > 0)
+                    throw new InvalidOperationException("An ineligible phone retained its prepared scope.");
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     private static void PreparedGroupIdentity()
