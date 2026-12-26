@@ -795,6 +795,25 @@ describe('LocalTaskAccess catalog', () => {
 // ---- session history + session questions -------------------------------------
 
 describe('LocalTaskAccess session history', () => {
+  it('recovers a legacy private session from the exact task grant but never from a folder alone', async () => {
+    const { access, devices, store, auth } = harness();
+    const scope = {backendStoreId:'original',projectId:'old',engineId:'claude'};
+    const d = devices.get('dev1')!;
+    d.actions = ['OBSERVE','LAUNCH'];
+    d.launchScopes = [{...scope,backendStoreId:STORE,projectId:'p1'}];
+    const group = (projectId:string) => [{group:'system-default',targets:[{engineId:'claude',projectId}]}];
+    workspaceOwner(auth,{catalogs:{dev1:group('p1'),dev2:group('old')}});
+    const origin = {...makeDevice(),id:'dev2',label:'First',launchScopes:[scope]};
+    store.put('device','dev2',origin);
+    access.attestHistory('dev1','member');
+    access.attestHistory('dev2','member');
+    const read = async () => (await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history',
+      null,null,'projectId=p1&engine=claude&limit=20&q=originTest','member')).body;
+    expect(await read()).toMatchObject({items:[]});
+    store.put('device','dev2',{...origin,resources:[{kind:'WORKER_LOCAL',backendStoreId:'original',taskId:'one'}]});
+    expect(await read()).toMatchObject({items:[{id:'s2',originDeviceLabel:'First'}]});
+  });
+
   it('shares observed phone history across directories only for attested owners, without a task grant', async () => {
     const { access, devices, store, auth } = harness();
     const d = devices.get('dev1')!;

@@ -914,6 +914,20 @@ export class LocalTaskAccess {
     return hash(JSON.stringify([principal,d.id,d.revision,backend,project,engine,session]));
   }
 
+  // Some early workers persisted the task grant but not its request.
+  // Only a unique, attested device with both the exact task and its private
+  // default workspace can establish that legacy origin.
+  private historyCreator(principal: string | undefined, backend: string, project: string, engine: string, task: string) {
+    const recorded = this.launchHistory().origins.get(JSON.stringify([backend,project,engine,task]));
+    if (recorded || !principal) return recorded;
+    const owners = this.store.list<Device>('device').filter(d =>
+      d.state === 'ACTIVE' && d.resources?.some(r => r.kind === 'WORKER_LOCAL' &&
+        r.backendStoreId === backend && r.taskId === task) &&
+      this.historyAttested(d.id,principal) && permitsLaunch(d,backend,project,engine) &&
+      this.historyGroup(d.id,engine,project)?.group.group === 'system-default');
+    return owners.length === 1 ? owners[0]!.id : undefined;
+  }
+
   private describeHistory(row: Record<string,unknown>, device: string, engine: string, project: string) {
     const details = this.historyGroup(device,engine,project);
     if (!details) return;
@@ -1224,8 +1238,9 @@ export class LocalTaskAccess {
           if (!memberPage || !member || !project || !engine || !isRecord(origin) ||
               row.source !== 'phone' || row.engine !== engine || typeof row.id !== 'string') return true;
           if (origin.store === backend && origin.project === project) return true;
-          const owner = this.launchHistory().origins.get(JSON.stringify([origin.store,origin.project,engine,origin.task]));
-          if (!owner || !this.historyAttested(owner,member) || typeof origin.project !== 'string') return false;
+          if (typeof origin.store !== 'string' || typeof origin.project !== 'string' || typeof origin.task !== 'string') return false;
+          const owner = this.historyCreator(member,origin.store,origin.project,engine,origin.task);
+          if (!owner || !this.historyAttested(owner,member)) return false;
           const route = this.historyRoute(d,member,backend,project,engine,row.id);
           if (this.store.get('history-route',route) !== owner) this.store.put('history-route',route,owner);
           row.memberHistory = true;
@@ -1256,7 +1271,7 @@ export class LocalTaskAccess {
           if (!row.memberHistory) delete row.originDeviceLabel;
           if (typeof row.engine!=='string') continue;
           if (project && row.engine === engine && row.source === 'phone' && typeof origin === 'string') {
-            const did = this.launchHistory().origins.get(JSON.stringify([backend,project,engine,origin]));
+            const did = this.historyCreator(member,backend,project,engine,origin);
             const label = did && this.store.get<Device>('device',did)?.label?.trim();
             if (label) row.originDeviceLabel = label;
             if (did) this.describeHistory(row,did,engine,project);
