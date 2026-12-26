@@ -55,6 +55,13 @@ function resolveRoot(roots:Root[], path:string, engines:string[]=[]) {
   }
   return root;
 }
+export function selectableDirectory(roots:Root[],path:unknown):boolean {
+  if(typeof path!=='string') return false;
+  try {
+    const root=resolveRoot(roots,path);
+    return !root.system && !root.browseOnly;
+  } catch { return false; }
+}
 export function approved(device:string,request:Record<string,unknown>) {
   const roots=rootsFor(device);
   if(!roots.length || !Array.isArray(request.paths) || !request.paths.length ||

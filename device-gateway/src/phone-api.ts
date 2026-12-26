@@ -1,5 +1,5 @@
 import { allowsEngineControl } from './protocol.js';
-import { approved, browse, policyVersion, rootsFor } from './phone-directories.js';
+import { approved, browse, policyVersion, rootsFor, selectableDirectory } from './phone-directories.js';
 import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess, projectOperation } from './workspace-groups.js';
 /**
  * Phone API — the device-facing `/personal/v1` route table, ported branch by
@@ -720,12 +720,18 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     const body=jsonBody(req);
     if(body.operation==='requestAccess') return {status:202,body:requestDirectoryAccess(ctx.auth,device.id,body)};
     if(projectOperation(body)) {
-      if (!actions.has('INTERACT') || body.group==='system-default') fail('DEVICE_SCOPE_DENIED',403);
+      if (body.group==='system-default') fail('DEVICE_SCOPE_DENIED',403);
       if (body.operation==='prepare') {
-        const engines=body.engines;
-        const restricted=privateWorkspaceIds();
-        if (!actions.has('CONTROL') || !actions.has('LAUNCH') || !Array.isArray(engines) ||
-            !allowsEngineControl(device,engines[0]) || !device.launchScopes?.some(s=>s.engineId===engines[0] && !restricted.has(s.projectId)))
+        const engine=Array.isArray(body.engines) ? body.engines[0] : undefined;
+        const path=Array.isArray(body.paths) ? body.paths[0] : undefined;
+        if (!actions.has('LAUNCH') || typeof engine!=='string' || !allowsEngineControl(device,engine))
+          fail('DEVICE_SCOPE_DENIED',403);
+        // Selecting a listed folder uses the same Agent as a normal launch.
+        // A manually entered path outside discovery keeps the existing policy.
+        const listed=selectableDirectory(roots,path);
+        const restricted=listed ? undefined : privateWorkspaceIds();
+        if ((!listed && (!actions.has('CONTROL') || !actions.has('INTERACT'))) ||
+            !device.launchScopes?.some(s=>s.engineId===engine && !restricted?.has(s.projectId)))
           fail('DEVICE_SCOPE_DENIED',403);
       }
       return {status:200,body:workspacePhone(ctx.auth,device.id,body)};
