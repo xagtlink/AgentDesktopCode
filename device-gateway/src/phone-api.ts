@@ -60,7 +60,7 @@ import { bindingFor, releaseBinding } from './bindings.js';
 import { validateModelSettings } from './agent-sessions.js';
 import { requestMeta } from './request-meta.js';
 import {
-  ACTION_SET,
+  OWNER_PHONE_ACTIONS,
   SCOPE_RESOURCE_LIMIT,
   checkedLaunchScopes,
   validLaunchScope,
@@ -236,10 +236,8 @@ const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
       }
     }
   }
-  // An empty catalog still yields a connection-only grant: pairing must not
-  // depend on a live agent source. LAUNCH joins when the scope widens later.
-  // Creating ACS sessions requires a separate, explicit owner invitation.
-  const actions = [...ACTION_SET].filter((a) => a !== 'CREATE' && (launches.length > 0 || a !== 'LAUNCH'));
+  const actions = [...OWNER_PHONE_ACTIONS];
+  if (launches.length) actions.push('LAUNCH');
   const scope = {
     resources: [],
     launchScopes: checkedLaunchScopes(launches),

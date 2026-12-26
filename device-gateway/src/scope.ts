@@ -43,6 +43,11 @@ export const ACTION_SET = new Set([
   'GRAPHICS_OBSERVE', 'GRAPHICS_CAPTURE', 'GRAPHICS_ACT',
 ]);
 
+// Verified member phones share the same actions regardless of whether a worker
+// was running when they paired. Launch still needs a catalog target, and ACS
+// session creation remains an explicit grant.
+export const OWNER_PHONE_ACTIONS = [...ACTION_SET].filter(a => a !== 'CREATE' && a !== 'LAUNCH');
+
 // Engines are self-declared by each backend's catalog — a scope only needs a
 // well-formed id; whether the engine exists and is launchable is decided by
 // that backend at preflight, so community/third-party engines flow without a
