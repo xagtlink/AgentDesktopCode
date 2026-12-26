@@ -935,6 +935,24 @@ describe('LocalTaskAccess session history', () => {
     expect(await read(harness().access)).not.toBe(first);
   });
 
+  it('batches first pages with per-store authorization, cursors and request order', async () => {
+    const { access, devices } = harness();
+    const read = (q: string) => remote(access,'GET', ROOT + '/history-pages', null, null, q);
+    const ok = STORE + ',devin';
+    const denied = STORE + ',devin,ungranted';
+    const result = await read('s=' + ok + '&s=' + denied + '&s=' + STORE + ',');
+    expect(result.body).toMatchObject({schemaVersion:'history-pages/1', items:[
+      {source:ok, status:200,page:{backendStoreId:STORE,pages:[{engine:'devin',cursor:'next-page'}]}},
+      {source:denied,status:403,code:'DEVICE_SCOPE_DENIED'},
+      {source:STORE+',',status:200,page:{backendStoreId:STORE}},
+    ]});
+    devices.get('dev1')!.actions = ['OBSERVE'];
+    expect((await read('s=' + ok)).body).toMatchObject({items:[{source:ok,status:403}]});
+    for (const q of ['s=../x,devin','s=x,,p','s=x,y,p,extra','s=x&s=x','s=x&cursor=t',Array.from({length:11},(_,i)=>'s=x'+i).join('&')]) {
+      expect(await codeOf(read(q))).toEqual({code:'INVALID_REQUEST',status:400});
+    }
+  });
+
   it('GET history denies without LAUNCH scope', async () => {
     const { access, devices } = harness();
     devices.get('dev1')!.actions = ['OBSERVE'];
