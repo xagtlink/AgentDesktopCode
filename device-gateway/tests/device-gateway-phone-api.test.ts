@@ -1822,7 +1822,46 @@ it('advertises member recovery and authenticates enrollment separately from reco
   expect(recovered.body).toEqual({ deviceGrantId: 'slot' });
 });
 
-it('requires a separate interactive Agent grant for a prepared phone route',async()=>{
+it('uses launch access for a listed workspace without granting task control or mkdir',async()=>{
+  const fs=await import('node:fs');
+  const {join}=await import('node:path');
+  const dir=fs.realpathSync(fs.mkdtempSync(join((await import('node:os')).tmpdir(),'workspace-')));
+  const original=process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+  try {
+    const ctx=fakeCtx(), file=join(dir,'groups'), root=join(dir,'repos'), child=join(root,'app');
+    fs.mkdirSync(child,{recursive:true});
+    process.env.DEVICE_GATEWAY_PHONE_GROUPS=file;
+    fs.writeFileSync(file,JSON.stringify({restricted:['default']}));
+    const policy={path:root,queryOnly:true,system:false,engines:[],create:false,exclude:[]};
+    fs.writeFileSync(file+'.roots.json',JSON.stringify({'dev-1':[policy]}));
+    ctx.device.actions=['OBSERVE','LAUNCH'];
+    ctx.device.launchScopes=[{backendStoreId:'local-1',projectId:'default',engineId:'codex'}];
+    const {workspaceOwner}=await import('../src/workspace-groups.js');
+    workspaceOwner(ctx.auth,{catalogs:{},onDemand:true});
+    const request=(body:JsonObject)=>handlePhoneRoute(ctx,jsonReq('POST','/personal/v1/workspace-groups',body,authed()));
+    expect((await request({operation:'browse',path:root})).body).toMatchObject({items:[{path:child}]});
+    expect((await request({operation:'mkdir',path:root,name:'extra'})).status).toBe(403);
+    const group={operation:'organize',requestId:'save',group:'app',name:'App',paths:[child],engines:[]};
+    const saved=await request(group);
+    expect(saved.status).toBe(200);
+    workspaceOwner(ctx.auth,{device:'dev-1',id:(saved.body as JsonObject).id,state:'APPLIED'});
+    workspaceOwner(ctx.auth,{catalogs:{'dev-1':[{...group,ready:true}]},onDemand:true,synced:true});
+    const prepare={...group,operation:'prepare',requestId:'run',engines:['codex']};
+    expect((await request({...prepare,engines:['claude']})).status).toBe(403);
+    expect((await request({...prepare,paths:[dir]})).status).toBe(403);
+    ctx.device.engineControlBlocks=[{engineId:'codex',backendStoreIds:['local-1']}];
+    expect((await request(prepare)).status).toBe(403);
+    ctx.device.engineControlBlocks=[];
+    expect((await request(prepare)).status).toBe(200);
+    expect(ctx.device.actions).toEqual(['OBSERVE','LAUNCH']);
+  } finally {
+    if(original===undefined) delete process.env.DEVICE_GATEWAY_PHONE_GROUPS;
+    else process.env.DEVICE_GATEWAY_PHONE_GROUPS=original;
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+it('keeps the existing Agent grant requirement outside listed folders',async()=>{
   const ctx=fakeCtx();
   const {workspaceOwner}=await import('../src/workspace-groups.js');
   const group={group:'g',name:'App',operation:'organize',paths:['/repos/App'],engines:[],delegated:true};
