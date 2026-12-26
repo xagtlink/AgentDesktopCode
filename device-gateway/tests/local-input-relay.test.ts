@@ -27,7 +27,7 @@ it('routes a relayed answer through task authorization and preserves scope rejec
     commercial:{authorize: async () => fail('CONTROL_AUTHORIZATION_REQUIRED',403)},
     localTasks:{remote: async (...args:unknown[]) => {
       calls++;
-      expect(args).toEqual(['phone','POST',path,body,'reply-1',null]);
+      expect(args).toEqual(['phone','POST',path,body,'reply-1',null,undefined]);
       fail('DEVICE_SCOPE_DENIED',403);
     }},
   } as unknown as GatewayContext;
@@ -65,7 +65,7 @@ it('forwards the original PTY scope over relay and respects the local authorizat
     auth:{authenticate:async () => ({id:'phone', actions:['LAUNCH']})},
     commercial:{authorize:async () => fail('CONTROL_AUTHORIZATION_REQUIRED',403)},
     localTasks:{remote:async (...args:unknown[]) => {
-      expect(args).toEqual(['phone','POST',path,body,body.requestKey,rawQuery]);
+      expect(args).toEqual(['phone','POST',path,body,body.requestKey,rawQuery,undefined]);
       if (++calls === 1) fail('DEVICE_SCOPE_DENIED',403);
       return {status:200, body:{terminalId:'pty-1'}};
     }},

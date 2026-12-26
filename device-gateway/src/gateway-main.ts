@@ -49,7 +49,7 @@ import { taskFileBinding } from './sage-link-files.js';
  */
 import { randomBytes, randomUUID, createHmac } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { hostname, networkInterfaces } from 'node:os';
+import { homedir, hostname, networkInterfaces } from 'node:os';
 import { isIP, type Socket } from 'node:net';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1034,7 +1034,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   ctx.desktopUsage = async () => (await import('./desktop-account-usage.js')).desktopAccountUsage();
   if (opts.localCliOnly) {
     ctx.updatePreparation = new UpdatePreparation(config.bootId, transport, () =>
-      approvals.pending().items.length > 0);
+      approvals.pending().items.length > 0, () => ctx.hostTerminal?.busy() === true);
   }
 
   const windowsCloudOrigin = env('DEVICE_GATEWAY_WINDOWS_CLOUD_ORIGIN');
@@ -1286,6 +1286,17 @@ export async function main(): Promise<void> {
   const opts = readEnvConfig();
   mkdirSync(opts.dataDir, { recursive: true });
   const built = buildContext(opts);
+  if (opts.localCliOnly && env('DEVICE_GATEWAY_HOST_TERMINAL') === '1') {
+    try {
+      // The local distribution provides a standalone PTY library beside the gateway.
+      const driver = await import(new URL('./adapters/terminal/session.mjs', import.meta.url).href);
+      const runtime: NonNullable<GatewayContext['hostTerminal']> = driver.terminalSessions(homedir(), fail);
+      runtime.start();
+      built.ctx.hostTerminal = runtime;
+    } catch {
+      console.warn('Host terminal runtime unavailable');
+    }
+  }
   const startup = operationId === undefined ? undefined : { operationId, ready: false };
   if (startup) {
     if (!built.ctx.updatePreparation) configError('CONFIG_INVALID', 'installation check requires a local gateway');

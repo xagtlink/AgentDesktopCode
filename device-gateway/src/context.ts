@@ -521,6 +521,12 @@ export interface GatewayXagt {
 }
 
 export interface GatewayContext {
+  /** Optional PTY runtime owned by this host, independent of worker catalogs. */
+  hostTerminal?: {
+    start(): void;
+    busy(): boolean;
+    handle(method: string, path: string[], body: JsonObject, query: URLSearchParams): MaybePromise<JsonObject>;
+  };
   ownerCloudAcsTargets?: () => Promise<JsonObject[]>;
   commercial?: import('./commercial.js').CommercialAccess;
   updatePreparation?: import('./update-preparation.js').UpdatePreparation;
