@@ -880,6 +880,19 @@ describe('updateScope / updateScopeResources', () => {
     );
   });
 
+  it.each(['widen-', 'scope-sync-'])('retains only the attested legacy terminal owner during %s reconciliation', prefix => {
+    for (const verified of [false, true]) {
+      const { issued } = mintDevice({ launchScopes: [launch('pi')], actions: ['OBSERVE', 'LAUNCH'] });
+      const did = issued.deviceGrantId as string;
+      if (verified) store.put('history-owner', did, 'verified-owner');
+      devices.updateScopeResources(did, prefix + next('sync'), '1', [], [], ['OBSERVE']);
+      expect(deviceRecord(did).terminalOwner).toBe(verified ? 'verified-owner' : undefined);
+      expect(deviceRecord(did).actions).toEqual(['OBSERVE']);
+      devices.updateScopeResources(did, next('manual'), '2', [], [], ['OBSERVE']);
+      expect(deviceRecord(did).terminalOwner).toBeUndefined();
+    }
+  });
+
   it('updateScopeResources replaces the full resource scope', () => {
     const { issued } = mintDevice({ resources: [localRes('t1')] });
     const did = issued.deviceGrantId as string;

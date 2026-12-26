@@ -1922,6 +1922,18 @@ describe('host terminal', () => {
     expect((await handlePhoneRoute(ctx, req('GET', root))).status).toBe(401);
   });
 
+  it('keeps the attested legacy phone working with no worker and checks the exact owner', async () => {
+    const ctx = setup();
+    delete ctx.device.memberPaired;
+    const identity = { origin: 'test', memberId: 'first', workspaceId: 'org', instanceId: 'host' };
+    ctx.member = { current: () => identity } as unknown as GatewayContext['member'];
+    const { createHash } = await import('node:crypto');
+    ctx.device.terminalOwner = createHash('sha256').update(JSON.stringify(Object.values(identity))).digest('hex');
+    expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(200);
+    identity.memberId = 'second';
+    expect((await handlePhoneRoute(ctx, req('GET', root, authed()))).status).toBe(403);
+  });
+
   it('rejects client routing, custom shell, missing creation keys and unsequenced input', async () => {
     const ctx = setup();
     for (const request of [

@@ -578,9 +578,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // A device bearer alone does not establish membership. Relay ingress is
   // already attested. Direct connections prove ownership once per grant.
   const identity = ctx.member?.current?.();
-  const principal = identity && ctx.localTasks?.attestHistory && !ctx.botTasks?.selectsWorkspaces?.(device.id)
+  const owner = identity && !ctx.botTasks?.selectsWorkspaces?.(device.id)
     ? createHash('sha256').update(JSON.stringify([identity.origin,identity.memberId,identity.workspaceId,identity.instanceId])).digest('hex')
     : undefined;
+  const principal = ctx.localTasks?.attestHistory ? owner : undefined;
   if (principal && req.relayIngress && path === '/personal/v1/host') {
     ctx.localTasks?.attestHistory?.(device.id,principal);
   }
@@ -620,7 +621,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   }
 
   const canOpenTerminal = () => actions.has('OBSERVE') && !ctx.botTasks?.selectsWorkspaces?.(device.id) &&
-    (device.memberPaired === true ||
+    (device.memberPaired === true || (owner !== undefined && device.terminalOwner === owner) ||
       // For grants predating the pairing marker, require a verified owner
       // and an existing non-read-only grant. Never infer ownership from scopes.
       (principal && ctx.localTasks?.historyAttested?.(device.id, principal) === true &&

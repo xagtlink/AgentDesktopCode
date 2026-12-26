@@ -209,6 +209,8 @@ export interface Pairing extends ScopeRecord {
 }
 
 export interface Device extends ScopeRecord {
+  /** Owner attestation retained when automatic catalog sync removes a legacy launch grant. */
+  terminalOwner?: string;
   /** Set by the gateway only after a member-attested pairing. */
   memberPaired?: boolean;
   id: string;
