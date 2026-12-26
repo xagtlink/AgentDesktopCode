@@ -1,4 +1,4 @@
-import { allowsEngineControl } from './protocol.js';
+import { allowsEngineControl, phonePrincipal } from './protocol.js';
 import { approved, browse, policyVersion, rootsFor, selectableDirectory } from './phone-directories.js';
 import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess, projectOperation } from './workspace-groups.js';
 /**
@@ -573,18 +573,24 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   }
 
   const token = bearer(req);
-  const device = await ctx.auth.authenticate(token);
-  const actions = new Set(device.actions ?? []);
+  let device = await ctx.auth.authenticate(token);
   // A device bearer alone does not establish membership. Relay ingress is
   // already attested. Direct connections prove ownership once per grant.
   const identity = ctx.member?.current?.();
   const owner = identity && !ctx.botTasks?.selectsWorkspaces?.(device.id)
-    ? createHash('sha256').update(JSON.stringify([identity.origin,identity.memberId,identity.workspaceId,identity.instanceId])).digest('hex')
+    ? phonePrincipal(identity)
     : undefined;
   const principal = ctx.localTasks?.attestHistory ? owner : undefined;
-  if (principal && req.relayIngress && path === '/personal/v1/host') {
+  if (principal && req.relayIngress && path === '/personal/v1/host' &&
+      !ctx.localTasks?.historyAttested?.(device.id,principal)) {
     ctx.localTasks?.attestHistory?.(device.id,principal);
+    // The first verified relay read already needs the effective phone view.
+    device = await ctx.auth.authenticate(token);
   }
+  const actions = new Set(device.actions ?? []);
+  // Previously delegated interactive devices retain their existing access.
+  // Owner phones do not need an agent, project or task grant for screen use.
+  const canUseScreen = actions.has('OBSERVE') && (device.ownerPhone === true || actions.has('INTERACT'));
   if (path === '/personal/v1/access-sessions/history' && method === 'POST') {
     if (!principal || !ctx.member) fail('OPERATION_NOT_ALLOWED',403);
     rate(ctx,req);
@@ -621,10 +627,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   }
 
   const canOpenTerminal = () => actions.has('OBSERVE') && !ctx.botTasks?.selectsWorkspaces?.(device.id) &&
-    (device.memberPaired === true || (owner !== undefined && device.terminalOwner === owner) ||
+    device.ownerDefaults !== false && (device.ownerPhone === true || device.memberPaired === true ||
+      (owner !== undefined && device.terminalOwner === owner) ||
       // For grants predating the pairing marker, require a verified owner
       // and an existing non-read-only grant. Never infer ownership from scopes.
-      (principal && ctx.localTasks?.historyAttested?.(device.id, principal) === true &&
+      (device.ownerDefaults === undefined && principal && ctx.localTasks?.historyAttested?.(device.id, principal) === true &&
         (actions.has('LAUNCH') || (actions.has('CONTROL') && actions.has('INTERACT')))));
 
   const terminal = /^\/personal\/v1\/terminals(?:\/(term-[a-f0-9-]+)\/(events|input|resize|close))?$/.exec(path);
@@ -743,7 +750,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (capabilities.handoff && (ctx.nativeLocalHandoffs || capabilities.handoffAcsImport))
       capabilities.handoffTargetSealing = true;
     capabilities.screen = ctx.config.screenUrl !== undefined;
-    if (capabilities.screen) capabilities.screenInput = actions.has('INTERACT');
+    if (device.ownerPhone) capabilities.ownerPhone = true;
+    if (capabilities.screen) {
+      capabilities.screenInput = canUseScreen;
+      capabilities.screenAwake = canUseScreen;
+    }
     capabilities.launchWorkspaces = ctx.cloudLaunchWorkspaces !== undefined && actions.has('LAUNCH');
     return { status: 200, body: view };
   }
@@ -800,7 +811,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // Screen mirror lane — the host app owns capture + injection on a loopback
   // origin; this listener authenticates and relays bytes untouched (the app's
   // JSON error codes like SCREEN_CAPTURE_PERMISSION_REQUIRED pass through so
-  // the phone can name the missing TCC grant). OBSERVE reads frames; INTERACT
+  // the phone can name the missing TCC grant). OBSERVE reads frames; screen access
   // injects pointer events. Unconfigured → 503.
   if (path === '/personal/v1/screen/video' && method === 'GET') {
     if (!actions.has('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
@@ -824,13 +835,13 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       return screenProxy(ctx, 'GET', '/awake');
     }
     if (method === 'POST') {
-      if (!actions.has('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+      if (!canUseScreen) fail('DEVICE_SCOPE_DENIED', 403);
       if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
       return screenProxy(ctx, 'POST', '/awake', req.rawBody);
     }
   }
   if (path === '/personal/v1/screen/input' && method === 'POST') {
-    if (!actions.has('INTERACT')) fail('DEVICE_SCOPE_DENIED', 403);
+    if (!canUseScreen) fail('DEVICE_SCOPE_DENIED', 403);
     if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
     return screenProxy(ctx, 'POST', '/input', req.rawBody);
   }

@@ -208,7 +208,15 @@ export interface Pairing extends ScopeRecord {
   recoverUntil: number;
 }
 
+/** Exact account, workspace, deployment and host instance used for the paired-phone proof. */
+export const phonePrincipal = (identity: {origin:string;memberId:string;workspaceId:string;instanceId:string}) =>
+  hash(JSON.stringify([identity.origin, identity.memberId, identity.workspaceId, identity.instanceId]));
+
 export interface Device extends ScopeRecord {
+  /** Explicitly scoped grants never inherit the default phone actions. */
+  ownerDefaults?: boolean;
+  /** Runtime projection only. Never written to a stored grant. */
+  ownerPhone?: boolean;
   /** Owner attestation retained when automatic catalog sync removes a legacy launch grant. */
   terminalOwner?: string;
   /** Set by the gateway only after a member-attested pairing. */

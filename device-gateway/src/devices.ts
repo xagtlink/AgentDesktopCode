@@ -119,6 +119,25 @@ export class Devices {
    *  fact, not durable state: a gateway restart honestly reports "unknown"
    *  until the phone calls in again. */
   private readonly seen = new Map<string, number>();
+  private currentOwner?: (deviceId: string) => string | undefined;
+
+  setPhoneOwner(resolve: (deviceId: string) => string | undefined): void {
+    this.currentOwner = resolve;
+  }
+
+  /** Resolve on each request, including rechecks from background operations.
+   * Keep the stored scope unchanged so catalog sync cannot persist derived access. */
+  private effective(d: Device): Device {
+    if (!this.currentOwner || d.ownerDefaults === false || !d.actions?.includes('OBSERVE')) return d;
+    const owner = this.currentOwner(d.id);
+    if (!owner || this.store.get<string>('history-owner', d.id) !== owner) return d;
+    // Older automatic grants kept an owner binding when the last worker went away.
+    // Merely having LAUNCH or a matching device label is never sufficient.
+    if (d.ownerDefaults !== true && !d.memberPaired && d.terminalOwner !== owner) return d;
+    const actions = new Set(d.actions);
+    for (const action of ['INTERACT','CONTROL','APPROVE','ASSIGN','ADOPT','COLLABORATE','HANDOFF','POLICY']) actions.add(action);
+    return { ...d, ownerPhone: true, actions: [...actions].sort() };
+  }
 
   /**
    * Java constructor shape: (store, key[, previousKey], storeId, origin, clock).
@@ -625,6 +644,8 @@ export class Devices {
         label: p.label,
         installationId: p.installationId,
         ...(p.memberPaired ? { memberPaired: true } : {}),
+        ownerDefaults: !!p.memberPaired || ((p.inviteId == null || p.inviteId.startsWith('link-pair-'))
+          && ['OBSERVE','INTERACT','CONTROL','APPROVE'].every(a => granted.actions?.includes(a))),
         resources: granted.resources,
         launchScopes: granted.launchScopes,
         actions: granted.actions,
@@ -739,7 +760,7 @@ export class Devices {
           this.active(d);
           if (d.accessExpiry <= this.now()) fail('ACCESS_EXPIRED', 401);
           this.seen.set(d.id, this.now());
-          return d;
+          return this.effective(d);
         }
       }
       // Grace pass: a request that left the phone before a token rotation
@@ -749,7 +770,7 @@ export class Devices {
         if ((d.accessGrace ?? []).some((g) => g.until > this.now() && constantEqual(g.hash, digest))) {
           this.active(d);
           this.seen.set(d.id, this.now());
-          return d;
+          return this.effective(d);
         }
       }
       return fail('ACCESS_UNAUTHORIZED', 401);
@@ -769,10 +790,11 @@ export class Devices {
     return this.store.transaction(() => {
       const d = this.store.get<Device>('device', deviceId);
       this.active(d);
-      if (!(d.sessions ?? []).includes(sessionId) || !(d.actions ?? []).includes(action)) {
+      const live = this.effective(d);
+      if (!(live.sessions ?? []).includes(sessionId) || !(live.actions ?? []).includes(action)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
-      return d;
+      return live;
     });
   }
 
@@ -786,7 +808,7 @@ export class Devices {
     return this.store.transaction(() => {
       const d = this.store.get<Device>('device', deviceId);
       this.active(d);
-      return this.checkLocalAction(d, backendStoreId, taskId, action);
+      return this.checkLocalAction(this.effective(d), backendStoreId, taskId, action);
     });
   }
 
@@ -805,7 +827,7 @@ export class Devices {
     const launches = this.legacyTaskEngines();
     return this.store.list<Device>('device').filter(d => d.state === 'ACTIVE' && !this.grantExpired(d)
       && d.label !== 'Sage Link 任务派发').map(d => {
-      const engines = this.agentGrants(d, launches);
+      const engines = this.agentGrants(this.effective(d), launches);
       return { deviceGrantId: d.id, label: d.label, grantRevision: String(d.revision),
         unclassifiedTasks: d.resources?.some(r => r.kind === 'WORKER_LOCAL' && r.taskId &&
           !this.taskEngine(r.backendStoreId, r.taskId, launches)) ?? false,
@@ -853,9 +875,9 @@ export class Devices {
     id(engine);
     if (typeof body.enabled !== 'boolean') fail('INVALID_REQUEST', 400);
     return this.store.transaction(() => {
-      const d = this.activeDevice(deviceId);
+      const d = this.grantDevice(deviceId);
       if (String(d.revision) !== text(body, 'expectedGrantRevision')) fail('GRANT_REVISION_CONFLICT', 409);
-      const grant = this.agentGrants(d, this.legacyTaskEngines()).get(engine);
+      const grant = this.agentGrants(this.effective(d), this.legacyTaskEngines()).get(engine);
       if (!grant?.canControl || d.label === 'Sage Link 任务派发') fail('DEVICE_SCOPE_DENIED', 403);
       const blocks = d.engineControlBlocks ?? [];
       if (allowsEngineControl(d, engine) !== body.enabled) {
@@ -885,7 +907,7 @@ export class Devices {
       for (const d of this.store.list<Device>('device')) {
         try {
           this.active(d);
-          out.push(d);
+          out.push(this.effective(d));
         } catch (error) {
           if (!(error instanceof GatewayError)) throw error;
         }
@@ -896,6 +918,10 @@ export class Devices {
 
   /** Current record for one grant; throws when the device is revoked or expired. */
   activeDevice(deviceId: string): Device {
+    return this.effective(this.grantDevice(deviceId));
+  }
+
+  private grantDevice(deviceId: string): Device {
     id(deviceId);
     return this.store.transaction(() => {
       const d = this.store.get<Device>('device', deviceId);
@@ -928,7 +954,7 @@ export class Devices {
     return this.store.transaction(() => {
       const current = this.localScheduleGrant(deviceId);
       if (current.revision !== revision) fail('REVISION_CONFLICT', 409);
-      const device = this.activeDevice(deviceId);
+      const device = this.grantDevice(deviceId);
       const launchScopes = follows
         ? (device.actions?.includes('LAUNCH') ? (device.launchScopes ?? []).filter(t => t.engineId !== 'macos' && permitsLaunchTarget(device, t)) : [])
         : selected;
@@ -1108,12 +1134,15 @@ export class Devices {
       // Losing the last catalog entry must not sever an attested host PTY.
       // Explicit owner scope changes clear the compatibility binding.
       if (requestId.startsWith('widen-') || requestId.startsWith('scope-sync-')) {
+        // Catalog updates may retain an existing default, never create one.
+        d.ownerDefaults ??= !!d.memberPaired || !!d.terminalOwner;
         if (!d.memberPaired && !launches.length && d.actions?.includes('LAUNCH') && actions.includes('OBSERVE')) {
           const owner = this.store.get<string>('history-owner', deviceId);
           if (owner) d.terminalOwner = owner;
         }
       } else {
         delete d.terminalOwner;
+        d.ownerDefaults = false;
       }
       d.resources = resources;
       d.launchScopes = launches;
@@ -1137,6 +1166,7 @@ export class Devices {
       const now = this.now();
       return this.store.list<Device>('device').map((d) => ({
         ...this.deviceView(d),
+        ...(d.state === 'ACTIVE' && !this.grantExpired(d) && this.effective(d).ownerPhone && {ownerPhone:true}),
         ...(d.engineControlBlocks?.length && { controlDisabledEngines: d.engineControlBlocks.map(b => b.engineId) }),
         grantActive: d.state === 'ACTIVE' && !this.grantExpired(d),
         pairingSlotOccupied: this.occupiesPairingSlot(d, now),
