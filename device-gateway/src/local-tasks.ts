@@ -795,22 +795,27 @@ export class LocalTaskAccess {
 
   // This store belongs to one personal host. Index observed launches once,
   // without retaining instructions, and refresh when a turn is accepted.
-  private historyIndex?: { routes: Record<string,string[]>; origins: Map<string,string> };
+  private historyIndex?: { turns: Map<string,{device:string,engine:string,project:string}>; routes: Record<string,string[]>; origins: Map<string,string> };
 
   private launchHistory() {
     if (this.historyIndex) return this.historyIndex;
     const routes = new Map<string, Set<string>>();
     const origins = new Map<string,string>();
+    const turns = new Map<string,{device:string,engine:string,project:string}>();
     for (const row of this.store.list<DeviceRequest>(LAUNCH)) {
       if (row.operation !== 'LAUNCH' || row.state !== 'OBSERVED' || !row.backendStoreId ||
           !row.taskId || !row.engineId || !row.projectId || row.wire?.botMcp) continue;
+      if (row.wire?.sharedSession === true) {
+        turns.set(localTaskEngineKey(row.backendStoreId,row.taskId),
+          {device:row.deviceId,engine:row.engineId,project:row.projectId});
+      }
       origins.set(JSON.stringify([row.backendStoreId,row.projectId,row.engineId,row.taskId]),row.deviceId);
       if (!/^workspace-[a-f0-9]{10}$/.test(row.projectId)) continue;
       const ids = routes.get(row.engineId) ?? new Set<string>();
       ids.add(row.projectId);
       routes.set(row.engineId, ids);
     }
-    this.historyIndex = { origins, routes:Object.fromEntries([...routes].map(([engine,ids]) => [engine,[...ids].sort()])) };
+    this.historyIndex = { origins, turns, routes:Object.fromEntries([...routes].map(([engine,ids]) => [engine,[...ids].sort()])) };
     return this.historyIndex;
   }
 
@@ -911,7 +916,32 @@ export class LocalTaskAccess {
   // A route is issued only from a worker row matched to an observed launch.
   // Never add the originating phone's project or task to the reader's grants.
   private historyRoute(d: Device, principal: string, backend: string, project: string, engine: string, session: string) {
-    return hash(JSON.stringify([principal,d.id,d.revision,backend,project,engine,session]));
+    // Appending a turn increments the grant revision. A paired owner still
+    // needs the same route for the very next delta read. Scope, engine and
+    // principal are authenticated on every use.
+    return hash(JSON.stringify([principal,d.id,d.ownerPhone ? 'owner' : d.revision,backend,project,engine,session]));
+  }
+
+  // A peer turn is a task binding, never a workspace or file grant.
+  private async memberTurn(d: Device, member: string | undefined, backend: string, task: string) {
+    if (!member || !d.ownerPhone || !this.historyAttested(d.id,member)) return;
+    const turn = this.launchHistory().turns.get(localTaskEngineKey(backend,task));
+    if (!turn || !this.historyAttested(turn.device,member) || !allowsEngineControl(d,turn.engine) ||
+        !d.launchScopes?.some(s => s.engineId === turn.engine)) return;
+    let owner: Device;
+    try { owner = turn.device === d.id ? d : await this.auth.activeDevice(turn.device); }
+    catch { return; }
+    if (!owner.ownerPhone || !allowsEngineControl(owner,turn.engine) ||
+        !owner.resources?.some(r => r.kind === 'WORKER_LOCAL' && r.backendStoreId === backend && r.taskId === task)) return;
+    return turn;
+  }
+
+  private async authorizeTurn(token: string, member: string | undefined, backend: string, task: string, action: string) {
+    if (!member) return this.auth.authorizeLocal(token,backend,task,action);
+    const device = await this.auth.authenticate(token);
+    const turn = await this.memberTurn(device,member,backend,task);
+    if (!turn || turn.device === device.id || !device.actions?.includes(action)) fail('DEVICE_SCOPE_DENIED',403);
+    return device;
   }
 
   // Some early workers persisted the task grant but not its request.
@@ -1182,7 +1212,10 @@ export class LocalTaskAccess {
       const memberPage = member && historyPage && project && engine && allowsEngineControl(d,engine)
         && !binding.connectionId.startsWith('managed-') &&
         this.historyGroup(d.id,engine,project)?.group.group === 'system-default';
-      if (memberPage) params.set('memberHistory','1');
+      const memberRead = historyTranscript && member && d.ownerPhone && project && engine &&
+        !params.has('extensionsOnly') && !params.has('contextOnly') && !params.has('textRef') &&
+        !binding.connectionId.startsWith('managed-') && allowsEngineControl(d,engine);
+      if (memberPage || memberRead) params.set('memberHistory','1');
       if (historyTranscript && crossSession(backend,project,engine,p[3])) params.set('hostSession','1');
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
       const suffix = params.toString();
@@ -1226,12 +1259,21 @@ export class LocalTaskAccess {
           ...(count(usage.usedTokens) ? { contextUsage: { usedTokens: usage.usedTokens,
             ...(count(usage.windowTokens) ? { windowTokens: usage.windowTokens } : {}) } } : {}) } };
       }
-      const {continuation: _ignored, ...history} = out;
+      const {continuation: _ignored, historyTurn, sessionTurn: _untrusted, ...history} = out;
+      if (memberRead && isRecord(historyTurn) && typeof historyTurn.store === 'string' &&
+          typeof historyTurn.task === 'string') {
+        const turn = await this.memberTurn(d,member,historyTurn.store,historyTurn.task);
+        if (turn && turn.engine === engine && turn.project === historyTurn.project) {
+          history.sessionTurn = {backendStoreId:historyTurn.store,taskId:historyTurn.task,peer:turn.device !== d.id};
+        }
+      }
       if (Array.isArray(history.items)) {
         const visible = history.items.filter(row => {
           if (!isRecord(row)) return false;
           const origin = row.historyOrigin;
           delete row.historyOrigin;
+          delete row.historyTurn;
+          delete row.sessionTurn;
           delete row.originProjectName;
           delete row.originWorkspaceName;
           delete row.memberHistory;
@@ -1568,6 +1610,31 @@ export class LocalTaskAccess {
 
     if (p.length >= 3 && p[1] === 'tasks') {
       const task = p[2]!;
+      const peer = member && d.ownerPhone && !d.resources?.some(r =>
+        r.kind === 'WORKER_LOCAL' && r.backendStoreId === backend && r.taskId === task);
+      if (peer && member) {
+        const turn = await this.memberTurn(d,member,backend,task);
+        if (!turn || turn.device === d.id) fail('DEVICE_SCOPE_DENIED',403);
+        if (method === 'GET' && p.length === 3) {
+          const facts = this.ok(await this.source(backend,'GET',`/tasks/${task}`));
+          if (facts.taskId !== task || facts.projectId !== turn.project || facts.engineId !== turn.engine) {
+            fail('LOCAL_BINDING_MISMATCH',409);
+          }
+          await this.authorizeTurn(token,member,backend,task,'OBSERVE');
+          return {status:200,body:{...LocalTaskAccess.fields(facts,['schemaVersion','taskId','state','generation',
+            'currentCommandId','nativeSessionId','nativeTurnId','intakeClosed','quiescent','engineId','reasonCode',
+            'createdAt','updatedAt','model','effort']),backendStoreId:backend,memberTurn:true,
+            capabilities:LocalTaskAccess.fields(facts.capabilities,['stop'])}};
+        }
+        if (method === 'POST' && p.length === 4 && p[3] === 'commands' && isRecord(body) &&
+            body.intent === 'STOP' && !('sealedUploadKeys' in body)) {
+          return this.input(token,backend,task,p,body,key,member);
+        }
+        if (method === 'GET' && p.length === 5 && p[3] === 'requests') {
+          return this.recoverInput(token,backend,task,p[4]!,member);
+        }
+        fail('DEVICE_SCOPE_DENIED',403);
+      }
       await this.auth.authorizeLocal(token, backend, task, 'OBSERVE');
       if (p[3] === 'collaborations') return this.collaboration(token, backend, task, method, p.slice(4), body, key, query);
       if (p.length >= 4 && p[3] === 'graphics') {
@@ -2667,7 +2734,7 @@ export class LocalTaskAccess {
   // ---- input() / recoverInput() -----------------------------------------------------------
 
   private async input(
-    token: string, backend: string, task: string, p: string[], body: unknown, key: string | null,
+    token: string, backend: string, task: string, p: string[], body: unknown, key: string | null, peer?: string,
   ): Promise<LocalResult> {
     const stop = p.length === 4 && p[3] === 'commands';
     const response = p.length === 6;
@@ -2785,7 +2852,7 @@ export class LocalTaskAccess {
         if (!value.trim() || Buffer.byteLength(value,'utf8') > 8192) fail('INVALID_REQUEST',400);
       }
     }
-    let device = await this.auth.authorizeLocal(token, backend, task, action);
+    let device = await this.authorizeTurn(token,peer,backend,task,action);
     if (operation === 'ACCESS_MODE' && !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const fingerprint = `${LocalTaskAccess.digest(parsed)}:${operation}:${response ? p[4] : ''}`;
     const mappedBody = deepCopy(parsed);
@@ -2887,7 +2954,7 @@ export class LocalTaskAccess {
     // Java synchronized(auth): re-authorize + find-or-create + DISPATCHED + flight.
     // Java re-authorizes launch inside the lock; here the re-check runs one
     // microtask earlier (documented deviation — see class header).
-    device = await this.auth.authorizeLocal(token, backend, task, action);
+    device = await this.authorizeTurn(token,peer,backend,task,action);
     const launchCheck = 'sealedUploadKeys' in parsed && materialProject !== undefined
       ? await this.auth.authorizeLaunch(token, backend, materialProject, 'macos')
       : undefined;
@@ -2918,7 +2985,7 @@ export class LocalTaskAccess {
       this.flights.add(`input:${LocalTaskAccess.recordKey(device.id, key!)}`);
       return [created, false];
     });
-    if (recover) return this.recoverInput(token, backend, task, key!);
+    if (recover) return this.recoverInput(token, backend, task, key!, peer);
 
     const tail = `/tasks/${task}${stop ? '/commands' : auxiliary ? '/auxiliary-sessions' : question ? '/questions' : response ? `/input-requests/${p[4]}/responses` : '/messages'}`;
     try {
@@ -2949,7 +3016,7 @@ export class LocalTaskAccess {
       this.save(INPUT, r);
       this.flights.delete(`input:${LocalTaskAccess.recordKey(r.deviceId, r.clientKey)}`);
     }
-    const finalDevice = await this.auth.authorizeLocal(token, backend, task, action);
+    const finalDevice = await this.authorizeTurn(token,peer,backend,task,action);
     if ('sealedUploadKeys' in parsed
         && (finalDevice.revision !== materialRevision
             || (await this.auth.authorizeLaunch(token, backend, r.projectId!, 'macos')).revision
@@ -2959,9 +3026,9 @@ export class LocalTaskAccess {
     return { status: 200, body: this.requestView(r) };
   }
 
-  private async recoverInput(token: string, backend: string, task: string, key: string): Promise<LocalResult> {
+  private async recoverInput(token: string, backend: string, task: string, key: string, peer?: string): Promise<LocalResult> {
     // Java synchronized(auth): authorize + find + flight dedup.
-    const device = await this.auth.authorizeLocal(token, backend, task, 'OBSERVE');
+    const device = await this.authorizeTurn(token,peer,backend,task,'OBSERVE');
     const flight = `input:${LocalTaskAccess.recordKey(device.id, key)}`;
     const r = this.store.transaction((): DeviceRequest | undefined => {
       const record = this.find(INPUT, device.id, key);
@@ -2973,12 +3040,12 @@ export class LocalTaskAccess {
     if (r === undefined) {
       const current = this.find(INPUT, device.id, key)!;
       const action = COLLABORATION_ACTION[current.operation ?? ''];
-      if (action) await this.auth.authorizeLocal(token, backend, task, action);
+      if (action) await this.authorizeTurn(token,peer,backend,task,action);
       return { status: 200, body: this.requestView(current) };
     }
     try {
       const action = COLLABORATION_ACTION[r.operation ?? ''];
-      if (action) await this.auth.authorizeLocal(token, backend, task, action);
+      if (action) await this.authorizeTurn(token,peer,backend,task,action);
       if (r.state !== 'REJECTED') {
         try {
           const result = await this.source(backend, 'GET', `/tasks/${task}/interaction-requests/${r.sourceKey}`);
@@ -3005,7 +3072,7 @@ export class LocalTaskAccess {
         }
       }
       this.save(INPUT, r);
-      await this.auth.authorizeLocal(token, backend, task, action ?? 'OBSERVE');
+      await this.authorizeTurn(token,peer,backend,task,action ?? 'OBSERVE');
       return { status: 200, body: this.requestView(r) };
     } finally {
       this.flights.delete(flight);
