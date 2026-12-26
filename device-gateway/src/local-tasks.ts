@@ -976,6 +976,60 @@ export class LocalTaskAccess {
     return undefined;
   }
 
+  // One round trip for first pages. Each entry still goes through the
+  // regular dispatcher for access checks, history projection and cursors.
+  private async firstPages(token: string, device: Device, query: string | null, principal?: string): Promise<LocalResult> {
+    if (!query || query.length > 6144) fail('INVALID_REQUEST', 400);
+    const params = new URLSearchParams(query);
+    const sources = params.getAll('s');
+    if (!sources.length || sources.length > 10 || sources.length !== params.size ||
+        new Set(sources).size !== sources.length) fail('INVALID_REQUEST', 400);
+    const requests = sources.map(source => {
+      // A store alone selects questions, a trailing comma means all engines.
+      // Only shared pages supply a project.
+      const parts = source.split(',');
+      const [backend,engine,project] = parts;
+      if (parts.length > 3) fail('INVALID_REQUEST', 400);
+      id(backend);
+      if (engine || parts.length === 3) id(engine);
+      if (project !== undefined) id(project);
+      const args = new URLSearchParams({limit:'20'});
+      if (engine) args.set('engine',engine);
+      if (project) args.set('projectId',project);
+      const questions = parts.length === 1;
+      return { source, path: ROOT + '/' + backend + (questions ? '/history/questions' : '/history'),
+        query: questions ? null : args.toString() };
+    });
+    const items: Json[] = [];
+    let next = 0;
+    const run = async () => {
+      while (next < requests.length) {
+        const i = next++;
+        const request = requests[i]!;
+        try {
+          const page = await this.remote(token, 'GET', request.path, null, null, request.query, principal);
+          items[i] = { source: request.source, status: page.status, page: page.body };
+        } catch (error) {
+          if (!(error instanceof GatewayError)) throw error;
+          items[i] = { source: request.source, status: error.httpStatus, code: error.code };
+        }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(4, requests.length)}, run));
+    const current = await this.auth.authenticate(token);
+    if (current.id !== device.id || current.revision !== device.revision) fail('GRANT_REVISION_CONFLICT',409);
+    // Leave room for the envelope. Never truncate a source or move its cursor.
+    let budget = 244_000;
+    for (const item of items) {
+      const bytes = Buffer.byteLength(JSON.stringify(item));
+      if (bytes <= budget) { budget -= bytes; continue; }
+      delete item.page;
+      item.status = 413;
+      item.code = 'READ_SEPARATELY';
+    }
+    return {status:200, body:{schemaVersion:'history-pages/1',items}};
+  }
+
   // ---- remote() — the single path dispatcher -----------------------------------------
 
   async remote(
@@ -1026,6 +1080,9 @@ export class LocalTaskAccess {
         ...(missing.size && { unavailableBackendStoreIds: [...missing] }) } };
     }
     if (!path.startsWith(`${ROOT}/`)) fail('OPERATION_NOT_ALLOWED', 403);
+    if (path === ROOT + '/history-pages' && method === 'GET') {
+      return this.firstPages(token, d, query, principal);
+    }
     const p = path.substring(ROOT.length + 1).split('/');
     if (p.length < 2) fail('OPERATION_NOT_ALLOWED', 403);
     const backend = p[0]!;
