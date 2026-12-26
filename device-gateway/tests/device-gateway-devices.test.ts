@@ -1159,6 +1159,9 @@ describe('verified owner phone defaults', () => {
     expect(devices.authorizeLocalDevice(id, 'wl-1', 'local-task', 'CONTROL').id).toBe(id);
     expect(devices.activeDevices()[0]?.actions).toContain('APPROVE');
     expect(devices.activeDevice(id).actions).toContain('HANDOFF');
+    expect(devices.activeDevice(id).actions).toEqual(expect.arrayContaining([
+      'GRAPHICS_OBSERVE', 'GRAPHICS_CAPTURE', 'GRAPHICS_ACT',
+    ]));
     expect(devices.activeDevice(id).actions).not.toContain('CREATE');
     expectFail(() => devices.authorizeLocal(token, 'wl-1', 'other', 'CONTROL'), 'DEVICE_SCOPE_DENIED');
     expectFail(() => devices.authorizeLaunch(token, 'wl-1', 'p1', 'pi'), 'DEVICE_SCOPE_DENIED');
@@ -1185,7 +1188,11 @@ describe('verified owner phone defaults', () => {
     const issued = devices.redeem(rid, poll, next('redeem'));
     devices.setPhoneOwner(() => 'member');
     store.put('history-owner', issued.deviceGrantId as string, 'member');
-    expect(devices.authenticate(issued.accessToken as string)).toMatchObject({ ownerPhone: true, launchScopes: [] });
+    const phone = devices.authenticate(issued.accessToken as string);
+    expect(phone).toMatchObject({ ownerPhone: true, launchScopes: [] });
+    expect(phone.actions).toContain('GRAPHICS_ACT');
+    expect(phone.actions).not.toContain('LAUNCH');
+    expectFail(() => devices.authorizeLocalDevice(phone.id, 'wl-1', 'outside', 'GRAPHICS_CAPTURE'), 'DEVICE_SCOPE_DENIED');
     const restricted = mintDevice({ launchScopes: [launch('pi')], actions: ['OBSERVE','LAUNCH'] }).issued;
     const id = restricted.deviceGrantId as string;
     store.put('history-owner', id, 'member');

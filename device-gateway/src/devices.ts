@@ -47,6 +47,7 @@ import {
 } from './protocol.js';
 import type { GatewayStore } from './store.js';
 import {
+  OWNER_PHONE_ACTIONS,
   acs,
   checkedLaunchScopes,
   checkedResources,
@@ -134,8 +135,7 @@ export class Devices {
     // Older automatic grants kept an owner binding when the last worker went away.
     // Merely having LAUNCH or a matching device label is never sufficient.
     if (d.ownerDefaults !== true && !d.memberPaired && d.terminalOwner !== owner) return d;
-    const actions = new Set(d.actions);
-    for (const action of ['INTERACT','CONTROL','APPROVE','ASSIGN','ADOPT','COLLABORATE','HANDOFF','POLICY']) actions.add(action);
+    const actions = new Set([...d.actions, ...OWNER_PHONE_ACTIONS]);
     return { ...d, ownerPhone: true, actions: [...actions].sort() };
   }
 
