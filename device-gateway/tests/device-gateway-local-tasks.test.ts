@@ -7,6 +7,7 @@ import { createClientAccess } from "../src/client-access";
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
+import { inflateRawSync } from 'node:zlib';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
@@ -950,6 +951,27 @@ describe('LocalTaskAccess session history', () => {
     expect((await read('s=' + ok)).body).toMatchObject({items:[{source:ok,status:403}]});
     for (const q of ['s=../x,devin','s=x,,p','s=x,y,p,extra','s=x&s=x','s=x&cursor=t',Array.from({length:11},(_,i)=>'s=x'+i).join('&')]) {
       expect(await codeOf(read(q))).toEqual({code:'INVALID_REQUEST',status:400});
+    }
+  });
+
+  it('packs bounded first windows without dropping permissions, source order or cursors', async () => {
+    const { access } = harness();
+    const read = (q:string) => remote(access,'GET', ROOT + '/history-pages',null,null,q);
+    const keys = [STORE + ',devin',...Array.from({length:19},(_,i)=>STORE+',devin,missing-'+i)];
+    const q = keys.map(source=>'s='+source).join('&');
+    const body = (await read('pack=deflate&' + q)).body as Record<string, unknown>;
+    expect(body.schemaVersion).toBe('history-deflate/1');
+    const bytes = inflateRawSync(Buffer.from(String(body.data),'base64'));
+    expect(bytes.length).toBe(body.size);
+    expect(bytes.length).toBeGreaterThan(JSON.stringify(body).length);
+    const decoded = JSON.parse(bytes.toString());
+    expect(decoded.schemaVersion).toBe('history-pages/1');
+    expect(decoded.items.map((item: {source:string}) => item.source)).toEqual(keys);
+    expect(decoded.items[0].page.pages[0].cursor).toBe('next-page');
+    expect(decoded.items[19]).toMatchObject({status:403,code:'DEVICE_SCOPE_DENIED'});
+    expect((await read('pack=deflate&s='+keys[1])).body).toMatchObject({schemaVersion:'history-pages/1'});
+    for (const bad of [q,'pack=deflate&'+q+'&s=extra','pack=deflate&pack=deflate&s=x','pack=no&s=x']) {
+      expect(await codeOf(read(bad))).toEqual({code:'INVALID_REQUEST',status:400});
     }
   });
 
