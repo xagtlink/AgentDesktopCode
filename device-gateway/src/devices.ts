@@ -1104,6 +1104,17 @@ export class Devices {
           this.store.delete('scope-change', stale.id);
         }
       }
+      // On legacy phones LAUNCH could be the only action beyond OBSERVE.
+      // Losing the last catalog entry must not sever an attested host PTY.
+      // Explicit owner scope changes clear the compatibility binding.
+      if (requestId.startsWith('widen-') || requestId.startsWith('scope-sync-')) {
+        if (!d.memberPaired && !launches.length && d.actions?.includes('LAUNCH') && actions.includes('OBSERVE')) {
+          const owner = this.store.get<string>('history-owner', deviceId);
+          if (owner) d.terminalOwner = owner;
+        }
+      } else {
+        delete d.terminalOwner;
+      }
       d.resources = resources;
       d.launchScopes = launches;
       d.actions = sortedActions(actions);
