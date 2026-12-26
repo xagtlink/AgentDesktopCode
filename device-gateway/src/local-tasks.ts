@@ -898,7 +898,7 @@ export class LocalTaskAccess {
   }
 
   attestHistory(device: string, principal: string) {
-    if (!this.historyAttested(device, principal)) {
+    if (!this.store.get<string>('history-owner', device)) {
       this.store.put('history-owner',device,principal);
       this.historyPages.clear();
     }
@@ -945,7 +945,7 @@ export class LocalTaskAccess {
   ): Promise<LocalResult> {
     const d = await this.auth.authenticate(token);
     const member = principal && this.historyAttested(d.id,principal) &&
-      ['OBSERVE','CONTROL','INTERACT'].every(a=>d.actions?.includes(a)) ? principal : undefined;
+      d.actions?.includes('OBSERVE') && d.actions.includes('LAUNCH') ? principal : undefined;
     const crossSession = (backend:string, project:unknown, engine:unknown, session:unknown) => {
       if (!member || typeof project !== 'string' || typeof engine !== 'string' ||
           typeof session !== 'string' || !allowsEngineControl(d,engine)) return false;
@@ -1163,6 +1163,8 @@ export class LocalTaskAccess {
         scope.backendStoreId === backend && scope.projectId === project && scope.engineId === engine)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
+      // Match the existing history and create+adopt operations. Input
+      // replies and task controls keep their separate action checks.
       const memberPage = member && historyPage && project && engine && allowsEngineControl(d,engine)
         && !binding.connectionId.startsWith('managed-') &&
         this.historyGroup(d.id,engine,project)?.group.group === 'system-default';

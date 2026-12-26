@@ -810,7 +810,7 @@ describe('LocalTaskAccess session history', () => {
     const read = async () => (await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history',
       null,null,'projectId=p1&engine=claude&limit=20&q=originTest','member')).body;
     access.attestHistory('dev1','member');
-    access.attestHistory('dev2','another');
+    access.attestHistory('other','another');
     expect(await read()).toMatchObject({items:[]});
     access.attestHistory('dev2','member');
     expect(await read()).toMatchObject({items:[{id:'s2',memberHistory:true,originDeviceLabel:'Original',
@@ -818,6 +818,10 @@ describe('LocalTaskAccess session history', () => {
     expect(JSON.stringify(await read())).not.toContain('foreign');
     expect(d.launchScopes).toHaveLength(1);
     d.actions = ['OBSERVE','LAUNCH'];
+    expect(await read()).toMatchObject({items:[{id:'s2'}]});
+    access.attestHistory('dev1','another');
+    expect(access.historyAttested('dev1','another')).toBe(false);
+    d.engineControlBlocks = [{engineId:'claude',backendStoreIds:[STORE]}];
     expect(JSON.stringify(await read())).not.toContain('s2');
   });
 
