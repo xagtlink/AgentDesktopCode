@@ -897,6 +897,41 @@ export class LocalTaskAccess {
     }
   }
 
+  attestHistory(device: string, principal: string) {
+    if (!this.historyAttested(device, principal)) {
+      this.store.put('history-owner',device,principal);
+      this.historyPages.clear();
+    }
+  }
+
+  historyAttested(device: string, principal: string) {
+    return !!principal && this.store.get<string>('history-owner', device) === principal;
+  }
+
+  // A route is issued only from a worker row matched to an observed launch.
+  // Never add the originating phone's project or task to the reader's grants.
+  private historyRoute(d: Device, principal: string, backend: string, project: string, engine: string, session: string) {
+    return hash(JSON.stringify([principal,d.id,d.revision,backend,project,engine,session]));
+  }
+
+  private describeHistory(row: Record<string,unknown>, device: string, engine: string, project: string) {
+    const details = this.historyGroup(device,engine,project);
+    if (!details) return;
+    if (details.group.group && typeof details.group.name === 'string') row.originProjectName = details.group.name;
+    if (typeof details.target.workspaceName === 'string') row.originWorkspaceName = details.target.workspaceName;
+  }
+
+  private historyGroup(device: string, engine: string, project: string) {
+    const catalog = workspacePhone(this.auth,device);
+    const groups = 'groups' in catalog && Array.isArray(catalog.groups) ? catalog.groups : [];
+    for (const group of groups) {
+      const target = Array.isArray(group.targets) && group.targets.find((t:unknown) =>
+        isRecord(t) && t.projectId === project && t.engineId === engine);
+      if (isRecord(target)) return { group, target };
+    }
+    return undefined;
+  }
+
   // ---- remote() — the single path dispatcher -----------------------------------------
 
   async remote(
@@ -906,8 +941,18 @@ export class LocalTaskAccess {
     body: unknown,
     key: string | null,
     query: string | null,
+    principal?: string,
   ): Promise<LocalResult> {
     const d = await this.auth.authenticate(token);
+    const member = principal && this.historyAttested(d.id,principal) &&
+      ['OBSERVE','CONTROL','INTERACT'].every(a=>d.actions?.includes(a)) ? principal : undefined;
+    const crossSession = (backend:string, project:unknown, engine:unknown, session:unknown) => {
+      if (!member || typeof project !== 'string' || typeof engine !== 'string' ||
+          typeof session !== 'string' || !allowsEngineControl(d,engine)) return false;
+      const key = this.historyRoute(d,member,backend,project,engine,session);
+      const origin = this.store.get<string>('history-route',key);
+      return !!origin && this.historyAttested(origin,member);
+    };
     if (path === ROOT && method === 'GET') {
       const revision = d.revision;
       const missing = await this.missingTaskStores(d);
@@ -1118,9 +1163,14 @@ export class LocalTaskAccess {
         scope.backendStoreId === backend && scope.projectId === project && scope.engineId === engine)) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
+      const memberPage = member && historyPage && project && engine && allowsEngineControl(d,engine)
+        && !binding.connectionId.startsWith('managed-') &&
+        this.historyGroup(d.id,engine,project)?.group.group === 'system-default';
+      if (memberPage) params.set('memberHistory','1');
+      if (historyTranscript && crossSession(backend,project,engine,p[3])) params.set('hostSession','1');
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
       const suffix = params.toString();
-      const pageKey = historyPage ? JSON.stringify([d.id,d.revision,backend,binding.connectionId,suffix]) : undefined;
+      const pageKey = historyPage && !memberPage ? JSON.stringify([d.id,d.revision,backend,binding.connectionId,suffix]) : undefined;
       const cached = pageKey ? this.historyPages.get(pageKey) : undefined;
       if (cached && cached.until > Date.now()) {
         if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT',409);
@@ -1162,8 +1212,31 @@ export class LocalTaskAccess {
       }
       const {continuation: _ignored, ...history} = out;
       if (Array.isArray(history.items)) {
+        const visible = history.items.filter(row => {
+          if (!isRecord(row)) return false;
+          const origin = row.historyOrigin;
+          delete row.historyOrigin;
+          delete row.originProjectName;
+          delete row.originWorkspaceName;
+          delete row.memberHistory;
+          if (!memberPage || !member || !project || !engine || !isRecord(origin) ||
+              row.source !== 'phone' || row.engine !== engine || typeof row.id !== 'string') return true;
+          if (origin.store === backend && origin.project === project) return true;
+          const owner = this.launchHistory().origins.get(JSON.stringify([origin.store,origin.project,engine,origin.task]));
+          if (!owner || !this.historyAttested(owner,member) || typeof origin.project !== 'string') return false;
+          const route = this.historyRoute(d,member,backend,project,engine,row.id);
+          if (this.store.get('history-route',route) !== owner) this.store.put('history-route',route,owner);
+          row.memberHistory = true;
+          row.originDeviceLabel = this.store.get<Device>('device',owner)?.label?.trim() || '';
+          delete row.taskId;
+          delete row.additionalWorkspaces;
+          delete row.recordedWorkspacePaths;
+          this.describeHistory(row,owner,engine,origin.project);
+          return true;
+        });
         const choices = new Map<string,ReturnType<typeof this.workspaceChoices>>();
-        for (const row of history.items) {
+        history.items = visible;
+        for (const row of visible) {
           if (!isRecord(row)) continue;
           delete row.directoryPointer;
           if ((row.engine === 'codex-desktop' || row.engine === 'claude-desktop') &&
@@ -1178,12 +1251,13 @@ export class LocalTaskAccess {
           }
           const origin = row.originTaskId;
           delete row.originTaskId;
-          delete row.originDeviceLabel;
+          if (!row.memberHistory) delete row.originDeviceLabel;
           if (typeof row.engine!=='string') continue;
           if (project && row.engine === engine && row.source === 'phone' && typeof origin === 'string') {
             const did = this.launchHistory().origins.get(JSON.stringify([backend,project,engine,origin]));
             const label = did && this.store.get<Device>('device',did)?.label?.trim();
             if (label) row.originDeviceLabel = label;
+            if (did) this.describeHistory(row,did,engine,project);
           }
           const paths = Array.isArray(row.additionalWorkspaces)
             ? row.additionalWorkspaces.filter(isRecord).map(w=>w.path) : row.recordedWorkspacePaths;
@@ -1465,7 +1539,11 @@ export class LocalTaskAccess {
         return this.launch(token, backend, { ...message, projectId: scope.projectId,
           sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, hostSession);
       }
-      return this.launch(token, backend, body, key);
+      const cross = isRecord(body) && body.sharedSession === true &&
+        crossSession(backend,body.projectId,body.engineId,body.adoptSessionId);
+      if (cross && (body.cwd !== undefined || body.additionalWorkspaces !== undefined ||
+          body.accessMode !== undefined || body.adoptEngine !== undefined)) fail('DEVICE_SCOPE_DENIED',403);
+      return this.launch(token, backend, body, key, undefined, cross);
     }
     if (p.length === 3 && p[1] === 'task-requests' && method === 'GET') {
       return this.recoverLaunch(token, backend, p[2]!);

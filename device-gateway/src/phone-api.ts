@@ -38,7 +38,7 @@ import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess, projectOpe
  *    bindings.ts (register once, heartbeat on reuse, revoke on release);
  *  - fetch timeout ≈ Java connect+read deadlines collapsed to 15s.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   exact,
   fail,
@@ -575,6 +575,27 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   const token = bearer(req);
   const device = await ctx.auth.authenticate(token);
   const actions = new Set(device.actions ?? []);
+  // A device bearer alone does not establish membership. Relay ingress is
+  // already attested. Direct connections prove ownership once per grant.
+  const identity = ctx.member?.current?.();
+  const principal = identity && ctx.localTasks?.attestHistory && !ctx.botTasks?.selectsWorkspaces?.(device.id)
+    ? createHash('sha256').update(JSON.stringify([identity.origin,identity.memberId,identity.workspaceId,identity.instanceId])).digest('hex')
+    : undefined;
+  if (principal && req.relayIngress && path === '/personal/v1/host') {
+    ctx.localTasks?.attestHistory?.(device.id,principal);
+  }
+  if (path === '/personal/v1/access-sessions/history' && method === 'POST') {
+    if (!principal || !ctx.member) fail('OPERATION_NOT_ALLOWED',403);
+    rate(ctx,req);
+    const input = exact(jsonBody(req),'ticket');
+    await ctx.member.introspectPairTicket(text(input,'ticket'));
+    const live = ctx.member.current();
+    if (!live || live.memberId !== identity?.memberId || live.workspaceId !== identity.workspaceId ||
+        live.instanceId !== identity.instanceId || live.origin !== identity.origin ||
+        (await ctx.auth.authenticate(token)).revision !== device.revision) fail('DEVICE_SCOPE_DENIED',403);
+    ctx.localTasks?.attestHistory?.(device.id,principal);
+    return {status:200,body:{verified:true}};
+  }
   if (path === '/personal/v1/access-sessions/binding' && method === 'POST') {
     rate(ctx, req);
     if (!ctx.auth.sealBinding) fail('OPERATION_NOT_ALLOWED', 403);
@@ -633,6 +654,9 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       dailyOrigin:ctx.commercial?.dailyOrigin ?? null};
     const capabilities = asObj(view.capabilities);
     if (ctx.auth.sealBinding && ctx.auth.recoverBinding) capabilities.memberBindingRecovery = true;
+    if (principal && !ctx.localTasks?.historyAttested?.(device.id,principal)) {
+      capabilities.historyProofInstance = identity!.instanceId;
+    }
     if(actions.has('LAUNCH')) {
       const groups=workspacePhone(ctx.auth,device.id);
       const entries='groups' in groups && Array.isArray(groups.groups) ? groups.groups : [];
@@ -985,7 +1009,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     const materialUpload = path.includes('/material-uploads');
     const input = ['POST', 'PUT'].includes(method) ? jsonBody(req, materialUpload ? MATERIAL_UPLOAD_BODY_MAX : 65_536) : null;
     const key = input !== null && 'requestKey' in input ? idempotencyHeader(req) : null;
-    const result = await ctx.localTasks.remote(token, method, path, input, key, req.rawQuery);
+    const result = await ctx.localTasks.remote(token, method, path, input, key, req.rawQuery, principal);
     await ctx.auth.authenticate(token);
     return { status: result.status, body: result.body };
   }

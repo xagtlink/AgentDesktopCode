@@ -159,6 +159,8 @@ export interface LocalTaskResult {
 }
 
 export interface GatewayLocalTasks {
+  attestHistory?(device: string, principal: string): void;
+  historyAttested?(device: string, principal: string): boolean;
   /** The single path dispatcher — owns every /personal/v1/local-tasks/** route. */
   remote(
     token: string,
@@ -167,6 +169,7 @@ export interface GatewayLocalTasks {
     body: unknown,
     key: string | null,
     rawQuery: string | null,
+    principal?: string,
   ): MaybePromise<LocalTaskResult>;
   /** Inbox source read (WORKER_LOCAL only — Java signal()). */
   signal(device: Device, resource: Resource, deadlineMillis: number): MaybePromise<SourceRead>;
