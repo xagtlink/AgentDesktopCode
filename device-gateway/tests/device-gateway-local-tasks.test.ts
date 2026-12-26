@@ -199,6 +199,12 @@ class Fixture {
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
+      if (url.startsWith('/local/v1/history/sessions/s2?')) {
+        if (params.get('hostSession') !== '1') { send(404,{}); return; }
+        send(200,{schemaVersion:'worker-vendor-transcript/1',engine:'claude',projectId:'p1',
+          sessionId:'s2',items:[],historyTurn:{store:'original',project:'old',task:'one'}});
+        return;
+      }
       if (params.get('extensionsOnly') === '1') {
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
           projectId: params.get('projectId'), extensionsOnly: true, items: ['private'], skills: ['build', '../secret'],
@@ -795,6 +801,31 @@ describe('LocalTaskAccess catalog', () => {
 // ---- session history + session questions -------------------------------------
 
 describe('LocalTaskAccess session history', () => {
+  it('binds peer controls only to an observed shared turn and leaves files and approvals private', async () => {
+    const {access,devices,store} = harness();
+    const reader = devices.get('dev1')!;
+    reader.ownerPhone = true;
+    reader.resources = [];
+    const owner = {...makeDevice(),id:'dev2',ownerPhone:true};
+    devices.set(owner.id,owner);
+    for (const d of [reader,owner]) access.attestHistory(d.id,'member');
+    store.put('local-launch','turn',{backendStoreId:STORE,projectId:'p1',engineId:'pi',
+      deviceId:owner.id,taskId:'native-t1',operation:'LAUNCH',state:'OBSERVED',wire:{sharedSession:true}});
+    const path = ROOT+'/'+STORE+'/tasks/native-t1';
+    const get = (tail='',member='member') => access.remote(DEVICE_TOKEN,'GET',path+tail,null,null,null,member);
+    expect((await get()).body).toMatchObject({memberTurn:true,taskId:'native-t1',capabilities:{stop:true}});
+    for (const tail of ['/files','/input-requests','/messages']) await expect(get(tail)).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    await expect(get('','other')).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    const key = 'peer-stop';
+    const stop = () => access.remote(DEVICE_TOKEN,'POST',path+'/commands',inputBody({requestKey:key,intent:'STOP'}),key,null,'member');
+    expect((await stop()).body).toMatchObject({operation:'STOP',state:'OBSERVED'});
+    expect((await stop()).body).toMatchObject({operation:'STOP',state:'OBSERVED'});
+    expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(1);
+    expect(reader.resources).toEqual([]);
+    owner.ownerPhone = false;
+    await expect(get()).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  });
+
   it('recovers a legacy private session from the exact task grant but never from a folder alone', async () => {
     const { access, devices, store, auth } = harness();
     const scope = {backendStoreId:'original',projectId:'old',engineId:'claude'};
@@ -835,6 +866,14 @@ describe('LocalTaskAccess session history', () => {
     expect(await read()).toMatchObject({items:[{id:'s2',memberHistory:true,originDeviceLabel:'Original',
       originProjectName:'Example',originWorkspaceName:'Folder'}]});
     expect(JSON.stringify(await read())).not.toContain('foreign');
+    d.ownerPhone = true;
+    await read();
+    d.revision++;
+    const transcript = await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history/sessions/s2',
+      null,null,'projectId=p1&engine=claude&limit=20','member');
+    expect(transcript.body).toMatchObject({sessionId:'s2'});
+    expect(transcript.body).not.toHaveProperty('historyTurn');
+    expect(transcript.body).not.toHaveProperty('sessionTurn');
     expect(d.launchScopes).toHaveLength(1);
     d.actions = ['OBSERVE','LAUNCH'];
     expect(await read()).toMatchObject({items:[{id:'s2'}]});
