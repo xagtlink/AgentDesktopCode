@@ -263,7 +263,7 @@ public partial class LinkWindow : UserControl
             var scopes = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
             var disabled = device["controlDisabledEngines"]?.Deserialize<string[]>(LinkProtocol.Json) ?? [];
             var requested = DirectoryAccessRequests.Contains(grant ?? "");
-            var canManage = active && (bool?)device["botWorkspaceSelection"] != true;
+            var canManage = active && !system && (bool?)device["botWorkspaceSelection"] != true;
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -289,8 +289,7 @@ public partial class LinkWindow : UserControl
                 Text = label, ToolTip = label, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            var nameCell = new StackPanel { Orientation = Orientation.Horizontal };
-            nameCell.Children.Add(name);
+            var nameCell = new DockPanel { Margin = new Thickness(0, 0, 8, 0) };
             if (system)
             {
                 nameCell.Children.Add(new Border
@@ -315,6 +314,8 @@ public partial class LinkWindow : UserControl
                     Margin = new Thickness(6, 0, 0, 0),
                 });
             }
+            foreach (UIElement badge in nameCell.Children) DockPanel.SetDock(badge, Dock.Right);
+            nameCell.Children.Add(name);
             var state = new TextBlock
             {
                 Text = active ? (system ? "占用名额" : "已配对")
@@ -330,17 +331,15 @@ public partial class LinkWindow : UserControl
                 {
                     var workspace = new Button
                     {
-                        Content = Ui.PhoneWorkspaces, FontSize = 11, MinHeight = 24,
+                        Content = Ui.PhoneDirectories, FontSize = 11, MinHeight = 24,
                         Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(8, 0, 0, 0),
                         VerticalAlignment = VerticalAlignment.Center,
                     };
-                    AutomationProperties.SetName(workspace, $"{Ui.PhoneWorkspaces} {label}");
-                    workspace.Click += async (_, _) =>
+                    AutomationProperties.SetName(workspace, $"{Ui.PhoneDirectories} {label}");
+                    workspace.Click += (_, _) =>
                     {
-                        if (DirectoryAccessRequests.Contains(grant))
-                            await MainWindow.AcknowledgeDirectoryAsync(grant);
                         if (Window.GetWindow(this) is MainWindow main)
-                            await main.ShowWorkspaceRequestsAsync();
+                            main.OpenPhoneDirectories(grant);
                     };
                     Grid.SetColumn(workspace, 3);
                     grid.Children.Add(workspace);
@@ -404,18 +403,19 @@ public partial class LinkWindow : UserControl
                     Style = (Style)Resources["SecondaryText"],
                 });
             }
+            var engines = scopes.Select(s => s.EngineId).Distinct(StringComparer.Ordinal)
+                .OrderByDescending(id => grant == focusGrant && id == focusPhoneEngine)
+                .ThenBy(id => id, StringComparer.Ordinal).ToArray();
             details.Children.Add(new TextBlock
             {
-                Text = scopes.Length == 0 ? "没有可控工作区" : string.Join(Environment.NewLine,
-                    scopes.OrderByDescending(s => grant == focusGrant && s.EngineId == focusPhoneEngine)
-                        .Select(scope => $"{NativeSessions.Name(scope.EngineId)} · {scope.ProjectId}" +
-                            (disabled.Contains(scope.EngineId) ? " · 控制已关闭" : ""))),
-                Style = (Style)Resources["SecondaryText"],
+                Text = engines.Length == 0 ? "暂无可用 Agent" : string.Join("、",
+                    engines.Select(id => NativeSessions.Name(id) + (disabled.Contains(id) ? "（控制已关闭）" : ""))),
+                Style = (Style)Resources["SecondaryText"], TextWrapping = TextWrapping.Wrap,
             });
             var row = new StackPanel();
             row.Children.Add(grid);
             var focus = focusGrant is not null && focusGrant == grant;
-            row.Children.Add(new Expander { Header = $"手机控制 · {scopes.Count(s => !disabled.Contains(s.EngineId))} 个工作区", Content = details, IsExpanded = focus,
+            row.Children.Add(new Expander { Header = $"可用 Agent · {engines.Count(id => !disabled.Contains(id))} 个", Content = details, IsExpanded = focus,
                 Foreground = (Brush)Resources["LinkText"], Margin = new Thickness(0, 4, 0, 0) });
             DeviceList.Children.Add(new Border
             {
@@ -429,6 +429,11 @@ public partial class LinkWindow : UserControl
                 row.Dispatcher.InvokeAsync(() => row.BringIntoView(), DispatcherPriority.Loaded);
             }
         }
+    }
+
+    private async void BotRequests_Click(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is MainWindow main) await main.ShowBotRequestsAsync();
     }
 
     private async void RevokeAllDevices_Click(object sender, RoutedEventArgs e)

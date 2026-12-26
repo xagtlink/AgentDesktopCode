@@ -9,6 +9,8 @@ namespace AgentLink;
 
 public sealed record LinkRequest(string Operation, string? Id = null, JsonNode? Args = null);
 public sealed record LinkReply(bool Ok, string? Error = null, JsonNode? Data = null);
+public sealed record PhoneDirectory(string Path, bool System, string? Remark, string[] Exclude, bool Legacy);
+public sealed record PhoneDirectoryList(string Device, string Label, PhoneDirectory[] Roots);
 public sealed record LinkStatus(bool Ready, string Message, string Computer, string? Origin, int DeviceCount,
     int PendingCount, string? PersonalHostId, string? StoreId, int? GatewayPid, bool Enabled,
     string? MemberState = null, string? MemberInfo = null, string? DailyOrigin = null,

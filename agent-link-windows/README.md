@@ -6,7 +6,11 @@ Left-click the Agent Link icon in the Windows notification area to restore the m
 
 The main window lists each Agent's own projects or workspaces, with recent sessions available as a separate view. Codex Desktop and Codex CLI use distinct origins in the Codex index. Claude Desktop reads its Code session metadata and Claude Code CLI reads the CLI project headers. Clicking a desktop session uses its native protocol handler. CLI sessions resume by ID in their working directory. Source indexes and the applications' own workspace configuration are read-only.
 
-Under **配置 → 工作区**, the **手机控制** switch grants access to the selected Worker workspace. Discovered Claude Code CLI and Codex CLI directories can start a workspace-specific Worker when switched on. Other sources need an available Worker for that workspace. Upgrades keep existing launch scopes and new workspaces start disabled. Turning a switch off withdraws workspace discovery and launch from paired phones. Individually granted tasks have their own authorization. **高级配置** retains manual Worker registration, executable and provider settings, cloud grants, handoff and schedules.
+Open **配置与连接 → 手机列表 → 可查询目录** for a paired phone. Link manages a separate **Sessions** folder for each phone. With an available Agent and no project selected, new sessions use separate subfolders. Follow-ups stay in their original folder. No custom search folder is required.
+
+Add a parent folder once, optionally name it and exclude subfolders. The phone can browse and search that tree, select a project, and change the working directory for the new session without changing the project's primary workspace. An already launchable Agent can use a listed folder without task control or interaction permissions. A manually entered path outside the list retains the existing authorization checks. Adding a folder does not grant file access or change command approval settings.
+
+Removing a search folder leaves files and saved projects intact. Removing a legacy folder can also revoke legacy workspace grants. Bot requests and scheduling are managed separately. **高级配置** retains manual Worker registration, executable and provider settings, cloud grants, handoff and schedules.
 
 The same **配置** navigation contains paired phones, member devices and sign-in, CC Switch usage, and **MCP 连接**. MCP supports listing, adding and removing servers from Codex and Claude Code CLI configuration and managing local stdio servers in Claude Desktop. The connection test performs an MCP handshake and reads the tools that the endpoint exposes.
 

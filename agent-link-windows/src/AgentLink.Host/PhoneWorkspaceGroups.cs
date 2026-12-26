@@ -123,10 +123,49 @@ internal sealed class PhoneWorkspaceGroups(string root)
             .Any(segment => root.Exclude.Contains(segment, StringComparer.OrdinalIgnoreCase));
 
     internal static bool Permits(Root[] roots, string path, string[] engines) =>
-        roots.Any(root => !root.BrowseOnly && Matches(root, path, engines));
+        roots.Any(root => !root.BrowseOnly && !root.QueryOnly && Matches(root, path, engines));
 
     internal static bool ValidDirectory(Root root, string path, string[] engines) =>
         Matches(root, path, engines);
+
+    // Keep the discovery boundary in sync with device-gateway/phone-directories.ts.
+    // A path typed outside it continues to require the original launch policy.
+    private static readonly HashSet<string> Ignored = new(StringComparer.OrdinalIgnoreCase)
+        { "node_modules", "build", "target", "dist", "deriveddata", "vendor", "__pycache__", "pods" };
+
+    internal static bool Listed(Root[] roots, string path)
+    {
+        if (!ValidLocation(path) || !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal))
+            return false;
+        foreach (var root in roots)
+        {
+            if (root.System || root.BrowseOnly || !Matches(root, path, [])) continue;
+            var relative = Path.GetRelativePath(root.Path, path);
+            if (relative == ".") return true;
+            if (relative.Split(Path.DirectorySeparatorChar).Any(part => part.StartsWith('.') ||
+                part.EndsWith('.') || part.EndsWith(' ') || Ignored.Contains(part) ||
+                part.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))) continue;
+            if (!root.Exclude.Any(value =>
+                {
+                    var item = value.Replace('/', Path.DirectorySeparatorChar);
+                    return relative.Equals(item, StringComparison.OrdinalIgnoreCase) ||
+                        relative.StartsWith(item + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                })) return true;
+        }
+        return false;
+    }
+
+    internal static string[] Exclusions(string? value) =>
+        (value ?? "").Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    internal static Root NewQueryRoot(string path, string? remark, string? exclude, Root[] roots)
+    {
+        var full = Directories([path]).Single();
+        if (!TrySafeProject(full, out _) || roots.Any(root => Overlaps(root.Path, full)))
+            throw new IOException("请选择独立的项目目录，不能选择系统目录、个人主目录或重叠目录。");
+        return new(full, [], false, false, Exclusions(exclude), Remark: remark, QueryOnly: true);
+    }
 
     internal static string ItemText(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
@@ -159,19 +198,21 @@ internal sealed class PhoneWorkspaceGroups(string root)
         return required.All(actions.Contains);
     }
 
-    internal static HashSet<string> RemoteEngines(JsonObject device, IReadOnlySet<string> restricted)
+    internal static HashSet<string> RemoteEngines(JsonObject device, IReadOnlySet<string> restricted,
+        bool listed = false, string? defaultProject = null)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         if ((string?)device["state"] != "ACTIVE" || (bool?)device["grantActive"] != true ||
             (bool?)device["botWorkspaceSelection"] == true ||
-            !HasActions(device, "LAUNCH", "CONTROL", "INTERACT")) return result;
+            !HasActions(device, "LAUNCH") || (!listed && !HasActions(device, "CONTROL", "INTERACT"))) return result;
         if (device["launchScopes"] is JsonArray scopes)
         {
             foreach (var scope in scopes.OfType<JsonObject>())
             {
                 var engine = ItemText(scope["engineId"]);
                 var project = ItemText(scope["projectId"]);
-                if (engine.Length == 0 || project.Length == 0 || restricted.Contains(project)) continue;
+                if (engine.Length == 0 || project.Length == 0 ||
+                    (restricted.Contains(project) && !(listed && project == defaultProject))) continue;
                 result.Add(engine);
             }
         }
@@ -184,6 +225,27 @@ internal sealed class PhoneWorkspaceGroups(string root)
     {
         var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(engine + "\0" + path));
         return "workspace-" + Convert.ToHexStringLower(hash)[..10];
+    }
+
+    internal static string DefaultName(string device)
+    {
+        // Keep existing directories and Worker project IDs stable across upgrades.
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(device)))[..20];
+        return "Sessions-" + key;
+    }
+
+    internal static string[] DefaultEngines(JsonObject phone, string path, IReadOnlyList<ManagedAgent> agents,
+        bool linkEnabled, Func<string, bool> canSeed, Func<string, bool> available)
+    {
+        var active = agents.Where(a => a.Enabled && ManagedAgents.IsDelegatedEngine(a.Engine)).Select(a => a.Engine);
+        // Pairing with no existing public workspace has no LAUNCH yet. Only bootstrap
+        // an interactive phone's private folder, never a recently opened project.
+        if (linkEnabled && ((bool?)phone["ownerPhone"] == true || HasActions(phone, "CONTROL", "INTERACT")))
+            active = active.Concat(new[] { "codex", "claude" }.Where(canSeed));
+        var disabled = agents.Where(a => !a.Enabled && string.Equals(Path.TrimEndingDirectorySeparator(a.Project),
+            path, StringComparison.OrdinalIgnoreCase)).Select(a => a.Engine);
+        return active.Except(disabled).Except(OptionalStrings(phone["controlDisabledEngines"]))
+            .Where(available).Order(StringComparer.Ordinal).ToArray();
     }
 
     private static bool Overlaps(string first, string second) =>
@@ -238,9 +300,14 @@ internal sealed class PhoneWorkspaceGroups(string root)
     internal IReadOnlySet<string> Restricted => Current.Restricted.ToHashSet(StringComparer.Ordinal);
     internal IEnumerable<LaunchScope> Scopes(string device) =>
         Groups.Where(g => g.Device == device && !g.IsOrganize).SelectMany(g => g.Grants);
-    internal IReadOnlySet<string> PreparedProjectIds(string device) =>
-        Groups.Where(g => g.Device == device && g.IsOrganize && g.Delegated)
-            .SelectMany(g => g.Ids()).ToHashSet(StringComparer.Ordinal);
+    internal IReadOnlySet<string> PreparedProjectIds(string device, JsonObject phone)
+    {
+        // A shared running Worker must not keep a different phone's revoked scope alive.
+        var permitted = RemoteEngines(phone, Restricted, listed: true, defaultProject: DefaultName(device));
+        return Groups.Where(g => g.Device == device && g.IsOrganize && g.Delegated)
+            .SelectMany(g => g.Registered()).Where(pair => permitted.Contains(pair.Engine))
+            .Select(pair => WorkspaceId(pair.Engine, pair.Path)).ToHashSet(StringComparer.Ordinal);
+    }
 
     internal void Save(Group[] groups, IEnumerable<string>? reserve = null)
     {
@@ -305,6 +372,19 @@ internal sealed partial class LinkHost
     private readonly Dictionary<string,HistoryCheck> historyChecks = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Device,string Group),(string RequestId,HashSet<string> Ids,DateTimeOffset Expires)> organizeWaits = new();
     private volatile string[] directoryRequests = [];
+    private async Task<LinkReply> PhoneDirectoriesAsync(string? id, CancellationToken cancellation)
+    {
+        if (string.IsNullOrEmpty(id)) return new(false, "请选择手机。");
+        var devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
+        var device = devices?.OfType<JsonObject>().FirstOrDefault(d => CanManageDirectories(d, id));
+        if (device is null) return new(false, "这部手机未配对或配对已失效。");
+        var roots = phoneGroups.Policies.GetValueOrDefault(id, []);
+        var list = new PhoneDirectoryList(id, (string?)device["label"] ?? "手机",
+            roots.Select(r => new PhoneDirectory(r.Path, r.System, r.Remark, r.Exclude,
+                !r.System && !r.QueryOnly)).ToArray());
+        return new(true, Data: JsonSerializer.SerializeToNode(list, LinkProtocol.Json));
+    }
+
     private async Task<LinkReply> SetPhoneDirectoryAsync(LinkRequest request, CancellationToken cancellation)
     {
         if (request.Id is not { Length: > 0 } device || request.Args is not JsonObject args)
@@ -312,12 +392,29 @@ internal sealed partial class LinkHost
         var devices = await OwnerAsync(HttpMethod.Get,"devices",null,cancellation) as JsonArray;
         if (devices == null || !devices.OfType<JsonObject>().Any(d => CanManageDirectories(d, device)))
             return new(false,"设备未获授权");
+        return UpdatePhoneDirectory(phoneGroups, device, args);
+    }
+
+    internal static LinkReply UpdatePhoneDirectory(PhoneWorkspaceGroups phoneGroups, string device, JsonObject args)
+    {
         var policies = phoneGroups.Policies;
         var roots = policies.GetValueOrDefault(device,[]);
         var path = (string?)args["path"] ?? "";
         var remark = ((string?)args["remark"])?.Trim();
         if (remark?.Length > 60) return new(false,"备注最多 60 个字符");
         if (string.IsNullOrEmpty(remark)) remark = null;
+        var existing = roots.FirstOrDefault(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
+        if (existing?.System == true) return new(false, "默认工作区由系统管理。");
+        if ((bool?)args["edit"] == true)
+        {
+            if (existing is null) return new(false, "目录已移除，请刷新。");
+            // Old grants keep their execution policy until the owner explicitly removes them.
+            var updated = existing with { Remark = remark,
+                Exclude = existing.QueryOnly ? PhoneWorkspaceGroups.Exclusions((string?)args["exclude"]) : existing.Exclude };
+            policies[device] = roots.Select(r => r == existing ? updated : r).ToArray();
+            phoneGroups.SaveRoots(policies);
+            return new(true);
+        }
         if ((bool?)args["rename"] == true)
         {
             if (!roots.Any(r => r.Path == path)) return new(false,"目录已失效");
@@ -327,47 +424,52 @@ internal sealed partial class LinkHost
         }
         if ((bool?)args["remove"] == true)
         {
-            if (roots.Any(r => r.Path == path && r.System)) return new(false,"不能移除默认工作区");
-            var remaining = roots.Where(r=>r.Path!=path).ToArray();
+            if (existing is null) return new(false, "目录已移除，请刷新。");
+            var remaining = roots.Where(r=>r!=existing).ToArray();
             policies[device] = remaining;
             phoneGroups.SaveRoots(policies);
-            phoneGroups.Save(phoneGroups.Groups.Where(g=>g.Device!=device || !g.Delegated || g.IsOrganize ||
-                g.Paths.All(p=>PhoneWorkspaceGroups.Permits(remaining,p,g.Engines))).ToArray());
+            if (!existing.QueryOnly)
+                phoneGroups.Save(phoneGroups.Groups.Where(g=>g.Device!=device || !g.Delegated || g.IsOrganize ||
+                    g.Paths.All(p=>PhoneWorkspaceGroups.Permits(remaining,p,g.Engines))).ToArray());
             return new(true);
         }
+        if ((bool?)args["queryOnly"] == true)
+        {
+            var queryRoot = PhoneWorkspaceGroups.NewQueryRoot(path, remark, (string?)args["exclude"], roots);
+            policies[device] = [..roots, queryRoot];
+            phoneGroups.SaveRoots(policies);
+            return new(true);
+        }
+        // Compatibility for old Link clients that explicitly registered engines per directory.
         path = PhoneWorkspaceGroups.Directories([path]).Single();
         var browseOnly = (bool?)args["browseOnly"]==true;
-        var queryOnly = (bool?)args["queryOnly"]==true;
         var engines = args["engines"]?.Deserialize<string[]>() ?? [];
-        if (queryOnly) engines = [];
         if (path.Length <= 3 || path.Equals(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),StringComparison.OrdinalIgnoreCase)
-            || ((!browseOnly && !queryOnly) && engines.Length==0) || engines.Any(e=>!ManagedAgents.IsDelegatedEngine(e))
+            || (!browseOnly && engines.Length==0) || engines.Any(e=>!ManagedAgents.IsDelegatedEngine(e))
             || engines.Distinct(StringComparer.Ordinal).Count()!=engines.Length
             || roots.Any(r=> (r.Path+"\\").StartsWith(path+"\\",StringComparison.OrdinalIgnoreCase) ||
                 (path+"\\").StartsWith(r.Path+"\\",StringComparison.OrdinalIgnoreCase))) return new(false,"请检查目录和 Agent");
-        var root = new PhoneWorkspaceGroups.Root(path,engines,(bool?)args["create"]==true && !browseOnly && !queryOnly,false,
+        var root = new PhoneWorkspaceGroups.Root(path,engines,(bool?)args["create"]==true && !browseOnly,false,
             ((string?)args["exclude"]??"").Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries),
-            browseOnly, remark, queryOnly);
+            browseOnly, remark);
         if (!PhoneWorkspaceGroups.ValidDirectory(root,path,engines)) return new(false,"目录不可用");
         policies[device] = [..roots,root];
         phoneGroups.SaveRoots(policies);
         return new(true);
     }
 
-    private void EnsureDefaultDirectory(string device, JsonArray devices)
+    private void EnsureDefaultDirectory(string device, JsonObject phone, JsonArray devices)
     {
         var policies = phoneGroups.Policies;
         var roots = policies.GetValueOrDefault(device, []);
-        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(device)))[..20];
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!Path.IsPathFullyQualified(home)) return;
         var parent = Directory.CreateDirectory(Path.Combine(home, "XAGT"));
         if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
         // Windows project IDs use the final path component, so it must be unique per phone.
-        var path = Directory.CreateDirectory(Path.Combine(parent.FullName, "Sessions-" + key)).FullName;
-        var engines = managed.List().Where(a => a.Enabled).Select(a => a.Engine)
-            .Where(ManagedAgents.IsDelegatedEngine).Where(managed.IsEngineAvailable)
-            .Distinct().Order().ToArray();
+        var path = Directory.CreateDirectory(Path.Combine(parent.FullName, PhoneWorkspaceGroups.DefaultName(device))).FullName;
+        var engines = PhoneWorkspaceGroups.DefaultEngines(phone, path, managed.List(), enabled,
+            managed.CanSeedPhoneCli, managed.IsEngineAvailable);
         var prior = roots.FirstOrDefault(r => r.System);
         var root = new PhoneWorkspaceGroups.Root(path, engines, true, true, [], Remark: prior?.Remark);
         if (!PhoneWorkspaceGroups.Permits([root],path,engines)) return;
@@ -458,7 +560,7 @@ internal sealed partial class LinkHost
         {
             if ((string?)d["state"] != "ACTIVE" || (bool?)d["grantActive"] != true ||
                 (bool?)d["botWorkspaceSelection"] == true || (string?)d["deviceGrantId"] is not { Length: > 0 } device) continue;
-            try { EnsureDefaultDirectory(device, devices); }
+            try { EnsureDefaultDirectory(device, d, devices); }
             catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException)
             { Console.Error.WriteLine("无法配置默认工作区：" + e.GetType().Name); }
         }
@@ -529,12 +631,14 @@ internal sealed partial class LinkHost
                 StringComparison.OrdinalIgnoreCase);
         foreach (var device in devices.OfType<JsonObject>())
         {
-            if ((string?)device["state"] != "ACTIVE" || (bool?)device["grantActive"] != true ||
-                (bool?)device["botWorkspaceSelection"] == true ||
-                (string?)device["deviceGrantId"] is not { Length: > 0 } deviceId ||
-                !PhoneWorkspaceGroups.HasActions(device, "LAUNCH", "CONTROL", "INTERACT")) continue;
-            var disabled = PhoneWorkspaceGroups.OptionalStrings(device["controlDisabledEngines"])
-                .ToHashSet(StringComparer.Ordinal);
+            if ((string?)device["deviceGrantId"] is not { Length: > 0 } deviceId) continue;
+            var primary = phoneGroups.Groups.FirstOrDefault(g => g.Device == deviceId &&
+                g.GroupId == "dir:system-default")?.Paths.FirstOrDefault();
+            // Only consume previously prepared pairs. Removing a search root does
+            // not delete projects or grant the right to prepare another path.
+            var permitted = PhoneWorkspaceGroups.RemoteEngines(device, restricted, listed: true,
+                defaultProject: primary is null ? null : ManagedAgents.ProjectId(primary));
+            if (permitted.Count == 0) continue;
             foreach (var group in phoneGroups.Groups.Where(g => g.Device == deviceId && g.IsOrganize && g.Delegated))
             {
                 foreach (var path in group.Paths)
@@ -543,31 +647,22 @@ internal sealed partial class LinkHost
                     if (engines.Length == 0 || !PhoneWorkspaceGroups.TrySafeProject(path, out _)) continue;
                     foreach (var engine in engines.Distinct(StringComparer.Ordinal))
                     {
-                        if (!ManagedAgents.IsDelegatedEngine(engine) || disabled.Contains(engine)) continue;
+                        if (!ManagedAgents.IsDelegatedEngine(engine) || !permitted.Contains(engine)) continue;
                         var id = PhoneWorkspaceGroups.WorkspaceId(engine, path);
                         if (!restricted.Contains(id) || routes.ContainsKey(id) || routes.Count >= 64) continue;
-                        var launchesEngine = false;
-                        if (device["launchScopes"] is JsonArray scopes)
-                        {
-                            foreach (var scope in scopes.OfType<JsonObject>())
-                            {
-                                if (PhoneWorkspaceGroups.ItemText(scope["engineId"]) != engine) continue;
-                                var project = PhoneWorkspaceGroups.ItemText(scope["projectId"]);
-                                if (project.Length > 0 && !restricted.Contains(project)) { launchesEngine = true; break; }
-                            }
-                        }
-                        if (!launchesEngine) continue;
                         var seed = registrations.Where(row => row.Enabled &&
                                 row.Engine.Equals(engine, StringComparison.OrdinalIgnoreCase) &&
-                                !restricted.Contains(ManagedAgents.WorkspaceProjectId(row.Engine, row.Project)) &&
-                                !restricted.Contains(ManagedAgents.ProjectId(row.Project)))
+                                ((primary is not null && SamePath(row.Project, primary)) ||
+                                 (!restricted.Contains(ManagedAgents.WorkspaceProjectId(row.Engine, row.Project)) &&
+                                  !restricted.Contains(ManagedAgents.ProjectId(row.Project)))))
                             .OrderByDescending(row => SamePath(row.Project, path))
+                            .ThenByDescending(row => primary is not null && SamePath(row.Project, primary))
                             .FirstOrDefault();
                         if (seed is null) continue;
                         var key = ManagedAgents.WorkspaceRouteKey(engine, path);
                         if (registrations.Any(row => row.Key == key)) continue;
                         routes[id] = new(key, engine, path, id, seed.Executable, seed.Model,
-                            seed.SkipPermissions, seed.Provider);
+                            SamePath(seed.Project, path) && seed.SkipPermissions, seed.Provider);
                     }
                 }
             }
@@ -578,6 +673,7 @@ internal sealed partial class LinkHost
     private async Task PublishPhoneGroupsAsync(JsonArray? devices, CancellationToken cancellation)
     {
         var restricted = phoneGroups.Restricted;
+        var policies = phoneGroups.Policies;
         var agents = managed.List();
         var enabledAgents = agents.Where(a => a.Enabled && ManagedAgents.IsDelegatedEngine(a.Engine)).ToArray();
         var activeEngines = enabledAgents.Select(a => a.Engine).ToHashSet(StringComparer.Ordinal);
@@ -594,6 +690,10 @@ internal sealed partial class LinkHost
             var grantedIds = granted.Select(scope => scope.ProjectId).ToHashSet(StringComparer.Ordinal);
             var permitted = PhoneWorkspaceGroups.RemoteEngines(device, restricted);
             permitted.IntersectWith(activeEngines);
+            var roots = policies.GetValueOrDefault(deviceId, []);
+            var listed = PhoneWorkspaceGroups.RemoteEngines(device, restricted, listed: true,
+                defaultProject: PhoneWorkspaceGroups.DefaultName(deviceId));
+            listed.IntersectWith(activeEngines);
             var deviceGroups = groups.Where(g => g.Device == deviceId).ToArray();
             var rows = new List<Dictionary<string,object?>>();
             foreach (var group in deviceGroups)
@@ -604,7 +704,8 @@ internal sealed partial class LinkHost
                     var ids = group.Ids();
                     var availableByPath = new Dictionary<string,string[]>(StringComparer.Ordinal);
                     foreach (var path in group.Paths)
-                        availableByPath[path] = permitted.Order(StringComparer.Ordinal).ToArray();
+                        availableByPath[path] = (PhoneWorkspaceGroups.Listed(roots, path) ? listed : permitted)
+                            .Order(StringComparer.Ordinal).ToArray();
                     var targets = group.Registered()
                         .OrderBy(pair => pair.Path, StringComparer.Ordinal)
                         .ThenBy(pair => pair.Engine, StringComparer.Ordinal)
@@ -916,7 +1017,9 @@ internal sealed partial class LinkHost
                 var enabledEngines = managed.List().Where(a => a.Enabled).Select(a => a.Engine)
                     .ToHashSet(StringComparer.Ordinal);
                 var deviceObj = devices.OfType<JsonObject>().First(d => (string?)d["deviceGrantId"] == device);
-                var permitted = PhoneWorkspaceGroups.RemoteEngines(deviceObj, restricted);
+                var listed = PhoneWorkspaceGroups.Listed(phoneGroups.Policies.GetValueOrDefault(device, []), path);
+                var permitted = PhoneWorkspaceGroups.RemoteEngines(deviceObj, restricted, listed,
+                    PhoneWorkspaceGroups.DefaultName(device));
                 permitted.IntersectWith(enabledEngines);
                 if (!permitted.Contains(engine)) return new(false, "此 Agent 未获得授权");
                 if (!ValidExecutionRoute(engine, path))

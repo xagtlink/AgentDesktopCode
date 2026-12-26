@@ -546,7 +546,7 @@ internal sealed partial class LinkHost : IDisposable
         var dynamicByDevice = new Dictionary<string,IReadOnlySet<string>>(StringComparer.Ordinal);
         foreach (var device in devices?.OfType<JsonObject>() ?? [])
             if ((string?)device["deviceGrantId"] is { Length: > 0 } deviceId)
-                dynamicByDevice[deviceId] = phoneGroups.PreparedProjectIds(deviceId);
+                dynamicByDevice[deviceId] = phoneGroups.PreparedProjectIds(deviceId, device);
         IEnumerable<LaunchScope> PrivateScopes(string device) =>
             phoneGroups.Scopes(device).Concat(available.Where(scope =>
                 dynamicByDevice.GetValueOrDefault(device)?.Contains(scope.ProjectId) == true));
@@ -1032,6 +1032,8 @@ internal sealed partial class LinkHost : IDisposable
             {
                 case "setPhoneDirectory":
                     return await SetPhoneDirectoryAsync(request, cancellation);
+                case "phoneDirectories":
+                    return await PhoneDirectoriesAsync(request.Id, cancellation);
                 case "phoneWorkspaceRequests":
                     return await PhoneRequestsAsync(cancellation);
                 case "decidePhoneWorkspace":

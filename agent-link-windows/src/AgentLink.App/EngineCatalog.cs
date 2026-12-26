@@ -159,33 +159,6 @@ internal static class EngineCatalog
         return Order(ids, hidePi: false);
     }
 
-    internal static IReadOnlyList<string> DirectoryEngines(IEnumerable<ManagedAgent>? managed = null) =>
-        ActivePhoneEngines(managed);
-
-    internal static IReadOnlyList<string> PhoneEngines(IEnumerable<ManagedAgent>? managed = null) =>
-        ActivePhoneEngines(managed);
-
-    private static IReadOnlyList<string> ActivePhoneEngines(IEnumerable<ManagedAgent>? managed)
-    {
-        var active = (managed ?? []).Where(item => item.Enabled).Select(item => item.Engine)
-            .Distinct(StringComparer.Ordinal).ToList();
-        string[] builtIn = ["codex", "claude", "codex-desktop", "claude-desktop", "grok"];
-        var ids = builtIn.Where(active.Contains).ToList();
-        ids.AddRange(active.Where(IsAcp).Order(StringComparer.Ordinal));
-        return Order(ids);
-    }
-
-    internal static bool CanStartPhone(string engine, IEnumerable<ManagedAgent> managed)
-    {
-        if (engine is "codex" or "claude" or "opencode") return true;
-        if (IsAcp(engine))
-            return candidates.Any(item => item.Id == engine && item.Available) ||
-                managed.Any(item => item.Enabled && item.Engine == engine);
-        if (engine is "codex-desktop" or "claude-desktop" or "grok")
-            return managed.Any(item => item.Enabled && item.Engine == engine);
-        return false;
-    }
-
     private static IReadOnlyList<string> Order(IEnumerable<string> source, bool hidePi = true)
     {
         var distinct = source.Where(id => !string.IsNullOrWhiteSpace(id))

@@ -108,7 +108,7 @@ internal static class Program
                     Action: "newSession", Id: engine, Badge: engine)).ToArray()),
             new(TrayMenuEntryKind.Item, Ui.OpenMainWindow, Action: "openMain", Icon: "open"),
             new(TrayMenuEntryKind.Submenu, Ui.SettingsConnections, Icon: "settings", Children:
-                new[] { "工作区", "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台" }
+                new[] { "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台" }
                 .Select(page => new TrayMenuEntry(TrayMenuEntryKind.Item, Ui.PageLabel(page), Action: "openPage", Id: page))
                 .Concat(StartupEntry.UpdatesAvailable
                     ? [new(TrayMenuEntryKind.Item, Ui.CheckUpdates, Action: "linkUpdate")]
