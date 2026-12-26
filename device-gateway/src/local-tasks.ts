@@ -3,6 +3,7 @@ import {checkDirectories} from './workspace-selection.js';
 import { workspacePhone, privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 /**
  * LocalTaskAccess — faithful port of Java `PersonalLocalTaskAccess`
  * (agent-code-runtime application/personalaccess/PersonalLocalTaskAccess.java).
@@ -982,7 +983,8 @@ export class LocalTaskAccess {
     if (!query || query.length > 6144) fail('INVALID_REQUEST', 400);
     const params = new URLSearchParams(query);
     const sources = params.getAll('s');
-    if (!sources.length || sources.length > 10 || sources.length !== params.size ||
+    const packed = params.get('pack') === 'deflate';
+    if (!sources.length || sources.length > (packed ? 20 : 10) || sources.length + Number(packed) !== params.size ||
         new Set(sources).size !== sources.length) fail('INVALID_REQUEST', 400);
     const requests = sources.map(source => {
       // A store alone selects questions, a trailing comma means all engines.
@@ -1027,7 +1029,19 @@ export class LocalTaskAccess {
       item.status = 413;
       item.code = 'READ_SEPARATELY';
     }
-    return {status:200, body:{schemaVersion:'history-pages/1',items}};
+    const body = {schemaVersion:'history-pages/1',items};
+    // Opt in per request. Compress only the bounded, authorized history
+    // projection, never request headers, credentials or the host envelope.
+    if (packed) {
+      const bytes = Buffer.from(JSON.stringify(body));
+      if (bytes.length >= 1024 && bytes.length <= 256_000) {
+        const data = deflateRawSync(bytes,{level:3}).toString('base64');
+        if (data.length + 96 < bytes.length) {
+          return {status:200,body:{schemaVersion:'history-deflate/1',size:bytes.length,data}};
+        }
+      }
+    }
+    return {status:200,body};
   }
 
   // ---- remote() — the single path dispatcher -----------------------------------------

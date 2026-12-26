@@ -748,7 +748,10 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (capabilities.handoff && (ctx.nativeLocalHandoffs || capabilities.handoffAcsImport))
       capabilities.handoffTargetSealing = true;
     capabilities.screen = ctx.config.screenUrl !== undefined;
-    if (ctx.localTasks) capabilities.historyPages = true;
+    if (ctx.localTasks) {
+      capabilities.historyPages = true;
+      capabilities.historyDeflate = true;
+    }
     if (device.ownerPhone) capabilities.ownerPhone = true;
     if (capabilities.screen) {
       capabilities.screenInput = canUseScreen;
