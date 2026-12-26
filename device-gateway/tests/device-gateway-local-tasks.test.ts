@@ -1,3 +1,4 @@
+import { workspaceOwner } from '../src/workspace-groups.js';
 import { createClientAccess } from "../src/client-access";
 /**
  * LocalTaskAccess.remote() + LocalTransport conformance against a fake
@@ -176,7 +177,9 @@ class Fixture {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
       const project = params.get('projectId');
-      send(200, { schemaVersion: 'worker-local-history/2', items: params.get('q') === 'pointerTest' ?
+      send(200, { schemaVersion: 'worker-local-history/2', items: params.get('memberHistory') === '1' ?
+        [{engine:'claude',id:'s2',source:'phone',originDeviceLabel:'spoof',taskId:'foreign',
+          historyOrigin:{store:'original',project:'old',task:'one'}}] : params.get('q') === 'pointerTest' ?
         [{engine:'codex-desktop',id:'s',directoryPointer:'spoof'}] : params.get('q') === 'originTest' ?
         [{engine:'claude',id:'s',source:'phone',originTaskId:'native-first',taskId:'native-latest'}] : [], pages: [{ engine: 'devin', cursor: 'next-page' }],
         ...(project ? { projectId: project } : {}),
@@ -596,7 +599,7 @@ function harness(binding?: ConstructorParameters<typeof LocalTaskAccess>[3], con
   };
   const transport = new LocalTransport(registry, (ref) => (ref === 'tok1' ? TOKEN : undefined));
   const access = new LocalTaskAccess(auth, transport, store, binding, undefined, cloudCheckout);
-  return { devices, store, transport, access };
+  return { devices, store, transport, access, auth };
 }
 
 const remote = (
@@ -792,6 +795,55 @@ describe('LocalTaskAccess catalog', () => {
 // ---- session history + session questions -------------------------------------
 
 describe('LocalTaskAccess session history', () => {
+  it('recovers a legacy private session from the exact task grant but never from a folder alone', async () => {
+    const { access, devices, store, auth } = harness();
+    const scope = {backendStoreId:'original',projectId:'old',engineId:'claude'};
+    const d = devices.get('dev1')!;
+    d.actions = ['OBSERVE','LAUNCH'];
+    d.launchScopes = [{...scope,backendStoreId:STORE,projectId:'p1'}];
+    const group = (projectId:string) => [{group:'system-default',targets:[{engineId:'claude',projectId}]}];
+    workspaceOwner(auth,{catalogs:{dev1:group('p1'),dev2:group('old')}});
+    const origin = {...makeDevice(),id:'dev2',label:'First',launchScopes:[scope]};
+    store.put('device','dev2',origin);
+    access.attestHistory('dev1','member');
+    access.attestHistory('dev2','member');
+    const read = async () => (await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history',
+      null,null,'projectId=p1&engine=claude&limit=20&q=originTest','member')).body;
+    expect(await read()).toMatchObject({items:[]});
+    store.put('device','dev2',{...origin,resources:[{kind:'WORKER_LOCAL',backendStoreId:'original',taskId:'one'}]});
+    expect(await read()).toMatchObject({items:[{id:'s2',originDeviceLabel:'First'}]});
+  });
+
+  it('shares observed phone history across directories only for attested owners, without a task grant', async () => {
+    const { access, devices, store, auth } = harness();
+    const d = devices.get('dev1')!;
+    d.actions = ['OBSERVE','LAUNCH','CONTROL','INTERACT'];
+    d.launchScopes = [{backendStoreId:STORE,projectId:'p1',engineId:'claude'}];
+    workspaceOwner(auth,{catalogs:{
+      dev1:[{group:'system-default',targets:[{engineId:'claude',projectId:'p1'}]}],
+      dev2:[{group:'work',name:'Example',targets:[{engineId:'claude',projectId:'old',workspaceName:'Folder'}]}],
+    }});
+    store.put('device','dev2',{label:'Original'});
+    store.put('local-launch','one',{backendStoreId:'original',projectId:'old',engineId:'claude',
+      deviceId:'dev2',taskId:'one',operation:'LAUNCH',state:'OBSERVED'});
+    const read = async () => (await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history',
+      null,null,'projectId=p1&engine=claude&limit=20&q=originTest','member')).body;
+    access.attestHistory('dev1','member');
+    access.attestHistory('other','another');
+    expect(await read()).toMatchObject({items:[]});
+    access.attestHistory('dev2','member');
+    expect(await read()).toMatchObject({items:[{id:'s2',memberHistory:true,originDeviceLabel:'Original',
+      originProjectName:'Example',originWorkspaceName:'Folder'}]});
+    expect(JSON.stringify(await read())).not.toContain('foreign');
+    expect(d.launchScopes).toHaveLength(1);
+    d.actions = ['OBSERVE','LAUNCH'];
+    expect(await read()).toMatchObject({items:[{id:'s2'}]});
+    access.attestHistory('dev1','another');
+    expect(access.historyAttested('dev1','another')).toBe(false);
+    d.engineControlBlocks = [{engineId:'claude',backendStoreIds:[STORE]}];
+    expect(JSON.stringify(await read())).not.toContain('s2');
+  });
+
   it('shows the originating phone after another phone resumes, subject to current workspace access', async () => {
     const { access, devices, store } = harness();
     const scope = {backendStoreId:STORE,projectId:'p1',engineId:'claude'};
