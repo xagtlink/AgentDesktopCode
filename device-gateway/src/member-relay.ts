@@ -234,15 +234,15 @@ export class MemberRelay {
   }
 
   /** The caller can only name an existing authenticated lane, never a URL. */
-  async probeNode(nodeId: string): Promise<number | null> {
+  async probeNode(nodeId: string): Promise<number | null | undefined> {
     const relay = this.active;
-    if (!relay || relay.abort.signal.aborted || !nodeId) return null;
+    if (!relay || relay.abort.signal.aborted || !nodeId) return;
     const lane = () => relay.connectedNodeId === nodeId ? relay.probe
       : relay.parallel.get(nodeId)?.connected ? relay.parallel.get(nodeId)?.probe : undefined;
     const probe = lane();
-    if (!probe) return null;
+    if (!probe) return;
     const ms = await probe();
-    return relay === this.active && !relay.abort.signal.aborted && lane() === probe ? ms : null;
+    return relay === this.active && !relay.abort.signal.aborted && lane() === probe ? ms : undefined;
   }
 
   async measure(): Promise<Json> {

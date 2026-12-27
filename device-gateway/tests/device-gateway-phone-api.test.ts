@@ -626,6 +626,26 @@ describe('host + inbox + local-tasks', () => {
     expect(changed).toMatchObject({ status: 409 });
   });
 
+  it('only measures the requested authenticated relay lane and omits absent lanes', async () => {
+    const ctx = fakeCtx();
+    const calls: string[] = [];
+    ctx.memberRelay = {
+      async probeNode(id: string) {
+        calls.push(id);
+        return id === 'node-1' ? 153 : undefined;
+      },
+    } as NonNullable<typeof ctx.memberRelay>;
+    const read = (rawQuery: string | null, relayIngress = true) =>
+      handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed({ rawQuery, relayIngress })));
+    expect((await read(null)).body).not.toHaveProperty('relayMeasurement');
+    expect((await read('measureRelay=node-1', false)).body).not.toHaveProperty('relayMeasurement');
+    expect((await read('measureRelay=https%3A%2F%2Fexample.org')).status).toBe(400);
+    expect(calls).toEqual([]);
+    expect((await read('measureRelay=node-1')).body).toHaveProperty('relayMeasurement', { nodeId: 'node-1', latencyMs: 153 });
+    expect((await read('measureRelay=missing')).body).not.toHaveProperty('relayMeasurement');
+    expect(calls).toEqual(['node-1', 'missing']);
+  });
+
   it('GET /personal/v1/host merges capabilities per Java', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));

@@ -695,7 +695,8 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (req.relayIngress && ctx.memberRelay && req.rawQuery?.startsWith('measureRelay=')) {
       const nodeId = boundedQuery(req, ['measureRelay']).get('measureRelay') ?? '';
       if (!/^[a-zA-Z0-9._-]{1,128}$/.test(nodeId)) fail('INVALID_REQUEST', 400);
-      view.relayMeasurement = { nodeId, latencyMs: await ctx.memberRelay.probeNode(nodeId) };
+      const latencyMs = await ctx.memberRelay.probeNode(nodeId);
+      if (latencyMs !== undefined) view.relayMeasurement = { nodeId, latencyMs };
     }
     if (ctx.updatePreparation?.preparing) view.maintenance = 'INSTALLING_UPDATE';
     view.commercial = {required:ctx.config.allowUnlicensedDevelopment !== true && ctx.config.localCliOnly !== true,
