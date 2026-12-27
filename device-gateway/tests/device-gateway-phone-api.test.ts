@@ -662,6 +662,25 @@ describe('host + inbox + local-tasks', () => {
     });
   });
 
+  it('advertises the member workspace catalog only while a launch-capable phone has a linked host', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    let linked = false;
+    ctx.cloudLaunchWorkspaces = {
+      available: () => linked,
+      directory: async () => ({}), propose: async () => ({}), proposal: async () => ({}),
+      proposals: async () => ({}), resolve: async () => ({}),
+    };
+    const caps = async () => {
+      const result = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
+      return (result.body as JsonObject).capabilities;
+    };
+    expect(await caps()).toMatchObject({ launch: true, launchWorkspaces: false });
+    linked = true;
+    expect(await caps()).toMatchObject({ launchWorkspaces: true });
+    ctx.device.actions = ['OBSERVE'];
+    expect(await caps()).toMatchObject({ launchWorkspaces: false });
+  });
+
   it('GET /personal/v1/host without POLICY/LAUNCH → merged flags false', async () => {
     const ctx = fakeCtx();
     ctx.device.actions = ['OBSERVE'];

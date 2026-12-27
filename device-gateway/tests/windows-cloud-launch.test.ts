@@ -54,6 +54,7 @@ it('uses the Windows grant file through the local owner route and fences a stale
     const original = await (await fetch(path, { headers })).json() as Record<string, unknown>;
     expect(original).toMatchObject({ revision: 4, launchScopes: [project],
       targets: [{ backendId: 'store', projectId: 'project', engineId: 'pi' }] });
+    expect(launch.hasWorkspaceSession()).toBe(true);
     expect(await launch.workspaceDirectory()).toMatchObject({
       instanceId: 'instance', scope: original.scope, grant: { launchScopes: [project] },
     });
@@ -86,6 +87,7 @@ it('uses the Windows grant file through the local owner route and fences a stale
     rmSync(session);
     writeSession('member');
     const signingOut = await fetch(path, { headers });
+    expect(launch.hasWorkspaceSession()).toBe(false);
     expect(signingOut.status).toBe(409);
     expect(await signingOut.json()).toMatchObject({ code: 'CLOUD_SESSION_REQUIRED' });
     expect(await (await put(update)).json()).toMatchObject({ code: 'CLOUD_SESSION_REQUIRED' });

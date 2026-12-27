@@ -764,7 +764,9 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
       capabilities.screenInput = canUseScreen;
       capabilities.screenAwake = canUseScreen;
     }
-    capabilities.launchWorkspaces = ctx.cloudLaunchWorkspaces !== undefined && actions.has('LAUNCH');
+    // Local pairing works without a member session. Only advertise the
+    // cloud catalog when its directory endpoint has a session to read.
+    capabilities.launchWorkspaces = actions.has('LAUNCH') && ctx.cloudLaunchWorkspaces?.available() === true;
     return { status: 200, body: view };
   }
 
