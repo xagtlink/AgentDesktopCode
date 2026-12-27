@@ -539,6 +539,60 @@ export class LocalTaskAccess {
 
   // The phone supplies identifiers only. Resolve the working directory from
   // a live, authorized worker, never from user text or a stale directory list.
+  // The phone supplies identifiers only. Read the excerpt from the authorized source,
+  // and launch it on the target's normal task channel with fresh approval state.
+  private async branchExcerpt(token: string, device: Device, source: Json): Promise<string> {
+    const backend = text(source, 'backendStoreId');
+    id(backend);
+    if (source.parentQuestionId !== undefined) id(text(source, 'parentQuestionId'));
+    if (source.taskId !== undefined) {
+      const task = text(source, 'taskId');
+      id(task);
+      await this.auth.authorizeLocal(token, backend, task, 'OBSERVE');
+      await this.auth.authorizeLocal(token, backend, task, 'INTERACT');
+    } else {
+      const session = text(source, 'sessionId'), engine = text(source, 'engineId');
+      id(session); id(engine);
+      const scopes = device.launchScopes?.filter(s => s.backendStoreId === backend) ?? [];
+      if (!scopes.length || restrictedControlStore(device, backend) || !allowsEngineControl(device, engine)) fail('DEVICE_SCOPE_DENIED', 403);
+      if ((await this.connectionForStore(backend)).connectionId.startsWith('managed-')) {
+        const matching = scopes.filter(s => s.engineId === engine);
+        if (matching.length !== 1) fail('DEVICE_SCOPE_DENIED', 403);
+        await this.requireManagedSession(backend, matching[0]!.projectId, engine, session);
+      }
+    }
+    const data = this.ok(await this.source(backend, 'POST', '/branch-context', source));
+    if (data.schemaVersion !== 'branch-context/1' || data.taskId !== source.taskId ||
+        data.sessionId !== source.sessionId || data.engineId !== source.engineId ||
+        typeof data.excerpt !== 'string' || !data.excerpt.trim() || data.excerpt.length > 24576) {
+      fail('LOCAL_BINDING_MISMATCH', 409);
+    }
+    return data.excerpt;
+  }
+
+  // Branches stay ordinary tasks. The question history is an index, not a
+  // second copy of the conversation or a second way to answer its requests.
+  private withBranches(page: Json, d: Device, backend: string, task?: string, session?: string | null): Json {
+    const branches: Json[] = [];
+    const owned = new Set((d.resources ?? []).filter(r => r.kind === 'WORKER_LOCAL')
+      .map(r => r.backendStoreId + '/' + r.taskId));
+    for (const row of this.store.list<DeviceRequest>(LAUNCH)) {
+      const source = row.wire?.branchSource;
+      if (!isRecord(source) || row.deviceId !== d.id || row.state !== 'OBSERVED' || !row.taskId ||
+          source.backendStoreId !== backend || source.taskId !== task || (session && source.sessionId !== session) ||
+          !owned.has(row.backendStoreId + '/' + row.taskId)) continue;
+      const questionId = 'branch-' + row.taskId;
+      branches.push({ questionId, threadId: questionId, sessionId: source.sessionId, sessionEngine: source.engineId,
+        question: row.wire!.instruction, engine: row.engineId, model: row.wire!.model, effort: row.wire!.effort,
+        state: 'LINKED', askedAt: row.branchCreatedAt, branchTaskId: row.taskId,
+        questionTarget: { backendStoreId: row.backendStoreId, projectId: row.projectId, engineId: row.engineId } });
+    }
+    if (!branches.length) return page;
+    const items = [...branches, ...iterate(page.items).filter(isRecord)]
+      .sort((a, b) => asText(b.askedAt).localeCompare(asText(a.askedAt)));
+    return { ...page, items: task || session ? items : items.slice(0, 100) };
+  }
+
   private async questionWorkspace(token:string, source:string, payload:Json, revision:number):Promise<Json> {
     const target = exact(payload.questionTarget,'backendStoreId','projectId','engineId','additionalWorkspaces');
     const backend=text(target,'backendStoreId'), project=text(target,'projectId'), engine=text(target,'engineId');
@@ -1562,7 +1616,9 @@ export class LocalTaskAccess {
           tail += '?' + new URLSearchParams({ sessionId: session }).toString();
         }
         const out = this.ok(await this.source(backend, 'GET', tail));
-        return { status: 200, body: { ...(isRecord(out) ? out : {}), backendStoreId: backend } };
+        const result = p.length === 3 ? this.withBranches(out, d, backend, undefined,
+          new URLSearchParams(query ?? '').get('sessionId')) : out;
+        return { status: 200, body: { ...result, backendStoreId: backend } };
       }
       fail('OPERATION_NOT_ALLOWED', 403);
     }
@@ -1805,6 +1861,7 @@ export class LocalTaskAccess {
         let publicView: Json = (p.length === 3 && result.recipeID === WORKFLOW_RECIPE
           ? this.graphicsTaskView(result)
           : this.visible(result));
+        if (p[3] === 'questions' && !graphicsPublicRead) publicView = this.withBranches(publicView, d, backend, task);
         if (p[3] === 'input-requests' && Array.isArray(publicView.items) && this.controllerHandlesInput) {
           publicView.items = publicView.items.filter(item => !isRecord(item) || !isRecord(item.toolReview) || item.state !== 'PENDING'
             || !this.controllerHandlesInput!(backend, task, asText(item.inputRequestId)));
@@ -2396,7 +2453,7 @@ export class LocalTaskAccess {
     // ways, so they ride alongside the required envelope and forward verbatim
     // — the worker validates the ref against its advertised catalog.
     const rest = isRecord(body) ? (({ model: _m, effort: _e, context: _c, accessMode: _am, linkFile: _f, materials: _ma,
-      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, forkHandoff: _fh, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
+      adoptSessionId: _as, adoptEngine: _ae, sharedSession: _ss, forkHandoff: _fh, branchSource: _bs, phoneTools: _pt, cwd: _cw, ...r }) => r)(body) : body;
     let parsed: Json;
     if (office) {
       parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction', 'nativeWorkSpec');
@@ -2471,6 +2528,15 @@ export class LocalTaskAccess {
       if (body.sharedSession !== true || office || body.linkFile !== undefined
           || parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('INVALID_REQUEST', 400);
       parsed.sharedSession = true;
+    }
+    if (isRecord(body) && body.branchSource !== undefined) {
+      if (office || botMcp || typeof token !== 'string' || parsed.sharedSession || parsed.adoptSessionId !== undefined ||
+          parsed.adoptEngine !== undefined || parsed.phoneTools === false || body.linkFile !== undefined ||
+          typeof parsed.instruction !== 'string' || !parsed.instruction.trim()) fail('INVALID_REQUEST', 400);
+      const source = body.branchSource;
+      parsed.branchSource = isRecord(source) && source.taskId !== undefined
+        ? exact(source, 'backendStoreId', 'taskId', 'parentQuestionId')
+        : exact(source, 'backendStoreId', 'sessionId', 'engineId', 'parentQuestionId');
     }
     if (isRecord(body) && body.forkHandoff !== undefined) {
       if (body.forkHandoff !== true || office || parsed.sharedSession === true
@@ -2580,6 +2646,13 @@ export class LocalTaskAccess {
     device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
     const sourceKey = await this.sourceKey(device.id, key!);
     const previous = this.find(LAUNCH, device.id, key!);
+    let branchContext: string | undefined;
+    if (!previous && isRecord(parsed.branchSource) && typeof token === 'string') {
+      branchContext = await this.branchExcerpt(token, device, parsed.branchSource);
+      const fresh = await this.auth.authorizeLaunch(token, backend, project, engine);
+      if (fresh.id !== device.id || fresh.revision !== device.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      device = fresh;
+    }
     let binding: Awaited<ReturnType<TaskFileBinding>> | undefined;
     if (attachment && !previous) {
       try {
@@ -2619,6 +2692,7 @@ export class LocalTaskAccess {
         }
         record = {
           deviceId: device.id, clientKey: key!, sourceKey, backendStoreId: backend,
+          ...(branchContext ? { branchCreatedAt: new Date().toISOString() } : {}),
           projectId: project, engineId: engine, operation: 'LAUNCH', hash: fingerprint,
           grantRevision: device.revision, wire,
           state: attachment && !binding ? 'REJECTED' : 'SAVED',
@@ -2638,7 +2712,8 @@ export class LocalTaskAccess {
     if (recover) return this.recoverLaunch(token, backend, key!);
     try {
       const deadline = this.launchDeadline?.();
-      const reply = await this.source(backend, 'POST', '/tasks', request.wire, request.sourceKey,
+      const reply = await this.source(backend, 'POST', branchContext ? '/branch-tasks' : '/tasks',
+        branchContext ? { ...request.wire, branchContext } : request.wire, request.sourceKey,
         deadline, this.launchDeadline);
       await this.acceptLaunch(request, reply);
     } catch (error) {

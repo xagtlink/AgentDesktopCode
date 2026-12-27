@@ -253,6 +253,7 @@ export interface ScopeChange {
 
 /** Device-namespaced request ledger row (kinds local-launch/local-input/local-graphics). */
 export interface DeviceRequest {
+  branchCreatedAt?: string;
   deviceId: string;
   clientKey: string;
   sourceKey?: string;
