@@ -692,6 +692,12 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   if (path === '/personal/v1/host' && method === 'GET') {
     const view = await ctx.auth.host(device, ctx.config.bootId);
     view.platform = process.platform;
+    if (req.relayIngress && ctx.memberRelay && req.rawQuery?.startsWith('measureRelay=')) {
+      const nodeId = boundedQuery(req, ['measureRelay']).get('measureRelay') ?? '';
+      if (!/^[a-zA-Z0-9._-]{1,128}$/.test(nodeId)) fail('INVALID_REQUEST', 400);
+      const latencyMs = await ctx.memberRelay.probeNode(nodeId);
+      if (latencyMs !== undefined) view.relayMeasurement = { nodeId, latencyMs };
+    }
     if (ctx.updatePreparation?.preparing) view.maintenance = 'INSTALLING_UPDATE';
     view.commercial = {required:ctx.config.allowUnlicensedDevelopment !== true && ctx.config.localCliOnly !== true,
       lanes:{lan:'free',relay:'member',voice:'member'},

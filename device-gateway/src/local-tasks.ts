@@ -1,4 +1,5 @@
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
+import { agentDisplayVersion } from './agent-version.js';
 import {checkDirectories} from './workspace-selection.js';
 import { workspacePhone, privateWorkspaceIds, workspaceAllowed } from './workspace-groups.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
@@ -1308,6 +1309,10 @@ export class LocalTaskAccess {
         (item) => allowedProjects.has(asText(item.projectId)));
       catalog.engines = (catalog.engines as Json[]).filter(
         (item) => allowedEngines.has(asText(item.engineId)));
+      await Promise.all((catalog.engines as Json[]).map(async engine => {
+        const version = await agentDisplayVersion(asText(engine.engineId), asText(engine.engineVersion));
+        if (version) engine.displayVersion = version;
+      }));
       catalog.launchScopes = (d.launchScopes ?? []).map((s) => ({ ...s }));
       const now = await this.auth.authenticate(token);
       if (d.revision !== now.revision) fail('GRANT_REVISION_CONFLICT', 409);

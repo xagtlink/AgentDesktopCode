@@ -321,3 +321,24 @@ it('maintainConnector surfaces stale-route ticket failures for re-bind', async (
   });
   expect(retries).toBe(3); // transient failures still retry
 });
+
+it('measures an authenticated lane, ignores other pongs and retires pending probes', async () => {
+  const sock = new FakeSocket();
+  let measure: (() => Promise<number | null>) | undefined;
+  const { running } = await start(sock, stubTarget({}), { onAuthenticated: ping => { measure = ping; } });
+  await until(() => !!measure, 'authenticated');
+  const result = measure!();
+  expect(measure!()).toBe(result);
+  const ping = sock.frames().find(frame => frame.type === 'PING')!;
+  expect(ping.pingId).toBeTruthy();
+  sock.feed({ type: 'PONG', pingId: 'unrelated' });
+  await new Promise(r => setTimeout(r, 5));
+  expect(measure!()).toBe(result);
+  sock.feed({ type: 'PONG', pingId: ping.pingId });
+  expect(await result).toBeGreaterThanOrEqual(0);
+  const pending = measure!();
+  sock.close();
+  expect(await pending).toBeNull();
+  await running;
+  expect(await measure!()).toBeNull();
+});

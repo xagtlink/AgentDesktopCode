@@ -201,7 +201,7 @@ export interface PacConnectorConfig {
   /** AUTH_OK wait bound — the python side relied on the websockets
    *  library's keepalive pings, which Node's undici socket lacks. */
   authTimeoutMs?: number;
-  onAuthenticated?: () => void;
+  onAuthenticated?: (probe: () => Promise<number | null>) => void;
 }
 
 export class PacConnector {
@@ -215,6 +215,30 @@ export class PacConnector {
   private readonly watchdogStop = { stopped: false };
 
   constructor(private readonly cfg: PacConnectorConfig) {}
+
+  private pendingProbe?: { pingId: string; finish: (ok: boolean) => void };
+  private measurement?: Promise<number | null>;
+
+  /** Only probe this authenticated socket. Concurrent phone reads share the
+   * same operation, unrelated heartbeat replies must never satisfy it. */
+  private measure(ws: RelaySocket): Promise<number | null> {
+    if (this.measurement) return this.measurement;
+    if (this.watchdogStop.stopped || !this.authOk) return Promise.resolve(null);
+    this.measurement = new Promise<number | null>((resolve) => {
+      const pingId = randomBytes(12).toString('hex');
+      const finish = (rtt: number | null) => {
+        clearTimeout(timer);
+        this.pendingProbe = undefined;
+        resolve(rtt);
+      };
+      const timer = setTimeout(() => finish(null), 4000);
+      const start = performance.now();
+      this.pendingProbe = { pingId, finish: ok => finish(ok ? Math.round(performance.now() - start) : null) };
+      try { ws.send(protocol.encode({ type: 'PING', pingId })); }
+      catch { finish(null); }
+    }).finally(() => { this.measurement = undefined; });
+    return this.measurement;
+  }
 
   private markInbound(): void {
     this.inbound = true;
@@ -259,7 +283,7 @@ export class PacConnector {
         throw new Error(`connector auth failed: ${String(frame.type)}`);
       }
       this.authOk = frame;
-      this.cfg.onAuthenticated?.();
+      this.cfg.onAuthenticated?.(() => this.measure(ws));
       await this.loop(ws);
     } finally {
       this.watchdogStop.stopped = true;
@@ -320,12 +344,16 @@ export class PacConnector {
           }
         } else if (kind === 'CLOSE') {
           return;
+        } else if (kind === 'PONG') {
+          const probe = this.pendingProbe;
+          if (probe && frame.pingId === probe.pingId) probe.finish(true);
         } else if (kind === 'PING') {
           ws.send(protocol.encode({ type: 'PONG', pingId: frame.pingId }));
         }
       }
     } finally {
       clearInterval(keepalive);
+      this.pendingProbe?.finish(false);
       this.watchdogStop.stopped = true;
       this.markInbound();
       await watchdog;
@@ -546,7 +574,7 @@ export interface MaintainOptions {
   target: ConnectorTarget;
   serviceId: () => string;
   ticketProvider: () => Promise<{ ticket: string; endpoint: string; nodeId?: string }>;
-  onAuthenticated?: (nodeId?: string) => void;
+  onAuthenticated?: (nodeId: string | undefined, probe: () => Promise<number | null>) => void;
   onDisconnected?: () => void;
   stop: AbortSignal;
   /** Test seams. */
@@ -598,7 +626,7 @@ export async function maintainConnector(opts: MaintainOptions): Promise<void> {
       connector = new PacConnector({
         target: opts.target, serviceId: opts.serviceId(),
         ticket: ticket.ticket, nodeUrl: url,
-        onAuthenticated: () => opts.onAuthenticated?.(ticket.nodeId),
+        onAuthenticated: probe => opts.onAuthenticated?.(ticket.nodeId, probe),
         ...(opts.connect !== undefined ? { connect: opts.connect } : {}),
       });
       const abort = () => connector?.stop();
