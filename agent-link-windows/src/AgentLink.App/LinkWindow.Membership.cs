@@ -17,6 +17,8 @@ public partial class LinkWindow
     private string? memberAction;
     private string? memberActionError;
     private string? shownMemberQr;
+    private string? memberIdentity;
+    private string? memberEmailAddress;
     private bool passwordFlow;
     private bool passwordPosting;
     private static readonly HttpClient MemberPasswordHttp = new(new HttpClientHandler
@@ -41,19 +43,21 @@ public partial class LinkWindow
         MemberEmailSend.Content = T("发送验证码", "Send code");
         MemberCodeConfirm.Content = T("确认登录", "Sign in");
         MemberChangeEmail.Content = T("更换邮箱", "Change email");
-        MemberPasswordStart.Content = T("用密码登录", "Use password");
-        PasswordIdentityLabel.Text = T("邮箱或用户名", "Email or username");
-        MemberPasswordLabel.Text = T("密码", "Password");
-        MemberPasswordSubmit.Content = T("登录并注册此电脑", "Sign in and register this PC");
+        MemberEmailStart.Content = T("邮箱验证码", "Email code");
+        MemberPasswordStart.Content = T("密码登录", "Password");
+        MemberSignedLabel.Text = T("已登录", "Signed in");
+        MemberPlanLabel.Text = T("会员套餐", "Plan");
+        PasswordIdentityLabel.Content = T("邮箱或用户名", "Email or username");
+        MemberPasswordLabel.Content = T("密码", "Password");
+        MemberPasswordSubmit.Content = T("登录", "Sign in");
         MemberForgot.Content = T("忘记密码？", "Forgot password?");
         MemberSecurity.Content = T("登录与安全", "Login and security");
-        MemberQrStart.Content = T("用 Control 扫码登录", "Sign in with Control");
-        MemberQrCancel.Content = T("返回邮箱登录", "Back to email sign-in");
+        MemberQrStart.Content = T("扫码登录", "Scan QR");
         MemberLogout.Content = T("退出登录…", "Sign out…");
         MemberNetwork.Content = ConnectionTestWindow.Label;
         // Beta routes are managed by domain in Connection Test, not by static IP.
         if (Ui.Name.EndsWith(" Beta", StringComparison.Ordinal)) RelayDirect.Visibility = Visibility.Collapsed;
-        MemberRefreshProfile.Content = T("刷新账号资料", "Refresh account details");
+        MemberRefreshProfile.Content = T("刷新资料", "Refresh profile");
         MemberToolsHeading.Text = T("跨设备连接", "Cross-device connections");
         MemberFiles.Content = T("跨设备文件", "Cross-device files");
         RelayNodes.Content = T("中继节点与测速", "Relay nodes & latency");
@@ -75,7 +79,8 @@ public partial class LinkWindow
             memberProfileVersion++;
             memberProfileRequested = memberProfileLoading = false;
             MemberProfile.Visibility = MemberRefreshProfile.Visibility = Visibility.Collapsed;
-            MemberIdentity.Text = MemberProfileEmail.Text = MemberPlan.Text = MemberExpiry.Text = "";
+            memberIdentity = memberEmailAddress = null;
+            MemberPlan.Text = MemberExpiry.Text = "";
             SetMemberMessage(MemberProfileFeedback, null);
             SetMemberMessage(MemberRelayFeedback, null);
             MemberRelayInfo.Tag = null;
@@ -83,6 +88,7 @@ public partial class LinkWindow
             nextRelayRefresh = default;
             if (MemberIsSignedIn || wasSignedIn)
             {
+                passwordFlow = false;
                 memberActionError = null;
                 MemberEmail.Clear();
                 MemberCode.Clear();
@@ -110,29 +116,39 @@ public partial class LinkWindow
         var canAct = MemberCanAct;
         var memberAvailable = memberStatus?.MemberAvailable != false;
         var backendBusy = memberAction is not null || memberStatus?.MemberWorking == true;
-        MemberHeading.Text = signedIn ? T("会员账号", "Member account")
+        var qr = qrPending ? memberStatus?.MemberQr : null;
+        var password = qrPending && passwordFlow && PasswordEndpoint(qr) is not null;
+        var requesting = memberAction == "memberLogin";
+        MemberHeading.Text = signedIn ? memberIdentity ?? T("会员账号", "Member account")
             : emailPending ? T("验证邮箱", "Verify your email")
-            : qrPending ? T("用 Control 登录", "Sign in with Control")
-            : T("登录会员", "Member sign-in");
+            : T("登录会员账号", "Sign in to your account");
         var email = MemberEmail.Text.Trim();
         MemberInfo.Text = !MemberHostReady ? T("正在连接本机后台…", "Connecting to the local service…")
-            : signedIn ? T("已登录", "Signed in")
+            : signedIn ? memberEmailAddress ?? ""
             : !memberAvailable ? T("此安装不包含会员连接组件。", "This installation does not include member connectivity.")
             : backendBusy ? memberAction switch
             {
                 "memberEmailCode" => T("正在发送验证码…", "Sending the code…"),
                 "memberEmailConfirm" => T("正在验证…", "Verifying…"),
-                "memberLogin" => T("正在申请登录二维码…", "Requesting the sign-in code…"),
+                "memberLogin" => T("正在准备登录…", "Preparing sign-in…"),
                 _ => T("正在处理登录请求…", "Processing the sign-in request…"),
             }
             : emailPending && email.Length > 0 ? T($"验证码已发送至 {email}。", $"A code was sent to {email}.")
             : emailPending ? T("请输入发到会员邮箱的验证码。", "Enter the code sent to your member email.")
-            : qrPending && memberStatus?.MemberQr is not null
+            : password ? T("登录后，这台电脑将添加到你的账号。", "Signing in adds this PC to your account.")
+            : qrPending && qr is not null
                 ? T("用手机上的 Control 扫码，也可以在 Control 的账号页输入下方代码。",
                     "Scan with Control on your phone, or enter the code in Control’s account page.")
             : qrPending ? T("在手机 Control 的账号页输入下方代码。", "Enter the code below in Control’s account page.")
-            : T("登录后可在 Control 查看这台电脑，并与同账号设备传输文件。",
-                "Sign in to find this PC in Control and transfer files between devices on the same account.");
+            : T("在 Control 中查看这台电脑，在同一账号的设备间传输文件。",
+                "Access this PC from Control and transfer files between your devices.");
+        MemberInfo.Visibility = VisibilityOf(MemberInfo.Text.Length > 0);
+        MemberBadge.Visibility = MemberAccountActions.Visibility = VisibilityOf(signedIn);
+        MemberMethods.Visibility = VisibilityOf(!signedIn && memberAvailable && !emailPending);
+        MemberMethods.IsEnabled = canAct && !passwordPosting;
+        MemberEmailStart.IsChecked = !qrPending && !requesting;
+        MemberPasswordStart.IsChecked = requesting ? passwordFlow : password;
+        MemberQrStart.IsChecked = requesting ? !passwordFlow : qrPending && !password;
 
         MemberEmailRow.Visibility = VisibilityOf(!signedIn && memberAvailable && !emailPending && !qrPending);
         MemberCodeRow.Visibility = VisibilityOf(emailPending);
@@ -172,24 +188,19 @@ public partial class LinkWindow
             memberRelayLatency = null;
         }
 
-        var qr = qrPending ? memberStatus?.MemberQr : null;
         if (qr != shownMemberQr)
         {
             shownMemberQr = qr;
             MemberQrImage.SetContent(qr);
         }
-        var password = qrPending && passwordFlow && PasswordEndpoint(qr) is not null;
         MemberPasswordPanel.Visibility = VisibilityOf(password);
         MemberPasswordPanel.IsEnabled = !passwordPosting;
         MemberSecurity.Visibility = VisibilityOf(signedIn && TrustedCenter() is not null);
         if (!password) MemberPassword.Clear();
         if (signedIn) PasswordIdentity.Clear();
-        if (password) {
-            MemberHeading.Text = T("密码登录", "Password sign-in");
-            MemberInfo.Text = T("注册后，当前会员的手机可连接这台电脑。", "Registration lets your phones connect to this PC.");
-        }
         MemberQrFrame.Visibility = VisibilityOf(!password && qr is not null);
         MemberUserCode.Text = qrPending && !password ? memberStatus?.MemberInfo ?? "" : "";
+        MemberUserCode.Visibility = VisibilityOf(MemberUserCode.Text.Length > 0);
         var hostError = !signedIn && memberAvailable && !backendBusy && !qrPending ? memberStatus?.MemberInfo : null;
         SetMemberMessage(MemberFeedback, memberActionError ?? (hostError is null ? null : MemberError(hostError)));
     }
@@ -211,21 +222,7 @@ public partial class LinkWindow
                 ShowMemberProfileUnavailable();
                 return;
             }
-            var email = Text(reply.Data, "email");
-            var username = Text(reply.Data, "username");
-            var plan = Text(reply.Data, "planTitle");
-            var name = string.IsNullOrWhiteSpace(username) ? email : username;
-            MemberIdentity.Text = name ?? "";
-            MemberIdentity.Visibility = VisibilityOf(!string.IsNullOrWhiteSpace(name));
-            MemberProfileEmail.Text = email ?? "";
-            MemberProfileEmail.Visibility = VisibilityOf(!string.IsNullOrWhiteSpace(email) && !string.Equals(name, email, StringComparison.OrdinalIgnoreCase));
-            MemberPlan.Text = string.IsNullOrWhiteSpace(plan) ? "" : T($"会员套餐 · {plan}", $"Membership plan · {plan}");
-            MemberPlan.Visibility = VisibilityOf(MemberPlan.Text.Length > 0);
-            var expiry = DateTimeOffset.TryParse(Text(reply.Data, "periodEnd"), CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal, out var end) ? end.ToLocalTime().ToString("d", CultureInfo.CurrentCulture) : null;
-            MemberExpiry.Text = expiry is null ? "" : T($"会员有效期至 {expiry}", $"Membership valid until {expiry}");
-            MemberExpiry.Visibility = VisibilityOf(expiry is not null);
-            MemberProfile.Visibility = VisibilityOf(MemberIdentity.Text.Length > 0 || MemberPlan.Text.Length > 0 || expiry is not null);
+            ShowMemberProfile(reply.Data);
             SetMemberMessage(MemberProfileFeedback, null);
         }
         catch (Exception error) when (IsUnavailable(error) || error is InvalidOperationException)
@@ -243,6 +240,24 @@ public partial class LinkWindow
         }
     }
 
+    private void ShowMemberProfile(JsonNode? data)
+    {
+        var email = Text(data, "email")?.Trim();
+        var username = Text(data, "username")?.Trim();
+        memberIdentity = !string.IsNullOrEmpty(username) ? username : !string.IsNullOrEmpty(email) ? email : null;
+        memberEmailAddress = string.Equals(memberIdentity, email, StringComparison.OrdinalIgnoreCase) ? null : email;
+        MemberPlan.Text = Text(data, "planTitle")?.Trim() ?? "";
+        MemberPlanCell.Visibility = VisibilityOf(MemberPlan.Text.Length > 0);
+        var hasEnd = DateTimeOffset.TryParse(Text(data, "periodEnd"), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var end);
+        MemberExpiry.Text = hasEnd ? end.ToLocalTime().ToString("D", CultureInfo.CurrentCulture) : "";
+        var expired = hasEnd && end <= DateTimeOffset.UtcNow;
+        MemberExpiryLabel.Text = expired ? T("已到期", "Expired") : T("有效期至", "Valid until");
+        MemberExpiryLabel.SetResourceReference(ForegroundProperty, expired ? "LinkWarn" : "LinkSecondary");
+        MemberExpiryCell.Visibility = VisibilityOf(hasEnd);
+        MemberProfile.Visibility = VisibilityOf(MemberPlan.Text.Length > 0 || hasEnd);
+    }
+
     private void ShowMemberProfileUnavailable() => SetMemberMessage(MemberProfileFeedback,
         T("暂时无法读取账号资料，请刷新后重试。", "Account details are temporarily unavailable. Refresh to try again."));
 
@@ -250,11 +265,52 @@ public partial class LinkWindow
 
     private async void MemberEmailSend_Click(object sender, RoutedEventArgs e) => await SendMemberEmailAsync();
     private async void MemberCodeConfirm_Click(object sender, RoutedEventArgs e) => await ConfirmMemberEmailAsync();
-    private async void MemberQrStart_Click(object sender, RoutedEventArgs e)
+    private async void MemberMethod_Click(object sender, RoutedEventArgs e)
     {
-        passwordFlow = sender == MemberPasswordStart;
-        PasswordIdentity.Text = MemberEmail.Text.Trim();
-        await RunMemberActionAsync(new("memberLogin"));
+        if (!MemberCanAct || passwordPosting || MemberIsSignedIn) return;
+        var linking = memberStatus?.MemberState == "LINKING";
+        if (sender == MemberEmailStart)
+        {
+            if (linking) await RunMemberActionAsync(new("memberCancel"));
+            else MemberEmail.Focus();
+            return;
+        }
+
+        var usePassword = sender == MemberPasswordStart;
+        if (linking && !usePassword && !passwordFlow) return;
+        passwordFlow = usePassword;
+        memberActionError = null;
+        if (usePassword && PasswordIdentity.Text.Length == 0)
+            PasswordIdentity.Text = MemberEmail.Text.Trim();
+        // Both methods use the same device challenge. Switching views must
+        // not start a second request or invalidate an already scanned code.
+        if (linking) RenderMembership();
+        else await RunMemberActionAsync(new("memberLogin"));
+        if (usePassword && MemberQrRow.IsVisible && !MemberPasswordPanel.IsVisible)
+        {
+            passwordFlow = false;
+            SetMemberActionError(T("当前服务暂不支持密码登录，请使用扫码或邮箱验证码。",
+                "Password sign-in is unavailable. Scan the code or use an email code."));
+        }
+        else if (usePassword && MemberPasswordPanel.IsVisible)
+        {
+            if (PasswordIdentity.Text.Length > 0) MemberPassword.Focus();
+            else PasswordIdentity.Focus();
+        }
+    }
+
+    private void PasswordIdentity_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        MemberPassword.Focus();
+    }
+
+    private void MemberPassword_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        MemberPasswordSubmit_Click(sender, e);
     }
 
     private Uri? TrustedCenter()
@@ -288,9 +344,18 @@ public partial class LinkWindow
     private async void MemberPasswordSubmit_Click(object sender, RoutedEventArgs e)
     {
         var qr = shownMemberQr;
-        if (!passwordFlow || passwordPosting || qr == null || PasswordEndpoint(qr) is not { } endpoint) return;
+        if (!MemberCanAct || !passwordFlow || passwordPosting || qr == null || PasswordEndpoint(qr) is not { } endpoint) return;
+        using var password = MemberPassword.SecurePassword;
+        if (string.IsNullOrWhiteSpace(PasswordIdentity.Text) || password.Length == 0)
+        {
+            SetMemberActionError(T("请输入账号和密码。", "Enter your account and password."));
+            if (string.IsNullOrWhiteSpace(PasswordIdentity.Text)) PasswordIdentity.Focus();
+            else MemberPassword.Focus();
+            return;
+        }
         passwordPosting = true;
-        MemberPasswordPanel.IsEnabled = false;
+        memberActionError = null;
+        RenderMembership();
         var body = new { username = PasswordIdentity.Text.Trim(), password = MemberPassword.Password,
             qrToken = Uri.UnescapeDataString(new Uri(qr).Query["?qrToken=".Length..]) };
         MemberPassword.Clear();
@@ -308,7 +373,7 @@ public partial class LinkWindow
         finally
         {
             passwordPosting = false;
-            MemberPasswordPanel.IsEnabled = true;
+            RenderMembership();
         }
     }
     private async void MemberCancel_Click(object sender, RoutedEventArgs e) => await RunMemberActionAsync(new("memberCancel"));
