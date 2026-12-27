@@ -33,7 +33,7 @@ it.skipIf(typeof process.getuid !== 'function')('enrolls privately and fences an
     if (url.pathname.endsWith('/oauth/token')) {
       if (body.grantType === 'refresh_token') {
         await new Promise<void>(resolve => { sendRefresh = resolve; });
-        return Response.json({ ...token, accessToken: 'updated-access-fixture' });
+        return Response.json({ ...token, sessionId: 'sess', accessToken: 'updated-access-fixture' });
       }
       expect(body.deviceCode).toBe(deviceCode);
       return approved ? Response.json(token) : Response.json({ code: 'authorization_pending' }, { status: 400 });
@@ -163,7 +163,7 @@ it('declares the device key and PAC relay trust in the enrollment binding', asyn
   }
 });
 
-it('adopts the retired connector env file into session + device key, once', () => {
+it('adopts the retired connector env file into session + device key, once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'member-adopt-'));
   try {
     const seed = Buffer.from(generateKeyPairSync('ed25519').privateKey
@@ -192,6 +192,12 @@ it('adopts the retired connector env file into session + device key, once', () =
       origin: 'https://member.test', memberId: 'member-9',
       workspaceId: 'ws-9', instanceId: 'inst-9', bearer: 'access-fixture-1234567890',
     });
+    const migrated = new MemberEnrollment(sessionFile, 'install-1', () => {}, async (_, init) => {
+      expect(new Headers(init?.headers).has('X-Link-Refresh-Attempt')).toBe(false);
+      return Response.json({ ...token, memberId: 'member-9', workspaceId: 'ws-9', agentInstanceId: 'inst-9' });
+    });
+    await migrated.refresh();
+    expect(migrated.current()?.bearer).toBe(token.accessToken);
     // Same key material → the pubkey the phone approved still proves this device.
     expect(new FileDeviceKeyStore(keyFile).load()).toEqual(seed);
     // Already-populated session → a stale env file is left untouched.
@@ -269,7 +275,7 @@ it('redeems pair tickets under the bound session and cross-checks the triple', a
       }
       if (url.pathname.endsWith('/oauth/token')) {
         // The 401 rotates the family — the retry must carry the new bearer.
-        return Response.json({ ...token, accessToken: 'updated-access-fixture' });
+        return Response.json({ ...token, sessionId: 'sess', accessToken: 'updated-access-fixture' });
       }
       throw Error('unexpected ' + url.pathname);
     };
@@ -339,6 +345,69 @@ it('forwards only known verification failures without establishing a session', a
       });
       expect(existsSync(path)).toBe(false);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('recovers an interrupted rotation across restart and never reuses the attempt for another grant', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'link-rotate-'));
+  const file = join(dir, 'member-session.json');
+  const reset = vi.fn();
+  const attempts: (string | null)[] = [];
+  const fetcher: typeof fetch = async (_, init) => {
+    const attempt = new Headers(init?.headers).get('X-Link-Refresh-Attempt');
+    attempts.push(attempt);
+    if (attempts.length === 1) throw new TypeError('connection closed after commit');
+    if (attempts.length === 2 && attempt && attempt === attempts[0]) {
+      return Response.json({ ...token, accessToken: 'replacement-access-token', refreshToken: 'replacement-refresh-token' });
+    }
+    return Response.json({ code: 'invalid_grant' }, { status: 400 });
+  };
+  const open = () => new MemberEnrollment(file, 'installation', reset, fetcher);
+  vi.useFakeTimers();
+  try {
+    writeFileSync(file, JSON.stringify({ ...token, origin, installationId: 'installation',
+      instanceId: token.agentInstanceId, bearer: token.accessToken, refresh: token.refreshToken,
+      expiresAt: Date.now() + 30000, refreshAt: Date.now() - 1 }), { mode: 0o600 });
+    await expect(open().refresh()).rejects.toMatchObject({ code: 'MEMBER_ORIGIN_UNAVAILABLE' });
+    const restarted = open();
+    await restarted.refresh();
+    expect(restarted.status().state).toBe('signed_in');
+    expect(reset).not.toHaveBeenCalled();
+    expect(attempts[0]).toMatch(/^session\.[0-9a-f]{64}$/);
+    expect(attempts[1]).toBe(attempts[0]);
+    expect(JSON.stringify(restarted.status())).not.toContain(attempts[0]!);
+    vi.advanceTimersByTime(13000);
+    await restarted.refresh();
+    expect(attempts[2]).not.toBe(attempts[0]);
+    expect(restarted.status().state).toBe('signed_out');
+    expect(reset).toHaveBeenCalledOnce();
+    expect(existsSync(file)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps a completed rotation if an unrelated account switch was cancelled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'link-switch-'));
+  const file = join(dir, 'member-session.json');
+  let finish!: (value: Response) => void;
+  const response = new Promise<Response>(resolve => { finish = resolve; });
+  try {
+    writeFileSync(file, JSON.stringify({ origin, installationId: 'installation',
+      memberId: token.memberId, sessionId: token.sessionId, workspaceId: token.workspaceId,
+      instanceId: token.agentInstanceId, bearer: token.accessToken, refresh: token.refreshToken,
+      expiresAt: Date.now() + 30000, refreshAt: Date.now() - 1 }), { mode: 0o600 });
+    const member = new MemberEnrollment(file, 'installation', vi.fn(), async url =>
+      String(url).endsWith('/oauth/device') ? Response.json(device) : response);
+    const rotation = member.refresh();
+    const pending = await member.begin(origin, true);
+    member.cancelEnrollment(pending.id);
+    finish(Response.json({ ...token, accessToken: 'updated-access-fixture' }));
+    await rotation;
+    expect(member.current()?.bearer).toBe('updated-access-fixture');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
