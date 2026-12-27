@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
@@ -36,6 +36,7 @@ interface Session extends CloudMemberIdentity {
   readonly installationId: string;
   readonly sessionId: string;
   readonly refresh: string;
+  readonly refreshAttempt?: string;
   readonly expiresAt: number;
   readonly refreshAt: number;
 }
@@ -150,6 +151,8 @@ function readSession(file: string, installationId: string): Session | undefined 
         memberOrigin(value.origin) !== value.origin || !identifier(value.sessionId) ||
         !identifier(value.memberId) || !identifier(value.workspaceId) || !identifier(value.instanceId) ||
         !credential(value.bearer) || !credential(value.refresh) || !Number.isSafeInteger(value.expiresAt) ||
+        (value.refreshAttempt !== undefined && (typeof value.refreshAttempt !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(value.refreshAttempt))) ||
         !Number.isSafeInteger(value.refreshAt)) return;
     return value as unknown as Session;
   } catch { return; }
@@ -226,13 +229,15 @@ export class MemberEnrollment {
     this.sessionListener = listener;
   }
 
-  private async request(origin: string, path: string, body?: Json, bearer?: string) {
+  private async request(origin: string, path: string, body?: Json, bearer?: string,
+    refreshAttempt?: string) {
     let response: Response;
     try {
       response = await this.fetcher(origin + route + path, {
         method: body === undefined ? 'GET' : 'POST', redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(refreshAttempt ? 30_000 : 8000),
         headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          ...(refreshAttempt ? { 'X-Link-Refresh-Attempt': refreshAttempt } : {}),
           'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -382,10 +387,22 @@ export class MemberEnrollment {
   }
 
   private async rotate(session: Session): Promise<void> {
-    const generation = this.generation;
+    // Persist before sending. A timeout, crash or failed replacement write
+    // must retry the very same rotation, even after the process restarts.
+    // The optional header leaves the OAuth body compatible with older hosts.
+    // An imported connector has only a synthetic id until its first refresh.
+    const imported = session.sessionId === ('env-' + session.instanceId).slice(0, 128);
+    const attempt = imported ? undefined : session.refreshAttempt ?? randomBytes(32).toString('hex');
+    if (attempt && !session.refreshAttempt) {
+      session = { ...session, refreshAttempt: attempt };
+      writeSessionFile(this.file, session);
+      this.saved = session;
+    }
     const { ok, value } = await this.request(session.origin, '/oauth/token',
-      { clientId, grantType: 'refresh_token', refreshToken: session.refresh });
-    if (generation !== this.generation) return;
+      { clientId, grantType: 'refresh_token', refreshToken: session.refresh },
+      undefined, attempt && session.sessionId + '.' + attempt);
+    // Opening or cancelling a switch does not replace the original session.
+    if (this.closed || this.saved !== session) return;
     if (!ok) {
       if (value.code === 'invalid_grant') {
         this.resetGrant(session);
@@ -395,7 +412,8 @@ export class MemberEnrollment {
       return fail('MEMBER_REFRESH_UNAVAILABLE', 503);
     }
     const next = tokenSession(session.origin, this.installationId, value);
-    if (next.memberId !== session.memberId || next.workspaceId !== session.workspaceId ||
+    if ((!imported && next.sessionId !== session.sessionId) || next.memberId !== session.memberId ||
+        next.workspaceId !== session.workspaceId ||
         next.instanceId !== session.instanceId) fail('MEMBER_TOKEN_INVALID', 502);
     this.save(next);
   }
