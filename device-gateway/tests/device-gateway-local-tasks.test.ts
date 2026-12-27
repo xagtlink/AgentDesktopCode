@@ -263,7 +263,14 @@ class Fixture {
       });
       return;
     }
-    if (req.method === 'POST' && url === '/local/v1/tasks') {
+    if (req.method === 'POST' && url === '/local/v1/branch-context') {
+      readBody((body) => {
+        record(body);
+        send(200, { schemaVersion: 'branch-context/1', ...(body as Record<string, unknown>), excerpt: 'source excerpt' });
+      });
+      return;
+    }
+    if (req.method === 'POST' && (url === '/local/v1/tasks' || url === '/local/v1/branch-tasks')) {
       readBody((body) => { record(body); send(this.launchReply.status, this.launchReply.body); });
       return;
     }
@@ -1187,6 +1194,38 @@ describe('LocalTaskAccess session history', () => {
 
 describe('LocalTaskAccess launches', () => {
   const launchBody = { requestKey: 'key-1', projectId: 'p1', engineId: 'pi', optionsRevision: 'r1', instruction: 'do it' };
+
+  it('branches pin an authorized snapshot and keep ordinary task receipts and history links', async () => {
+    const { access } = harness();
+    const branchSource = { backendStoreId: STORE, engineId: 'pi', sessionId: 'sess-1' };
+    const body = { ...launchBody, accessMode: 'phone', branchSource };
+    const path = `${ROOT}/${STORE}/tasks`;
+    const first = await remote(access, 'POST', path, body, 'key-1');
+    expect(first.body).toMatchObject({ state: 'OBSERVED', taskId: 'native-new1' });
+    expect(fx.posts('/local/v1/branch-tasks')[0]?.body).toMatchObject({
+      branchSource, accessMode: 'phone', instruction: 'do it', branchContext: 'source excerpt',
+    });
+    await remote(access, 'POST', path, body, 'key-1');
+    expect(fx.posts('/local/v1/branch-context')).toHaveLength(1);
+    expect(fx.posts('/local/v1/branch-tasks')).toHaveLength(1);
+    const history = await remote(access, 'GET', `${ROOT}/${STORE}/history/questions`, undefined, null, 'sessionId=sess-1');
+    expect((history.body as any).items).toContainEqual(expect.objectContaining({
+      sessionId: 'sess-1', branchTaskId: 'native-new1', question: 'do it',
+    }));
+    expect(JSON.stringify(history.body)).not.toContain('source excerpt');
+  });
+
+  it('rejects foreign source tasks and injected context before starting any branch', async () => {
+    const { access } = harness();
+    const path = `${ROOT}/${STORE}/tasks`;
+    for (const extra of [{ branchSource: { backendStoreId: STORE, taskId: 'native-wrong' } },
+      { branchSource: { backendStoreId: STORE, taskId: 'native-t1', sessionId: 'sess-1' } },
+      { branchContext: 'untrusted' }]) {
+      await expect(remote(access, 'POST', path, { ...launchBody, ...extra }, 'key-1')).rejects.toThrow();
+    }
+    expect(fx.posts('/local/v1/branch-context')).toHaveLength(0);
+    expect(fx.posts('/local/v1/branch-tasks')).toHaveLength(0);
+  });
 
   it('POST tasks is ledgered, replays by key and rejects payload drift', async () => {
     const { access, devices, store } = harness();
