@@ -48,6 +48,8 @@ export interface Approval {
   hookPid?: number;
   sessionTitle?: string;
   originDeviceId?: string;
+  // Only a verified mobile dispatch can identify a task. Never match by title.
+  originRequest?: { requestKey: string; backendStoreId: string; taskId?: string };
   originDeviceLabel?: string;
   state: string;
   decision?: string;
@@ -100,18 +102,22 @@ export class GatewayApprovals {
     }
   }
 
-  private originDevice(origin: unknown): Device | undefined {
+  private originRequest(origin: unknown): DeviceRequest | undefined {
     if (!isRecord(origin) || typeof origin.requestKey !== 'string'
         || !/^mobile-[a-f0-9]{64}$/.test(origin.requestKey)
         || typeof origin.backendStoreId !== 'string' || !origin.backendStoreId) return;
     // Launches and follow-ups are saved under the authenticated phone before
     // calling the worker. The hook can appear before the task receipt arrives.
-    for (const kind of ['local-launch', 'local-input']) {
-      const request = this.store.list<DeviceRequest>(kind).find((row) =>
-        row.sourceKey === origin.requestKey && row.backendStoreId === origin.backendStoreId
-        && row.wire?.requestKey === origin.requestKey && DISPATCHED_STATES.has(row.state ?? ''));
-      if (request) return this.store.get<Device>('device', request.deviceId);
-    }
+    const launches = this.store.list<DeviceRequest>('local-launch');
+    const matches = [...launches, ...this.store.list<DeviceRequest>('local-input')].filter(row =>
+      row.sourceKey === origin.requestKey && row.backendStoreId === origin.backendStoreId
+      && row.wire?.requestKey === origin.requestKey && DISPATCHED_STATES.has(row.state ?? ''));
+    const [request] = matches;
+    if (!request || matches.length !== 1) return;
+    if (request.engineId || !request.taskId) return request;
+    const parents = launches.filter(row => row.backendStoreId === request.backendStoreId &&
+      row.taskId === request.taskId && DISPATCHED_STATES.has(row.state ?? ''));
+    return parents.length === 1 ? { ...request, engineId: parents[0]!.engineId } : request;
   }
 
   /** Hook side: create or idempotently return the pending ask. */
@@ -138,7 +144,11 @@ export class GatewayApprovals {
       const pending = this.store.list<Approval>(APPROVAL_KIND)
         .filter((r) => r.state === 'PENDING' && r.expiresAt > this.now());
       if (pending.length >= MAX_PENDING) fail('APPROVAL_LIMIT', 429);
-      const origin = deviceId === undefined ? this.originDevice(input.origin) : undefined;
+      const source = deviceId === undefined ? this.originRequest(input.origin) : undefined;
+      const origin = source && this.store.get<Device>('device', source.deviceId);
+      // Devin also runs Claude-compatible pre-tool hooks. The hook argument
+      // names the adapter, not necessarily the engine owning this dispatch.
+      const devin = origin && source?.engineId === 'devin' && agent === 'claude';
       const sessionTitle = typeof input.sessionTitle === 'string' ? input.sessionTitle.trim().slice(0, 160) : '';
       const hookPid = input.hookPid;
       if (hookPid !== undefined && (deviceId !== undefined || agent !== 'codex-desktop' ||
@@ -149,14 +159,17 @@ export class GatewayApprovals {
         ...(typeof hookPid === 'number' ? { hookPid } : {}),
         approvalId: input.approvalId as string,
         ...(deviceId === undefined ? {} : { deviceId }),
-        agent, toolName, question, options,
+        agent: devin ? 'devin' : agent, toolName, question, options,
         ...(botProfile ? { botProfile } : {}),
         ...(input.toolInput !== undefined ? { toolInput: input.toolInput as JsonObject } : {}),
         ...(typeof input.projectDir === 'string' && input.projectDir.length <= 4096
           ? { projectDir: input.projectDir } : {}),
         ...(typeof input.sessionRef === 'string' && input.sessionRef.length <= 4096
           ? { sessionRef: input.sessionRef } : {}),
-        ...(sessionTitle ? { sessionTitle } : {}),
+        ...(sessionTitle && !(devin && source?.wire?.adoptSessionId) ? { sessionTitle } : {}),
+        ...(origin && source?.sourceKey && source.backendStoreId ? {
+          originRequest: { requestKey: source.sourceKey, backendStoreId: source.backendStoreId, taskId: source.taskId },
+        } : {}),
         ...(origin ? { originDeviceId: origin.id, originDeviceLabel: origin.label } : {}),
         state: 'PENDING',
         createdAt: this.now(),
@@ -294,6 +307,17 @@ export class GatewayApprovals {
     if (row.sessionRef !== undefined) out.sessionRef = row.sessionRef;
     if (row.sessionTitle !== undefined) out.sessionTitle = row.sessionTitle;
     if (row.originDeviceLabel) out.originDeviceLabel = row.originDeviceLabel;
+    // The first hook can arrive before the launch receipt assigns taskId.
+    // Re-resolve on the requesting device only. Never publish the dispatch key.
+    if (device && row.originDeviceId === device.id && row.originRequest && row.state === 'PENDING') {
+      const source = row.originRequest.taskId
+        ? { ...row.originRequest, deviceId: row.originDeviceId }
+        : this.originRequest(row.originRequest);
+      if (source?.deviceId === device.id && source.taskId && source.backendStoreId) {
+        out.originTaskId = source.taskId;
+        out.originBackendStoreId = source.backendStoreId;
+      }
+    }
     if (device) out.shouldAutoPresent = row.state === 'PENDING' && row.originDeviceId === device.id;
     if (row.decision !== undefined) out.decision = row.decision;
     if (row.reason !== undefined) out.reason = row.reason;
