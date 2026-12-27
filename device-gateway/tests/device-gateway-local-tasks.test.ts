@@ -1692,6 +1692,29 @@ describe('LocalTaskAccess inputs', () => {
     expect(fx.posts('/local/v1/tasks/native-t1/commands')).toHaveLength(1);
   });
 
+  it('batches only pending, authorized device inputs and observes desktop resolution', async () => {
+    const { access } = harness();
+    const read = (query: string) => remote(access, 'GET', ROOT + '/' + STORE + '/session-inputs', null, null, query);
+    const pending = {inputRequestId:'q', state:'PENDING', method:'select', options:['a','b']};
+    fx.pendingInputs['native-t1'] = [pending, {...pending, inputRequestId:'old', state:'EXPIRED'},
+      {...pending, inputRequestId:'review', toolReview:{}}];
+    access.controllerHandlesInput = (_, __, id) => id === 'review';
+    const result = await read('task=native-t1&task=other');
+    expect(result.body).toMatchObject({schemaVersion:'session-inputs/1', backendStoreId:STORE, items:[
+      {taskId:'native-t1', status:200, facts:{taskId:'native-t1', backendStoreId:STORE}, inputs:[pending]},
+      {taskId:'other', status:403},
+    ]});
+    expect((result.body as {items:unknown[]}).items[1]).not.toHaveProperty('facts');
+    fx.pendingInputs['native-t1'] = [];
+    expect((await read('task=native-t1')).body).toMatchObject({items:[{status:200, inputs:[]}]});
+    for (const q of ['task=a&task=a','task=a&extra=b','task=a%2Fb',
+      Array.from({length:9},(_,i) => 'task=t'+i).join('&')]) {
+      await expect(read(q)).rejects.toBeInstanceOf(GatewayError);
+    }
+    fx.pendingInputs['native-t1'] = [{...pending, title:'a'.repeat(241000)}];
+    expect((await read('task=native-t1')).body).toMatchObject({items:[{status:413,code:'RESPONSE_TOO_LARGE'}]});
+  });
+
   it('command requests replay by Idempotency-Key without re-posting', async () => {
     const { access } = harness();
     const first = await remote(access, 'POST', `${ROOT}/${STORE}/tasks/native-t1/commands`,

@@ -1050,6 +1050,52 @@ export class LocalTaskAccess {
     return {status:200,body};
   }
 
+  // A bounded read of the same public projections as the individual GETs.
+  // No peer inputs, manifests or unscoped worker reads on this path.
+  private async sessionInputs(token: string, device: Device, backend: string, query: string | null,
+                              principal?: string): Promise<LocalResult> {
+    if (!query || query.length > 4096) fail('INVALID_REQUEST', 400);
+    const params = new URLSearchParams(query);
+    const tasks = params.getAll('task');
+    if (!tasks.length || tasks.length > 8 || params.size !== tasks.length ||
+        new Set(tasks).size !== tasks.length) fail('INVALID_REQUEST', 400);
+    for (const task of tasks) id(task);
+    const items: Json[] = [];
+    let next = 0;
+    const read = async () => {
+      while (next < tasks.length) {
+        const i = next++;
+        const taskId = tasks[i]!;
+        const path = ROOT + '/' + backend + '/tasks/' + taskId;
+        try {
+          const facts = (await this.remote(token, 'GET', path, null, null, null, principal)).body;
+          if (!isRecord(facts) || facts.taskId !== taskId || facts.backendStoreId !== backend)
+            fail('LOCAL_BINDING_MISMATCH', 409);
+          if (facts.memberTurn === true) fail('DEVICE_SCOPE_DENIED', 403);
+          const page = (await this.remote(token, 'GET', path + '/input-requests', null, null, null, principal)).body;
+          if (!isRecord(page) || page.backendStoreId !== backend ||
+              (page.taskId !== undefined && page.taskId !== taskId) || !Array.isArray(page.items))
+            fail('LOCAL_BINDING_MISMATCH', 409);
+          const inputs = page.items.filter(item => isRecord(item) && item.state === 'PENDING');
+          items[i] = {taskId, status: 200, facts, inputs};
+        } catch (error) {
+          if (!(error instanceof GatewayError)) throw error;
+          items[i] = {taskId, status: error.httpStatus, code: error.code};
+        }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(3, tasks.length)}, read));
+    const current = await this.auth.authenticate(token);
+    if (current.id !== device.id || current.revision !== device.revision) fail('GRANT_REVISION_CONFLICT', 409);
+    let budget = 240_000;
+    for (const [i, item] of items.entries()) {
+      const bytes = Buffer.byteLength(JSON.stringify(item));
+      if (bytes <= budget) budget -= bytes;
+      else items[i] = {taskId: tasks[i], status: 413, code: 'RESPONSE_TOO_LARGE'};
+    }
+    return {status: 200, body: {schemaVersion: 'session-inputs/1', backendStoreId: backend, items}};
+  }
+
   // ---- remote() — the single path dispatcher -----------------------------------------
 
   async remote(
@@ -1107,6 +1153,9 @@ export class LocalTaskAccess {
     if (p.length < 2) fail('OPERATION_NOT_ALLOWED', 403);
     const backend = p[0]!;
     id(backend);
+    if (method === 'GET' && p.length === 2 && p[1] === 'session-inputs') {
+      return this.sessionInputs(token, d, backend, query, principal);
+    }
     // History commands and legacy unscoped terminals are routed by store alone.
     if (method !== 'GET' && restrictedControlStore(d, backend) && (p[1] === 'history' ||
       (p[1] === 'terminals' && !new URLSearchParams(query ?? '').has('engineId')))) fail('DEVICE_SCOPE_DENIED', 403);
