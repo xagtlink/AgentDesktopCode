@@ -955,7 +955,8 @@ describe('LocalTaskAccess session history', () => {
   });
 
   it('forwards one bounded search term to authorized history pages only', async () => {
-    const { access, devices } = harness();    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'claude' }];
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'claude' }];
     const read = (q:string) => remote(access,'GET', ROOT + '/history-pages',null,null,q);
     const host = STORE+',';
     const shared = STORE+',claude,p1';
