@@ -71,3 +71,35 @@ it('closes a dead desktop hook without cancelling another request on the same th
     expect(() => approvals.submit({ ...request, approvalId: 'bad', hookPid: -1 })).toThrow();
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+
+it('identifies a Devin hook by the verified launch, including a receipt arriving after the hook', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'approval-task-'));
+  const store = new GatewayStore(directory);
+  try {
+    const owner = { id: 'a', label: 'A', actions: ['APPROVE'], resources: [] } as unknown as Device;
+    const peer = { ...owner, id: 'b' };
+    store.put('device', owner.id, owner);
+    const approvals = new GatewayApprovals(store, { activeDevices: () => [owner, peer] });
+    const origin = { requestKey: 'mobile-' + 'a'.repeat(64), backendStoreId: 'store' };
+    const row = { deviceId: 'a', sourceKey: origin.requestKey, backendStoreId: 'store',
+      engineId: 'devin', wire: { requestKey: origin.requestKey, adoptSessionId: 'source' }, state: 'DISPATCHED' };
+    store.put('local-launch', 'launch', row);
+    const card = { agent: 'claude', toolName: 'exec', question: 'run', sessionTitle: 'source', origin };
+    approvals.submit({ ...card, approvalId: 'one' });
+    expect(approvals.lookup(owner, 'one')).toMatchObject({ agent: 'devin', shouldAutoPresent: true });
+    expect(approvals.lookup(owner, 'one')).not.toHaveProperty('originTaskId');
+    store.put('local-launch', 'launch', { ...row, state: 'OBSERVED', taskId: 'target' });
+    expect(approvals.lookup(owner, 'one')).toMatchObject({ originTaskId: 'target', originBackendStoreId: 'store' });
+    expect(approvals.lookup(owner, 'one')).not.toHaveProperty('sessionTitle');
+    expect(approvals.lookup(peer, 'one')).not.toHaveProperty('originTaskId');
+    expect(JSON.stringify(approvals.lookup(owner, 'one'))).not.toContain(origin.requestKey);
+    const follow = { ...origin, requestKey: 'mobile-' + 'b'.repeat(64) };
+    store.put('local-input', 'turn', { deviceId: 'a', backendStoreId: 'store', taskId: 'target',
+      sourceKey: follow.requestKey, wire: { requestKey: follow.requestKey }, state: 'DISPATCHED' });
+    approvals.submit({ ...card, approvalId: 'turn', origin: follow });
+    expect(approvals.lookup(owner, 'turn')).toMatchObject({ agent: 'devin', originTaskId: 'target' });
+    approvals.submit({ ...card, approvalId: 'other', origin: { ...origin, backendStoreId: 'other' } });
+    expect(approvals.lookup(owner, 'other')).toMatchObject({ agent: 'claude', shouldAutoPresent: false });
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
