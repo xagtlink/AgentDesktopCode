@@ -954,6 +954,26 @@ describe('LocalTaskAccess session history', () => {
     }
   });
 
+  it('forwards one bounded search term to authorized history pages only', async () => {
+    const { access, devices } = harness();    devices.get('dev1')!.launchScopes = [{ backendStoreId: STORE, projectId: 'p1', engineId: 'claude' }];
+    const read = (q:string) => remote(access,'GET', ROOT + '/history-pages',null,null,q);
+    const host = STORE+',';
+    const shared = STORE+',claude,p1';
+    const denied = STORE+',claude,ungranted';
+    const result = await read('pack=deflate&s='+host+'&s='+shared+'&s='+denied+'&q=originTest');
+    expect(result.body).toMatchObject({schemaVersion:'history-pages/1',items:[
+      {source:host,status:200,page:{items:[{id:'s'}],pages:[{cursor:'next-page'}]}},
+      {source:shared,status:200,page:{projectId:'p1',items:[{id:'s'}]}},
+      {source:denied,status:403,code:'DEVICE_SCOPE_DENIED'},
+    ]});
+    expect(fx.gets('/local/v1/history?limit=40&q=originTest')).toHaveLength(1);
+    expect(fx.gets('/local/v1/history?limit=20&engine=claude&projectId=p1&q=originTest')).toHaveLength(1);
+    for (const q of ['s='+host+'&q=x&q=y','s='+host+'&q=','s='+STORE+'&q=x',
+        's='+host+'&q='+encodeURIComponent('測'.repeat(67))]) {
+      expect(await codeOf(read(q))).toEqual({code:'INVALID_REQUEST',status:400});
+    }
+  });
+
   it('packs bounded first windows without dropping permissions, source order or cursors', async () => {
     const { access } = harness();
     const read = (q:string) => remote(access,'GET', ROOT + '/history-pages',null,null,q);

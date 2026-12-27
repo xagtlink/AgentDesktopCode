@@ -984,7 +984,9 @@ export class LocalTaskAccess {
     const params = new URLSearchParams(query);
     const sources = params.getAll('s');
     const packed = params.get('pack') === 'deflate';
-    if (!sources.length || sources.length > (packed ? 20 : 10) || sources.length + Number(packed) !== params.size ||
+    const term = params.get('q');
+    if (term !== null && (!term.trim() || Buffer.byteLength(term) > 200)) fail('INVALID_REQUEST', 400);
+    if (!sources.length || sources.length > (packed ? 20 : 10) || sources.length + Number(packed) + Number(term !== null) !== params.size ||
         new Set(sources).size !== sources.length) fail('INVALID_REQUEST', 400);
     const requests = sources.map(source => {
       // A store alone selects questions, a trailing comma means all engines.
@@ -995,9 +997,13 @@ export class LocalTaskAccess {
       id(backend);
       if (engine || parts.length === 3) id(engine);
       if (project !== undefined) id(project);
-      const args = new URLSearchParams({limit:'20'});
+      // Match single-page search limits and leave the cursor bound to
+      // the original worker query. Questions have no search parameter.
+      if (term !== null && parts.length === 1) fail('INVALID_REQUEST', 400);
+      const args = new URLSearchParams({limit:term !== null && !project ? '40' : '20'});
       if (engine) args.set('engine',engine);
       if (project) args.set('projectId',project);
+      if (term !== null) args.set('q', term);
       const questions = parts.length === 1;
       return { source, path: ROOT + '/' + backend + (questions ? '/history/questions' : '/history'),
         query: questions ? null : args.toString() };
