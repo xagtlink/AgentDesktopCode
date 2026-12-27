@@ -750,6 +750,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     capabilities.screen = ctx.config.screenUrl !== undefined;
     if (ctx.localTasks) {
       capabilities.historyPages = true;
+      capabilities.historySearch = true;
       capabilities.historyDeflate = true;
     }
     if (device.ownerPhone) capabilities.ownerPhone = true;
