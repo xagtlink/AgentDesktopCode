@@ -41,6 +41,7 @@ export interface MemberRelayOptions {
 }
 
 interface ParallelLane {
+  probe?: () => Promise<number | null>;
   connected: boolean;
   assignmentId?: string;
   endpoint?: string;
@@ -48,6 +49,7 @@ interface ParallelLane {
 }
 
 interface ActiveRelay {
+  probe?: () => Promise<number | null>;
   readonly generation: number;
   identity: CloudMemberIdentity;
   readonly abort: AbortController;
@@ -231,6 +233,18 @@ export class MemberRelay {
       connectedNodeIds: [...new Set([relay.connectedNodeId, ...[...relay.parallel].filter(([, lane]) => lane.connected).map(([node]) => node)].filter(Boolean))] };
   }
 
+  /** The caller can only name an existing authenticated lane, never a URL. */
+  async probeNode(nodeId: string): Promise<number | null> {
+    const relay = this.active;
+    if (!relay || relay.abort.signal.aborted || !nodeId) return null;
+    const lane = () => relay.connectedNodeId === nodeId ? relay.probe
+      : relay.parallel.get(nodeId)?.connected ? relay.parallel.get(nodeId)?.probe : undefined;
+    const probe = lane();
+    if (!probe) return null;
+    const ms = await probe();
+    return relay === this.active && !relay.abort.signal.aborted && lane() === probe ? ms : null;
+  }
+
   async measure(): Promise<Json> {
     const catalog = await this.catalog();
     const nodes = Array.isArray(catalog.nodes) ? catalog.nodes.filter(isRecord) : [];
@@ -310,8 +324,8 @@ export class MemberRelay {
         lane.endpoint = ticket.endpoint;
         return { ticket: ticket.ticket, endpoint: ticket.endpoint, nodeId: node };
       },
-      onAuthenticated: () => { lane.connected = !stop.aborted; },
-      onDisconnected: () => { lane.connected = false; },
+      onAuthenticated: (_, probe) => { lane.probe = probe; lane.connected = !stop.aborted; },
+      onDisconnected: () => { lane.connected = false; lane.probe = undefined; },
       ...(this.opts.connect !== undefined ? { connect: this.opts.connect } : {}),
       ...(this.opts.sleep !== undefined ? { sleep: this.opts.sleep } : {}),
       onError: this.opts.onError,
@@ -537,9 +551,10 @@ export class MemberRelay {
               return { ...ticket, ticket: ticket.ticket, endpoint: ticket.endpoint, nodeId: relay.dialingNodeId };
             },
             stop: AbortSignal.any([relay.abort.signal, channel.signal]),
-            onAuthenticated: (nodeId) => {
+            onAuthenticated: (nodeId, probe) => {
               if (this.active !== relay || channel.signal.aborted) return;
               relay.connectedNodeId = nodeId;
+              relay.probe = probe;
               relay.primaryFailures = 0;
               this.phase = 'linked';
               this.detail = undefined;
@@ -548,6 +563,7 @@ export class MemberRelay {
             onDisconnected: () => {
               if (this.active !== relay) return;
               relay.connectedNodeId = undefined;
+              relay.probe = undefined;
               this.phase = 'connecting';
               this.primaryFailed(relay);
             },
