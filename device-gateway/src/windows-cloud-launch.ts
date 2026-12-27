@@ -307,6 +307,10 @@ export class WindowsCloudLaunch {
   // park the request until someone decides on the computer itself.
   // -------------------------------------------------------------------------
 
+  hasWorkspaceSession(): boolean {
+    return this.session() !== undefined;
+  }
+
   private requireSession(): Session {
     const session = this.session();
     if (!session) fail('CLOUD_SESSION_REQUIRED', 409);

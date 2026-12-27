@@ -535,6 +535,7 @@ export interface GatewayContext {
   /** Phone-workspace proposals: catalog+grant view, member proposals and the
    *  owner-side decision seam (Windows applies directly; elsewhere pending). */
   cloudLaunchWorkspaces?: {
+    available(): boolean;
     directory(): Promise<JsonObject>;
     propose(device: { id?: string }, body: JsonObject): Promise<JsonObject>;
     proposal(proposalId: string): Promise<JsonObject>;

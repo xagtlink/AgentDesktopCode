@@ -1225,6 +1225,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (ownerGrantStorage && cloudLaunch && !cloudRecoveryOnly) {
     ctx.cloudLaunchGrant = request => cloudLaunch.ownerGrant(request);
     ctx.cloudLaunchWorkspaces = {
+      available: () => cloudLaunch.hasWorkspaceSession(),
       directory: () => cloudLaunch.workspaceDirectory(),
       propose: (device, body) => cloudLaunch.proposeScopes(device, body),
       proposal: proposalId => cloudLaunch.proposalStatus(proposalId),
