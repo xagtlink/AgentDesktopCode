@@ -50,6 +50,8 @@ interface Pending {
   nextPollAt: number;
   emailChallenge?: { email: string; codeId: string };
   verifyingEmail?: boolean;
+  choices?: Map<string, number>;
+  replacing?: string;
 }
 
 const writeSessionFile = (file: string, session: Session): void => {
@@ -310,9 +312,59 @@ export class MemberEnrollment {
       ...(typeof value.qrToken === 'string' ? { qrToken: value.qrToken } : {}) };
   }
 
+  async recoveryList(id: unknown, code: unknown): Promise<Json> {
+    const pending = this.pending;
+    if (!pending || id !== pending.id || !pending.emailChallenge || pending.choices ||
+        pending.verifyingEmail || pending.expiresAt <= Date.now()) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) fail('VALIDATION', 400);
+    pending.verifyingEmail = true;
+    try {
+      const {ok, status, value} = await this.request(pending.origin, '/link/recovery-list',
+        {...pending.emailChallenge, code, deviceCode:pending.deviceCode});
+      if (this.pending !== pending) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+      if (!ok) fail(memberEmailError(value), status);
+      if (!Array.isArray(value.items)) fail('MEMBER_DEVICE_REQUEST_REJECTED', 502);
+      const choices = new Map<string, number>();
+      const items = value.items.map((item: unknown) => {
+        if (!isRecord(item) || !identifier(item.deviceId) || choices.has(item.deviceId) ||
+            typeof item.name !== 'string' || !safeSeconds(item.revision, Number.MAX_SAFE_INTEGER))
+          fail('MEMBER_DEVICE_REQUEST_REJECTED', 502);
+        choices.set(item.deviceId, item.revision);
+        return {deviceId:item.deviceId, name:item.name, revision:item.revision,
+          platform:typeof item.platform === 'string' ? item.platform : null,
+          lastSeenAt:typeof item.lastSeenAt === 'string' ? item.lastSeenAt : null};
+      });
+      pending.choices = choices;
+      return {items};
+    } finally { pending.verifyingEmail = false; }
+  }
+
+  async replaceDevice(id: unknown, deviceId: unknown, revision: unknown): Promise<Json> {
+    const pending = this.pending;
+    if (!this.enroll || !pending || id !== pending.id || !identifier(deviceId) ||
+        !safeSeconds(revision, Number.MAX_SAFE_INTEGER) || pending.choices?.get(deviceId) !== revision ||
+        (pending.replacing && pending.replacing !== deviceId) || pending.expiresAt <= Date.now() ||
+        pending.verifyingEmail) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    if (!pending.emailChallenge) return this.poll(id);
+    pending.verifyingEmail = true;
+    pending.replacing = deviceId;
+    try {
+      const deviceCode = pending.deviceCode;
+      const payload = ['link-replace-v1', deviceCode, deviceId, String(revision)].join('\n');
+      const signature = this.enroll.device().sign(Buffer.from(payload));
+      const {ok, status, value} = await this.request(pending.origin, '/link/recovery-confirm',
+        {deviceCode, deviceId, revision, signature});
+      if (this.pending !== pending) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+      if (!ok) fail(value.code === 'REVISION_CONFLICT' ? value.code : memberEmailError(value), status);
+      if (value.status !== 'approved') fail('MEMBER_AUTHORIZATION_REJECTED', 409);
+      pending.emailChallenge = undefined;
+      return await this.poll(id);
+    } finally { pending.verifyingEmail = false; }
+  }
+
   async confirmEmail(id: unknown, code: unknown): Promise<Json> {
     const pending = this.pending;
-    if (!pending || id !== pending.id) fail('MEMBER_ENROLLMENT_CHANGED', 409);
+    if (!pending || pending.choices || id !== pending.id) fail('MEMBER_ENROLLMENT_CHANGED', 409);
     if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) fail('VALIDATION', 400);
     if (!pending.emailChallenge) return this.poll(id);
     if (pending.expiresAt <= Date.now()) fail('NOT_FOUND', 404);
