@@ -7,6 +7,7 @@ internal static class ContractChecks
     {
         switch (mode)
         {
+            case "contract-member-phones": MemberPhonesCheck(); break;
             case "contract-pipe-contention": PipeContentionCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-screen-input": ScreenInputAsync().GetAwaiter().GetResult(); break;
             case "contract-relay-lines": RelayLines(); break;
@@ -106,6 +107,18 @@ internal static class ContractChecks
             ChatGptCredentials.Change(id, null, file);
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static void MemberPhonesCheck()
+    {
+        static JsonObject Row(string id, string kind = "phone") => new()
+        {
+            ["kind"] = kind, ["deviceId"] = id, ["name"] = "Phone", ["platform"] = "ios", ["presence"] = "offline"
+        };
+        var phones = MemberPhone.FromRows([Row("a"), Row("desktop", "pc"), Row("b"), Row("a"), Row("")]);
+        if (phones.Length != 2 || phones[0].Name == phones[1].Name || phones[0].Key != MemberPhone.KeyFor("a") ||
+            phones[0].Key == phones[1].Key || phones[1].Presence != "离线" || phones[1].Platform != "iOS")
+            throw new InvalidOperationException("Member phone identity or visibility changed.");
     }
 
     private static void MemberLogoutCheck()
