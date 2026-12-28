@@ -412,3 +412,33 @@ it('keeps a completed rotation if an unrelated account switch was cancelled', as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('binds a replacement to one offered slot and keeps the exchange code and proof local', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'link-recovery-'));
+  try {
+    const keys = new DeviceKeys(new FileDeviceKeyStore(join(dir, 'device.json')));
+    const pacRelay = {personalHostId:'host', storeId:'store', certificateSha256:'a'.repeat(64)};
+    const fetcher: typeof fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/email-code')) return Response.json({deviceCode, codeId:'id', interval:1, expiresIn:60, resendAfter:1});
+      if (path.endsWith('/recovery-list')) return Response.json({items:[{deviceId:'old', revision:2, name:'PC', extra:'hidden'}]});
+      if (path.endsWith('/recovery-confirm')) {
+        const signature = keys.identity().sign(Buffer.from(['link-replace-v1', deviceCode, 'old', '2'].join('\n')));
+        expect(JSON.parse(String(init?.body))).toEqual({deviceCode, deviceId:'old', revision:2, signature});
+        return Response.json({status:'approved'});
+      }
+      if (path.endsWith('/oauth/token')) return Response.json(token);
+      throw Error('unexpected request');
+    };
+    const member = new MemberEnrollment(join(dir,'session.json'), 'new', () => {}, fetcher,
+      {device:() => keys.identity(), pacRelay});
+    const {id} = await member.begin(origin, false, {email:'user@example.test'});
+    expect(await member.recoveryList(id,'123456')).toEqual({items:[
+      {deviceId:'old', revision:2, name:'PC', platform:null, lastSeenAt:null}]});
+    expect(member.status()).toEqual({state:'pending'});
+    await expect(member.replaceDevice(id,'other',2)).rejects.toMatchObject({code:'MEMBER_ENROLLMENT_CHANGED'});
+    await expect(member.replaceDevice(id,'old',1)).rejects.toMatchObject({code:'MEMBER_ENROLLMENT_CHANGED'});
+    expect(await member.replaceDevice(id,'old',2)).toMatchObject({state:'signed_in'});
+    member.stop();
+  } finally { rmSync(dir,{recursive:true, force:true}); }
+});
