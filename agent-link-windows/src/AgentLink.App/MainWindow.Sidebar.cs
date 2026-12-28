@@ -56,7 +56,9 @@ public partial class MainWindow
     private void ApplyLibraryFilter(string? source, string? workspace, string? focusFilter = null)
     {
         engine = source;
-        workspaceFilter = workspace;
+        workspaceFilter = workspace is null or IndependentWorkspace or PinnedWorkspace ||
+            catalog.Current.WorkspacesFor(source).Any(space => SameWorkspace(space.Directory, workspace))
+            ? workspace : null;
         RenderLibrarySidebar();
         RenderSessions(focusFilter);
     }

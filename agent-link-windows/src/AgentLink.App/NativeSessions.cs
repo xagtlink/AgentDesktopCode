@@ -13,6 +13,9 @@ internal sealed record NativeSession(string Engine, string Id, string? Workspace
 internal sealed record NativeMessage(string Role, string Text);
 internal sealed record NativeCatalog(NativeWorkspace[] Workspaces, NativeSession[] Sessions, string[] Errors)
 {
+    internal IEnumerable<NativeWorkspace> WorkspacesFor(string? engine) =>
+        Workspaces.Where(space => engine == null || space.Engine == engine);
+
     internal static readonly NativeCatalog Empty = new([], [], []);
 }
 
@@ -91,10 +94,39 @@ internal sealed class NativeSessions
 
     internal static string Name(string engine) => EngineCatalog.Name(engine);
 
+    internal static bool GrokInstalled => File.Exists(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Programs", "cursor", "resources", "app", "bin", "grok-build.cmd"));
+
+    private static bool GrokRunning()
+    {
+        try
+        {
+            var serving = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".grok", "agent-host-daemon", "serving");
+            if (!Directory.Exists(serving)) return false;
+            foreach (var file in Directory.EnumerateFiles(serving, "*.json"))
+            {
+                if (!int.TryParse(Path.GetFileNameWithoutExtension(file), out var pid)) continue;
+                try
+                {
+                    using var daemon = Process.GetProcessById(pid);
+                    if (daemon.ProcessName == "node" && daemon.MainModule?.FileName is { } path &&
+                        path.EndsWith(@"\resources\app\resources\helpers\node.exe", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+
     internal static bool IsRunning(string engine, IReadOnlyList<ManagedAgent> managed) => engine switch
     {
         "claude-desktop" => HasDesktopWindow("Claude"),
         "codex-desktop" => HasDesktopWindow("ChatGPT") || HasDesktopWindow("Codex"),
+        "grok" => GrokRunning() || managed.Any(agent => agent.Running && agent.Engine == engine),
         "devin" => HasDesktopWindow("Devin") || managed.Any(agent => agent.Running && agent.Engine == engine),
         "opencode" => HasDesktopWindow("OpenCode") || managed.Any(agent => agent.Running && agent.Engine == engine),
         _ => managed.Any(agent => agent.Running && agent.Engine == engine),

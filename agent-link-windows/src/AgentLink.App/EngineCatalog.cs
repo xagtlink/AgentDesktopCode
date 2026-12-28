@@ -140,6 +140,7 @@ internal static class EngineCatalog
     {
         var ids = new List<string>();
         ids.AddRange(NativeDisplay);
+        if (NativeSessions.GrokInstalled) ids.Add("grok");
         if (managed is not null) ids.AddRange(managed.Select(item => item.Engine));
         if (sessions is not null) ids.AddRange(sessions);
         ids.AddRange(registered);
