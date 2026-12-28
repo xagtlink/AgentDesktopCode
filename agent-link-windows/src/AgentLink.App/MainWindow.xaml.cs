@@ -221,8 +221,7 @@ public partial class MainWindow : Window
                 case "设备列表": await RenderDevicesAsync(version); return;
                 case "用量": await RenderUsageAsync(version, force); return;
                 case "MCP 连接":
-                    Page.Content = new McpPage(managed, accessMcpEngine, accessMcpPath);
-                    accessMcpEngine = accessMcpPath = null;
+                    RenderMcpInfo();
                     return;
             }
             if (Page.Content is not DockPanel || current != "")

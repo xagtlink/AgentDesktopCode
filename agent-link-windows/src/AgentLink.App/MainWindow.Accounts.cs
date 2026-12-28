@@ -12,7 +12,8 @@ public partial class MainWindow
     {
         var body = SetPage("设备列表", null, LibraryButton("刷新", () => _ = RenderAsync()));
         var deviceIcon = "M1,2 H15 V11 H1 Z M8,11 V14 M4,14 H12";
-        body.Children.Add(SettingsRow(Environment.MachineName, "Windows", LibraryGlyph(deviceIcon, "LinkSecondary", 20), Text("本机", 12, "LinkLibraryAccent")));
+        var summary = Text("会员账号下的电脑和手机 · 查看接入时间或删除设备时需验证会员身份。", 13, "LinkSecondary");
+        body.Children.Add(summary);
         var hint = Text("正在读取账号状态…", 13, "LinkSecondary");
         hint.Margin = new(5, 12, 0, 0);
         body.Children.Add(hint);
@@ -23,35 +24,63 @@ public partial class MainWindow
             if (!status.Ok || status.Data is null) { hint.Text = "暂时无法读取账号状态。"; return; }
             if (status.Data["memberSignedIn"]?.GetValue<bool>() != true && ToText(status.Data["memberState"]) != "LINKED")
             {
-                body.Children.Remove(hint);
+                hint.Text = "登录会员后可查看该账号下的电脑和手机。";
                 return;
+            }
+            var member = ToText(status.Data["memberId"]);
+            var origin = ToText(status.Data["memberServiceOrigin"]);
+            var service = MemberDeviceManager.Center(origin);
+            void Manage(string? target)
+            {
+                if (member is not { Length: > 0 } || service == null) return;
+                new MemberDeviceManager(service, member, target) { Owner = this }.ShowDialog();
+                if (version == pageVersion) _ = RenderAsync();
+            }
+            if (member is { Length: > 0 } && service != null)
+            {
+                var manage = LibraryButton("接入时间与删除设备…", () => Manage(null));
+                manage.HorizontalAlignment = HorizontalAlignment.Left;
+                manage.Margin = new Thickness(0, 10, 0, 10);
+                body.Children.Add(manage);
             }
             hint.Text = "正在读取会员设备…";
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var seen = new HashSet<string>();
-            string? cursor = null;
+            string? cursor = "0";
             string? instance = null;
             var devices = new List<JsonObject>();
             bool computersOnly;
-            string? center = null;
+            string? centerUrl = null;
             do
             {
-                var reply = await LinkProtocol.CallFilesAsync(new("memberDeviceDirectory", cursor, new JsonObject { ["instance"] = instance }), deadline.Token);
+                var request = new LinkRequest("memberDeviceDirectory", cursor, new JsonObject { ["instance"] = instance });
+                LinkReply reply;
+                try { reply = await LinkProtocol.CallFilesAsync(request, deadline.Token); }
+                catch (Exception error) when (IsUnavailable(error) && !deadline.IsCancellationRequested)
+                {
+                    await Task.Delay(500, deadline.Token);
+                    reply = await LinkProtocol.CallFilesAsync(request, deadline.Token);
+                }
+                if (!reply.Ok && !deadline.IsCancellationRequested && version == pageVersion)
+                {
+                    await Task.Delay(500, deadline.Token);
+                    reply = await LinkProtocol.CallFilesAsync(request, deadline.Token);
+                }
                 if (version != pageVersion) return;
                 if (!reply.Ok || reply.Data?["items"] is not JsonArray items) { hint.Text = reply.Error ?? "暂时无法读取会员设备。"; return; }
                 computersOnly = reply.Data["computersOnly"]?.GetValue<bool>() == true;
                 instance = ToText(reply.Data["instance"]);
-                center = ToText(reply.Data["memberDevicesUrl"]);
+                centerUrl = ToText(reply.Data["memberDevicesUrl"]);
                 foreach (var item in items.OfType<JsonObject>())
-                    if (item["thisDevice"]?.GetValue<bool>() != true && ToText(item["deviceId"]) is { } id && seen.Add(id)) devices.Add(item);
+                    if (ToText(item["deviceId"]) is { } id && seen.Add(id)) devices.Add(item);
                 var next = ToText(reply.Data["nextCursor"]);
                 if (next is not null && (!int.TryParse(next, out var offset) || offset <= int.Parse(cursor ?? "0")))
                     throw new IOException("设备分页无效。");
                 cursor = next;
             } while (cursor is not null);
             hint.Text = computersOnly ? "已同步会员电脑。完整设备列表可在会员中心查看。" :
-                devices.Count == 0 ? "当前账号仅有这台设备。" : $"此账号的其他设备 · {devices.Count}";
-            if (computersOnly && Uri.TryCreate(center, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps)
+                devices.Count == 0 ? "账号暂无设备。" : $"已接入设备 · {devices.Count}";
+            if (computersOnly && Uri.TryCreate(centerUrl, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps)
             {
                 var all = LibraryButton("在会员中心查看全部设备 ↗", () =>
                 {
@@ -61,17 +90,28 @@ public partial class MainWindow
                 all.HorizontalAlignment = HorizontalAlignment.Left;
                 body.Children.Add(all);
             }
-            foreach (var device in devices)
+            foreach (var device in devices.OrderByDescending(d => (bool?)d["thisDevice"] == true))
             {
                 var pc = ToText(device["kind"]) == "pc";
-                var kind = ToText(device["platform"]) ?? (pc ? "电脑" : ToText(device["kind"]) == "phone" ? "手机" : "设备");
+                var self = (bool?)device["thisDevice"] == true;
+                var os = ToText(device["platform"]);
+                var kind = self ? "Windows · 本机" : pc ? os ?? "电脑" :
+                    (LinkWindow.PlatformName(os) ?? os ?? "系统未知") + (ToText(device["kind"]) == "phone" ? " · 手机" : " · 设备");
                 var presence = ToText(device["presence"]) switch
                 {
                     "online" => "在线", "offline" => "离线", "recently_active" => "最近活跃", "last_active" => "曾经活跃",
                     "local_only" => "本地配对", "legacy" => "文件设备", _ => "",
                 };
-                body.Children.Add(SettingsRow(ToText(device["name"]) ?? kind, kind, LibraryGlyph(pc ? deviceIcon : "M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary", 19),
-                    Text(presence, 12, presence == "在线" ? "LinkReady" : "LinkSecondary")));
+                var trailing = new StackPanel { Orientation = Orientation.Horizontal };
+                trailing.Children.Add(Text(presence, 12, presence == "在线" ? "LinkReady" : "LinkSecondary"));
+                if (!self && !computersOnly && member is { Length: > 0 } && service != null)
+                {
+                    var button = LibraryButton("详情与删除…", () => Manage(ToText(device["deviceId"])));
+                    button.Margin = new Thickness(12, 0, 0, 0);
+                    trailing.Children.Add(button);
+                }
+                body.Children.Add(SettingsRow(ToText(device["name"]) ?? kind, kind,
+                    LibraryGlyph(pc ? deviceIcon : "M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary", 19), trailing));
             }
         }
         catch (Exception error) when (IsUnavailable(error)) { if (version == pageVersion) hint.Text = "暂时无法读取设备，请刷新重试。"; }
@@ -94,12 +134,19 @@ public partial class MainWindow
                 return;
             }
             body.Children.Remove(hint);
-            if (reports.Count == 0) body.Children.Add(SectionLabel("尚未读取到 Codex、Claude 或 Grok 订阅账户，请在对应 Agent 登录后刷新。"));
+            if (!reports.OfType<JsonObject>().Any(r => ToText(r["sourceId"]) == "claude"))
+                body.Children.Add(SectionLabel("Claude 未检测到本机订阅登录。API 或第三方渠道的余额请在服务商处查看。"));
             foreach (var entry in reports.OfType<JsonObject>())
             {
                 var provider = ToText(entry["sourceLabel"]) ?? "Agent";
                 var report = entry["report"];
                 var name = ToText(entry["account"]?["label"]);
+                if (ToText(report?["status"]) == "error" && entry["lastSuccessful"]?["report"] is JsonObject previous &&
+                    DateTimeOffset.TryParse(ToText(entry["lastSuccessful"]?["fetchedAt"]), out var at))
+                {
+                    report = previous;
+                    body.Children.Add(SectionLabel($"{provider} 刷新失败，以下为 {at.ToLocalTime():HH:mm} 的历史额度。"));
+                }
                 var plan = ToText(report?["planLabel"]);
                 var source = ToText(entry["sourceId"]);
                 body.Children.Add(SettingsRow(provider, name ?? "本机登录账户",
@@ -108,16 +155,23 @@ public partial class MainWindow
                 if (ToText(report?["status"]) != "available")
                 {
                     var reason = ToText(report?["problem"]?["kind"]);
-                    body.Children.Add(SectionLabel(reason is "expired" or "rejected"
-                        ? "登录已过期或授权被拒绝，请在 " + provider + " 中确认账号后刷新。"
-                        : "暂时无法取得账户额度，请稍后刷新。"));
+                    var detail = ToText(report?["problem"]?["detail"]);
+                    body.Children.Add(SectionLabel(detail switch
+                    {
+                        "GROK_DESKTOP_TIMEOUT" => "Grok 额度查询超时，请检查网络后刷新。",
+                        "GROK_DESKTOP_DAEMON_UNAVAILABLE" => "请启动 Grok Build 桌面版并登录，再点击刷新。",
+                        "GROK_DESKTOP_NO_PERSONAL_QUOTA" => "当前 Grok 账号未提供个人套餐额度。",
+                        "GROK_LOGIN_REQUIRED" => "请先登录 Grok CLI。",
+                        _ when reason is "expired" or "rejected" => "请在 " + provider + " 中重新确认登录后刷新。",
+                        _ => provider + " 暂未返回额度，请检查网络和登录状态后刷新。"
+                    }));
                     continue;
                 }
                 var windows = report?["windows"] as JsonArray;
                 var balances = report?["balances"] as JsonArray;
                 foreach (var limit in windows?.OfType<JsonObject>() ?? [])
                 {
-                    var label = ToText(limit["id"]) switch { "weekly" or "seven_day" => "每周限额", "five_hour" => "5 小时限额", _ => ToText(limit["label"]) ?? "账户限额" };
+                    var label = ToText(limit["label"]) switch { "Weekly" => "每周限额", "5-hour" => "5 小时限额", _ => ToText(limit["id"]) switch { "weekly" or "seven_day" => "每周限额", "monthly" => "每月限额", "five_hour" => "5 小时限额", _ => ToText(limit["label"]) ?? "账户限额" } };
                     var left = limit["remainingPct"]?.GetValue<double>();
                     var row = new DockPanel { Margin = new(3, 12, 3, 4) };
                     var amount = Text(left is null ? "未提供" : $"剩余 {left:0.#}%", 14, left is < 15 ? "LinkWarn" : "LinkText");

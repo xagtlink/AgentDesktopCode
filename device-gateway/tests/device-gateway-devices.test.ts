@@ -1032,6 +1032,10 @@ describe('owner views', () => {
     expect(list).toHaveLength(1);
     expect(list[0].deviceGrantId).toBe(issued.deviceGrantId);
     expect(list[0].label).toBe('Tablet');
+    expect(Number.isFinite(Date.parse(String(list[0].pairedAt)))).toBe(true);
+    expect(list[0].platform).toBeUndefined();
+    store.put('NOTICE_ROUTE', issued.deviceGrantId as string, {apns: {enabled:true}});
+    expect(devices.devices()[0].platform).toBe('ios');
     expect(list[0].grantRevision).toBe('1');
     const reqs = devices.requests();
     expect(reqs).toHaveLength(1);

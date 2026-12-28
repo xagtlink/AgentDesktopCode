@@ -91,24 +91,32 @@ internal static class AgentQuotaStore
     internal static async Task<bool> RefreshAsync(bool force = false)
     {
         if (!force && Fresh) return true;
-        if (!await gate.WaitAsync(0)) return false;
+        await gate.WaitAsync();
         try
         {
             if (!force && Fresh) return true;
             try
             {
                 var args = force ? new JsonObject { ["force"] = true } : null;
-                var reply = await LinkProtocol.CallAsync(new("accountUsage", Args: args));
+                LinkReply reply;
+                try { reply = await LinkProtocol.CallAsync(new("accountUsage", Args: args)); }
+                catch (Exception error) when (MainWindow.IsUnavailable(error))
+                {
+                    await Task.Delay(500);
+                    reply = await LinkProtocol.CallAsync(new("accountUsage", Args: args));
+                }
                 if (!reply.Ok || reply.Data is null)
                 {
                     Clear(reply.Error ?? "暂时无法查询账户额度。");
                     return false;
                 }
                 var nextReports = reply.Data["reports"] as JsonArray ?? [];
+                if (reports != null) RetainRecentQuota(nextReports, reports, DateTimeOffset.UtcNow);
                 reports = nextReports.DeepClone() as JsonArray;
                 quotas.Clear();
                 foreach (var (source, quota) in Decode(nextReports)) quotas[source] = quota;
-                fetchedAt = DateTimeOffset.UtcNow;
+                fetchedAt = nextReports.OfType<JsonObject>().Any(r => (string?)r["report"]?["status"] != "available")
+                    ? DateTimeOffset.UtcNow - CacheTtl + TimeSpan.FromSeconds(30) : DateTimeOffset.UtcNow;
                 lastError = null;
                 return true;
             }
@@ -119,6 +127,23 @@ internal static class AgentQuotaStore
             }
         }
         finally { gate.Release(); }
+    }
+
+    // Never transfer a reading across users or treat it as a fresh tray quota.
+    internal static void RetainRecentQuota(JsonArray next, JsonArray prior, DateTimeOffset now)
+    {
+        foreach (var entry in next.OfType<JsonObject>())
+        {
+            if ((string?)entry["sourceId"] != "codex" || (string?)entry["report"]?["status"] != "error" ||
+                (string?)entry["account"]?["label"] is not { Length: > 0 } account ||
+                (string?)entry["id"] is not { Length: > 0 } id) continue;
+            var match = prior.OfType<JsonObject>().FirstOrDefault(old => (string?)old["id"] == id &&
+                (string?)old["account"]?["label"] == account && (string?)old["sourceId"] == "codex");
+            var last = (string?)match?["report"]?["status"] == "available" ? match : match?["lastSuccessful"];
+            if (last?["report"] is JsonObject report && DateTimeOffset.TryParse((string?)last["fetchedAt"], out var at)
+                && at <= now && now - at < TimeSpan.FromMinutes(30))
+                entry["lastSuccessful"] = new JsonObject { ["report"] = report.DeepClone(), ["fetchedAt"] = at.ToString("O") };
+        }
     }
 
     private static void Clear(string error)
