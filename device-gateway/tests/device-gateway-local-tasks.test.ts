@@ -1108,7 +1108,7 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
-  it('only resumes native directories via a ready managed default granted to this phone', async () => {
+  it('resumes via PC Agent control without a workspace selection and rechecks revocation', async () => {
     const {access, devices, auth} = harness(undefined, 'managed-claude-test');
     const device = devices.get('dev1')!;
     const target = {backendStoreId: STORE, projectId: 'p1', engineId: 'claude'};
@@ -1120,20 +1120,18 @@ describe('LocalTaskAccess session history', () => {
     fx.launchReply = {status: 200, body: {taskId: 'native-new1', engineId: 'claude', engineVersion: '1'}};
     const read = () => remote(access, 'GET', ROOT + '/' + STORE + '/history/sessions/native-2', null, null,
       'engine=claude&continuation=1');
-    const group = {group: 'system-default', ready: true, targets: [target]};
-    for (const invalid of [{...group, ready: false}, {...group, group: 'custom'},
-      {...group, targets: [{...target, backendStoreId: 'other'}]}]) {
-      workspaceOwner(auth, {catalogs: {dev1: [invalid], dev2: [group]}});
-      expect((await codeOf(read())).status).toBe(404);
-    }
-    workspaceOwner(auth, {catalogs: {dev1: [group]}});
+    device.actions = ['OBSERVE', 'LAUNCH'];
+    // No workspace catalog on first open, e.g. immediately after pairing.
     const route = ((await read()).body as {continuation: {route: string}}).continuation.route;
     const send = () => remote(access, 'POST', ROOT + '/' + STORE + '/tasks', {
       requestKey: 'message-1', engineId: 'claude', continueSessionId: 'native-2',
       instruction: 'continue', optionsRevision: 'v1', sessionRoute: route}, 'message-1');
-    workspaceOwner(auth, {catalogs: {dev1: []}});
-    expect((await codeOf(send())).status).toBe(404);
-    workspaceOwner(auth, {catalogs: {dev1: [group]}});
+    device.engineControlBlocks = [{engineId: 'claude', backendStoreIds: [STORE]}];
+    expect((await codeOf(read())).status).toBe(404);
+    expect((await codeOf(send())).status).toBe(403);
+    expect(fx.posts('/local/v1/tasks')).toHaveLength(0);
+    device.engineControlBlocks = [];
+    workspaceOwner(auth, {catalogs: {dev1: [{group: 'custom', ready: false, targets: [target]}]}});
     await send();
     expect(fx.posts('/local/v1/tasks')[0]?.body).toMatchObject({hostSession: true, adoptSessionId: 'native-2'});
   });
