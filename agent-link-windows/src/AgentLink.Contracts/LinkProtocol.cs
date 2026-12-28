@@ -71,9 +71,23 @@ public static class LinkProtocol
         deadline.CancelAfter(timeout);
         await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        await pipe.ConnectAsync(750, deadline.Token);
+        try { await pipe.ConnectAsync(750, deadline.Token); }
+        catch (TimeoutException) when (name == Pipe && HostPresent())
+        {
+            // The Host accepts one connection at a time. A remote profile read can
+            // occupy it longer than the startup probe. Wait only for the remaining
+            // request budget, before writing anything that could change state.
+            await pipe.ConnectAsync(deadline.Token);
+        }
         await WriteAsync(pipe, request, deadline.Token);
         return await ReadAsync<LinkReply>(pipe, deadline.Token);
+    }
+
+    private static bool HostPresent()
+    {
+        if (!Mutex.TryOpenExisting(HostLock, out var host)) return false;
+        host.Dispose();
+        return true;
     }
 
     public static async Task WriteAsync<T>(Stream stream, T value, CancellationToken cancellation)
