@@ -131,6 +131,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   let count = 0;
   let nextNativeId = 0;
   let unblockLaunch: (() => void) | undefined;
+  let wrongDirectory = false;
   let pauseLaunch: Promise<void> | undefined;
   const fact = (backend: string, engine: string, taskId: string, nativeSessionId: string) => ({
     taskId, storeId: backend, projectId: 'workspace', engineId: engine, generation: taskId,
@@ -154,7 +155,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     nativeCall: async (backend, method, path, input, requestKey, _deadline, recheck) => {
       recheck?.();
       if (path === '/task-preflights' && backend === 'pi-store') return { status: 200, body: {
-        projectId:'workspace', engineId:'pi', workspaceRoot:'/work', optionsRevision:'v1', botExecutionModes:['open'] } };
+        projectId:'workspace', engineId:'pi', workspaceRoot:'/work', isolatedPhoneWorkspace:true, optionsRevision:'v1', botExecutionModes:['open'] } };
       if (path === '/task-preflights') return { status: 200, body: { projectId: 'workspace', engineId: backend === 'codex-store' ? 'codex' : 'claude', botMcp:true, workspaceRoot: '/work', botWorkspaces: ['/work','/work/selected'], optionsRevision: 'v1' } };
       if (path.startsWith('/history?')) return { status: 200, body: { items: [
         { id: 'claude-original', engine: 'claude', cwd: '/work', title: '怪兽画稿' },
@@ -169,7 +170,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
         children.push(body);
         const taskId = 'native-execution-' + (++nextNativeId);
         const sid = body.adoptSessionId ?? 'new-native-session';
-        facts.set(taskId, { ...fact(backend, body.engineId!, taskId, sid), cwd: body.cwd, accessMode: body.accessMode });
+        facts.set(taskId, { ...fact(backend, body.engineId!, taskId, sid), cwd: backend === 'pi-store' ? body.cwd + '/' + (wrongDirectory ? 'native-other' : taskId) : body.cwd, accessMode: body.accessMode });
         const receipt = { taskId, operation: 'LAUNCH', requestKey, result: { round: {
           nativeSessionId: sid, nativeTurnId: 'turn-new', executionState: 'SUCCEEDED', summary: '试玩完成',
         } } };
@@ -473,6 +474,13 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(children.at(-1)).toMatchObject({engineId:'pi', accessMode:'open', botExecution:true});
     expect((await rpc('status', {delegationId:openPi.delegationId}, count)).result).toMatchObject({summary:'试玩完成'});
     expect([...messages.values()].at(-1)?.taskId).toBe(claude.taskId);
+    wrongDirectory = true;
+    const swapped = await rpc('spawn', {...pi, requestKey:'other-folder', instruction:'work', accessMode:'open'}, count);
+    await approvals.decide(owner, String(swapped.approvalId), {decision:'APPROVED'});
+    await bots.tick();
+    expect((await rpc('status', {delegationId:swapped.delegationId}, count)).result)
+      .toMatchObject({reasonCode:'NATIVE_TARGET_CHANGED'});
+    wrongDirectory = false;
     await expect(bots.create('phone', {...first, ...pi, requestKey:'unsupported-main'}))
       .rejects.toMatchObject({code:'BOT_COORDINATOR_UNSUPPORTED'});
     const restricted = await bots.create('phone', {...first, requestKey:'workspace-only', childAccessPolicy:'inherit', targets:[]});
