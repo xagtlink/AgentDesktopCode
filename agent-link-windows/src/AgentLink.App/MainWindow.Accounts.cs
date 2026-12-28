@@ -141,10 +141,11 @@ public partial class MainWindow
                 var provider = ToText(entry["sourceLabel"]) ?? "Agent";
                 var report = entry["report"];
                 var name = ToText(entry["account"]?["label"]);
-                if (ToText(report?["status"]) != "available" && entry["lastSuccessful"]?["report"] is JsonObject previous)
+                if (ToText(report?["status"]) == "error" && entry["lastSuccessful"]?["report"] is JsonObject previous &&
+                    DateTimeOffset.TryParse(ToText(entry["lastSuccessful"]?["fetchedAt"]), out var at))
                 {
                     report = previous;
-                    body.Children.Add(SectionLabel("当前查询失败，以下为上次成功读取的额度。"));
+                    body.Children.Add(SectionLabel($"{provider} 刷新失败，以下为 {at.ToLocalTime():HH:mm} 的历史额度。"));
                 }
                 var plan = ToText(report?["planLabel"]);
                 var source = ToText(entry["sourceId"]);
@@ -157,6 +158,7 @@ public partial class MainWindow
                     var detail = ToText(report?["problem"]?["detail"]);
                     body.Children.Add(SectionLabel(detail switch
                     {
+                        "GROK_DESKTOP_TIMEOUT" => "Grok 额度查询超时，请检查网络后刷新。",
                         "GROK_DESKTOP_DAEMON_UNAVAILABLE" => "请启动 Grok Build 桌面版并登录，再点击刷新。",
                         "GROK_DESKTOP_NO_PERSONAL_QUOTA" => "当前 Grok 账号未提供个人套餐额度。",
                         "GROK_LOGIN_REQUIRED" => "请先登录 Grok CLI。",

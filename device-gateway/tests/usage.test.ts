@@ -261,6 +261,8 @@ describe('Grok Build quota', () => {
   it('reads Desktop without CLI login or installation', async () => {
     const home = tmp();
     try {
+      const timedOut = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => { throw new Error('GROK_DESKTOP_TIMEOUT'); } });
+      expect((await timedOut.list()).reports[0]?.report).toMatchObject({ problem: { detail: 'GROK_DESKTOP_TIMEOUT' } });
       const desktopOnly = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => desktopQuota });
       expect((await desktopOnly.list()).reports.map(r => r.sourceId)).toEqual(['grok']);
       const loggedOut = new GatewayUsage({ home, env: {}, grokDesktopProbe: async () => desktopQuota,

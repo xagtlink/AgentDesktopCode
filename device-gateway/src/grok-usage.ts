@@ -128,7 +128,11 @@ export async function grokUsage(home: string, env: Record<string, string | undef
   };
   const desktop = async (): Promise<UsageReport> => {
     try { return grokDesktopQuotaReport(await (desktopProbe ? desktopProbe() : grokDesktopUsage(home, desktopFile!))); }
-    catch { return { status: 'unavailable', problem: { kind: 'no_quota', detail: 'GROK_DESKTOP_DAEMON_UNAVAILABLE' } }; }
+    catch (error) {
+      const detail = error instanceof Error && error.message === 'GROK_DESKTOP_TIMEOUT'
+        ? 'GROK_DESKTOP_TIMEOUT' : 'GROK_DESKTOP_DAEMON_UNAVAILABLE';
+      return { status: 'unavailable', problem: { kind: 'no_quota', detail } };
+    }
   };
   const [cliReport, desktopReport] = await Promise.all([binary || probe ? cli() : undefined, hasDesktop ? desktop() : undefined]);
   const result: UsageReportEntry[] = [];

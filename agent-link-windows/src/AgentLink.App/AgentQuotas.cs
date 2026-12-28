@@ -111,6 +111,7 @@ internal static class AgentQuotaStore
                     return false;
                 }
                 var nextReports = reply.Data["reports"] as JsonArray ?? [];
+                if (reports != null) RetainRecentQuota(nextReports, reports, DateTimeOffset.UtcNow);
                 reports = nextReports.DeepClone() as JsonArray;
                 quotas.Clear();
                 foreach (var (source, quota) in Decode(nextReports)) quotas[source] = quota;
@@ -126,6 +127,23 @@ internal static class AgentQuotaStore
             }
         }
         finally { gate.Release(); }
+    }
+
+    // Never transfer a reading across users or treat it as a fresh tray quota.
+    internal static void RetainRecentQuota(JsonArray next, JsonArray prior, DateTimeOffset now)
+    {
+        foreach (var entry in next.OfType<JsonObject>())
+        {
+            if ((string?)entry["sourceId"] != "codex" || (string?)entry["report"]?["status"] != "error" ||
+                (string?)entry["account"]?["label"] is not { Length: > 0 } account ||
+                (string?)entry["id"] is not { Length: > 0 } id) continue;
+            var match = prior.OfType<JsonObject>().FirstOrDefault(old => (string?)old["id"] == id &&
+                (string?)old["account"]?["label"] == account && (string?)old["sourceId"] == "codex");
+            var last = (string?)match?["report"]?["status"] == "available" ? match : match?["lastSuccessful"];
+            if (last?["report"] is JsonObject report && DateTimeOffset.TryParse((string?)last["fetchedAt"], out var at)
+                && at <= now && now - at < TimeSpan.FromMinutes(30))
+                entry["lastSuccessful"] = new JsonObject { ["report"] = report.DeepClone(), ["fetchedAt"] = at.ToString("O") };
+        }
     }
 
     private static void Clear(string error)
