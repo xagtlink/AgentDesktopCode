@@ -1360,6 +1360,7 @@ export class LocalTaskAccess {
       const params = new URLSearchParams(query ?? '');
       let engine = params.get('engine');
       const binding = await this.connectionForStore(backend);
+      let managedProject: string | undefined;
       if (binding.connectionId.startsWith('managed-') &&
           grants.some(scope => scope.engineId === 'codex' || scope.engineId === 'claude')) {
         const matches = grants.filter(scope => (engine === null || scope.engineId === engine) &&
@@ -1367,8 +1368,7 @@ export class LocalTaskAccess {
         if (matches.length !== 1) fail('DEVICE_SCOPE_DENIED', 403);
         engine = matches[0]!.engineId;
         params.set('engine', engine);
-        params.set('projectId', matches[0]!.projectId);
-        if (historyPage && !params.has('limit')) params.set('limit', '100');
+        managedProject = matches[0]!.projectId;
       }
       if (historyTranscript && params.get('continuation') === '1' && engine) {
         params.delete('continuation');
@@ -1378,6 +1378,12 @@ export class LocalTaskAccess {
           if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
           return { status: 200, body: found };
         }
+      }
+      // Resolve continuations across the phone's own Agent transports before
+      // restricting ordinary CLI history reads to the registered project.
+      if (managedProject) {
+        params.set('projectId', managedProject);
+        if (historyPage && !params.has('limit')) params.set('limit', '100');
       }
       const project = params.get('projectId');
       const sessionRoute = params.get('sessionRoute');
@@ -1781,9 +1787,9 @@ export class LocalTaskAccess {
           this.sessionRoute(d, s, continueSessionId) === sessionRoute);
         if (!scope) fail('DEVICE_SCOPE_DENIED', 403);
         // Only this authenticated route may ask the host to resume in its own directory.
-        const hostSession = this.canResumeHost(d, scope, (await this.connectionForStore(backend)).connectionId);
+        if (!this.canResumeHost(d, scope, (await this.connectionForStore(backend)).connectionId)) fail('DEVICE_SCOPE_DENIED', 403);
         return this.launch(token, backend, { ...message, projectId: scope.projectId,
-          sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, hostSession);
+          sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, true);
       }
       const cross = isRecord(body) && body.sharedSession === true &&
         crossSession(backend,body.projectId,body.engineId,body.adoptSessionId);
@@ -2399,15 +2405,12 @@ export class LocalTaskAccess {
     return hash(JSON.stringify([device.id, scope.backendStoreId, scope.projectId, scope.engineId, session]));
   }
 
-  // Windows shares a managed connection prefix with ordinary project workers.
-  // Only the paired phone's current, ready default grant may use native cwd.
+  // The PC grants control per Agent. The scope selects a live transport,
+  // not a working directory: only the Worker can resolve the native cwd.
   private canResumeHost(device: Device, scope: LaunchScope, connectionId: string): boolean {
     if (!connectionId.startsWith('managed-')) return true;
     const {backendStoreId, projectId, engineId} = scope;
-    const entry = this.historyGroup(device.id, engineId, projectId);
-    return entry?.group.group === 'system-default' && entry.group.ready === true &&
-      entry.target.backendStoreId === backendStoreId && allowsEngineControl(device, engineId) &&
-      !!device.actions?.includes('CONTROL') && device.actions.includes('INTERACT') &&
+    return !!device.actions?.includes('LAUNCH') && permitsLaunch(device, backendStoreId, projectId, engineId) &&
       workspaceAllowed(device.id, backendStoreId, projectId, engineId);
   }
 
@@ -2422,7 +2425,8 @@ export class LocalTaskAccess {
       const query = new URLSearchParams(params);
       query.set('projectId', projectId);
       const binding = await this.connectionForStore(backendStoreId);
-      if (this.canResumeHost(device, scope, binding.connectionId)) query.set('hostSession', '1');
+      if (!this.canResumeHost(device, scope, binding.connectionId)) continue;
+      query.set('hostSession', '1');
       if (engine === 'codex-desktop') query.set('display', 'control');
       const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
       let reply = await read();
