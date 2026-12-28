@@ -52,6 +52,7 @@ internal static class Program
         using var icon = new TrayIcon();
         var exiting = false;
         var pendingPairings = 0;
+        var adminClicks = "off";
         icon.ToggleRequested += () => { menu?.Hide(); main.Open(); };
         main.ExitRequested += () => _ = ExitAsync(confirm: false);
         var loadingMenu = false;
@@ -106,6 +107,10 @@ internal static class Program
                 .Where(engine => engine is "codex-desktop" or "codex" or "claude-desktop" or "claude" or "opencode")
                 .Select(engine => new TrayMenuEntry(TrayMenuEntryKind.Item, NativeSessions.Name(engine),
                     Action: "newSession", Id: engine, Badge: engine)).ToArray()),
+            new(TrayMenuEntryKind.CheckItem, adminClicks == "pending"
+                ? Ui.T("等待管理员确认（点击取消）", "Waiting for approval (cancel)")
+                : Ui.T("允许操作管理员窗口", "Allow clicks in administrator windows"),
+                Action: "adminClicks", Checked: adminClicks == "on", Id: adminClicks),
             new(TrayMenuEntryKind.Item, Ui.OpenMainWindow, Action: "openMain", Icon: "open"),
             new(TrayMenuEntryKind.Submenu, Ui.SettingsConnections, Icon: "settings", Children:
                 new[] { "手机列表", "Agent 接入", "设备列表", "会员信息", "用量", "MCP 连接", "启动与后台" }
@@ -122,6 +127,9 @@ internal static class Program
             switch (entry.Action)
             {
                 case "openMain": main.Open(); break;
+                case "adminClicks":
+                    await ToggleAdminClicksAsync(entry.Id == "off");
+                    break;
                 case "openRecent": main.Open("", showRecent: true); break;
                 case "openPage": main.Open(entry.Id); break;
                 case "openPhone": main.OpenPhone(entry.Id ?? "pair"); break;
@@ -147,6 +155,27 @@ internal static class Program
             }
         }
 
+        async Task ToggleAdminClicksAsync(bool enable)
+        {
+            if (enable && MessageBox.Show(Ui.T(
+                "允许有屏幕操作权限的已配对手机在本次运行中左键和右键点击管理员窗口。仅点击组件会请求管理员权限，不能操作锁屏或安全桌面。请只在信任已配对手机时开启，用完后在托盘关闭。",
+                "Paired phones with control permission can left- and right-click elevated windows for this session. Only the click component requests elevation. Locked and secure desktops remain unavailable. Enable only for trusted phones and turn off in the tray when done."),
+                Ui.T("允许操作管理员窗口？", "Allow administrator window clicks?"),
+                MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+            try
+            {
+                var reply = await LinkProtocol.CallAsync(new("adminClicks", enable ? "enable" : "disable"));
+                adminClicks = reply.Ok ? reply.Data?.GetValue<string>() ?? "off" : "off";
+                if (enable && adminClicks == "off")
+                    main.ShowError(Ui.T("管理员点击未开启。请在本机确认 Windows 授权。", "Administrator clicks are off. Confirm elevation on this PC."));
+            }
+            catch (Exception error) when (MainWindow.IsUnavailable(error))
+            {
+                if (!stopping.IsCancellationRequested)
+                    main.ShowError(Ui.T("无法确认管理员点击状态，请重新打开托盘。", "Cannot confirm click permissions. Reopen the tray."));
+            }
+        }
+
         async Task ExitAsync(bool confirm)
         {
             if (exiting) return;
@@ -163,6 +192,10 @@ internal static class Program
             var reply = await LinkProtocol.CallAsync(new("status"));
             if (reply.Ok && reply.Data?.Deserialize<LinkStatus>(LinkProtocol.Json) is { } state)
             {
+                var previous = adminClicks;
+                adminClicks = reply.Data?["adminClicks"]?.GetValue<string>() ?? "off";
+                if (previous == "pending" && adminClicks == "off" && !exiting)
+                    main.ShowError(Ui.T("未完成 Windows 授权，管理员点击已关闭。", "Elevation was not confirmed. Administrator clicks are off."));
                 pendingPairings = state.PendingCount;
                 DirectoryAccessRequests.Set(state.DirectoryRequests ?? []);
                 main.SetPendingPairings(pendingPairings);
