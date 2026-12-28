@@ -7,7 +7,7 @@ using static AgentLink.ConnectionProbe;
 namespace AgentLink;
 
 // Process discovery is a hint for the picker, never permission to change files.
-internal enum VpnKind { Verge, Party, FlClash, Nyanpasu, V2rayN, Hiddify }
+internal enum VpnKind { Verge, Party, Sparkle, FlClash, Nyanpasu, V2rayN, Hiddify }
 
 internal sealed record VpnClient(VpnKind Kind, string Name, string? Extension, params string[] Processes)
 {
@@ -17,6 +17,7 @@ internal sealed record VpnClient(VpnKind Kind, string Name, string? Extension, p
     [
         new(VpnKind.Verge, "Clash Verge", null, "clash-verge", "clash-verge-rev"),
         new(VpnKind.Party, "Clash Party", null, "Clash Party"),
+        new(VpnKind.Sparkle, "Sparkle", null, "Sparkle"),
         new(VpnKind.FlClash, "FlClash", "js", "FlClash"),
         new(VpnKind.Nyanpasu, "Clash Nyanpasu", "yaml", "clash-nyanpasu"),
         new(VpnKind.V2rayN, "v2rayN", "json", "v2rayN", "v2rayN.Desktop"),

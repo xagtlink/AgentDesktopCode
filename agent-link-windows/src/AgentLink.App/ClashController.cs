@@ -25,11 +25,10 @@ internal sealed class ClashController : IDisposable
         var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
         Uri address;
         string? key = null;
-        if (client.Kind == ClashKind.Party)
+        if (client.Kind != ClashKind.Verge)
         {
-            // Party 2.0 gives its core a per-session pipe, even with the HTTP
-            // controller disabled. No TCP fallback or controller secret.
-            handler.ConnectCallback = (_, token) => client.ConnectPartyAsync(token);
+            // Party and Sparkle expose a local pipe even with HTTP disabled.
+            handler.ConnectCallback = (_, token) => client.ConnectCoreAsync(token);
             address = new Uri("http://localhost/");
         }
         else
@@ -59,7 +58,9 @@ internal sealed class ClashController : IDisposable
     {
         var config = Map(runtime);
         var live = await Get("configs", token);
-        if (live.GetProperty("mode").GetString() != "rule" || Scalar(config, "mode") != "rule" ||
+        var mode = Scalar(config, "mode") ?? (client.Kind == ClashKind.Sparkle ? "rule" : null);
+        if (live.GetProperty("mode").GetString() != mode ||
+            (mode != "rule" && !(client.Kind == ClashKind.Sparkle && mode == "global")) ||
             (client.Kind == ClashKind.Verge && Scalar(config, "external-controller") != http.BaseAddress!.Authority))
             throw new InvalidDataException();
         Tun = live.GetProperty("tun").GetProperty("enable").GetBoolean();
@@ -169,7 +170,7 @@ internal sealed class ClashController : IDisposable
     }
 
     // Pass the local, already verified runtime path, never the subscription
-    // or configuration body. No controller reset, global mode change or proxy selection.
+    // or configuration body. Sparkle mode changes require explicit confirmation in the picker.
     internal async Task ReloadAsync(string runtime, CancellationToken token)
     {
         if (ClashClient.Running() != client || runtimePath != client.Paths().Runtime ||

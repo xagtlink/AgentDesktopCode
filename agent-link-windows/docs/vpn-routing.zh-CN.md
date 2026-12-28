@@ -33,14 +33,15 @@
 
 直连时，目的服务可以看到当前网络的出口地址。若设备受单位管理或网络要求所有流量通过指定网关，请遵循组织策略。可以直接用测速结果选择节点，无需更改策略。
 
-## Windows Link 中的六款客户端
+## Windows Link 中的七款客户端
 
 打开 **连接测试 → 优化配置**。Link 会显示识别出的客户端名称，无法确定时显示「VPN」。可以在优化窗口手动选择客户端。预览不会改动配置。若选择导出文件，需在对应客户端导入和启用，再点 **返回并重测**。
 
 | 客户端 | 如何应用 | 如何撤销 |
 | --- | --- | --- |
-| [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) | 在规则模式中点「预览优化」，核对域名并确认。 | 在同一 Link 版本类型、同一订阅下点「预览恢复」。 |
+| [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) | 在规则模式中点「保存并应用」，核对域名并确认。 | 在同一 Link 版本类型、同一订阅下点「预览恢复」。 |
 | [Clash Party](https://github.com/mihomo-party-org/clash-party/blob/v2.0.0/src/main/core/factory.ts) | 核对当前订阅与 TUN 状态，确认预览后应用到该订阅的规则扩展。 | 切回同一订阅再恢复。原来没有扩展文件时，Link 会移除自己创建的文件。 |
+| [Sparkle](https://github.com/xishang0128/sparkle/tree/1.26.9) | 勾选域名，点「保存并应用」。即使没有直连测速结果，也能写入当前订阅的独立 YAML 覆写并重载。 | 选择同一订阅，点「预览恢复」移除 Link 创建的覆写。 |
 | [FlClash](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/views/config/scripts.dart) | 导入生成的 JS 文件，在当前订阅的扩展脚本里选中并应用。已有脚本时先备份，保留原逻辑。 | 切回原脚本或取消选择，重新应用。 |
 | [Clash Nyanpasu](https://github.com/libnyanpasu/clash-nyanpasu/blob/v2.0.1/backend/nyanpasu-config/src/runtime/executor/tests/overlay.rs) | 将 YAML 作为 Merge 合并配置导入并加入当前订阅的处理链。确认直连项位于通配规则前。 | 移除这份合并配置并重载。 |
 | [v2rayN](https://github.com/2dust/v2rayN/blob/7.25.6/v2rayN/ServiceLib/ViewModels/RoutingRuleSettingViewModel.cs) | 备份后编辑当前路由，从 JSON 或剪贴板**追加**规则。把 `XAGT Link Beta DIRECT` 移到顶部。 | 删除这条新增规则。再次导入前先检查是否已存在同名规则。 |
@@ -48,7 +49,9 @@
 
 **Hiddify 导入会替换整份规则。** 如果导出之后又改过其他规则，请重新导出再合并。合并文件包含原有规则，应留在本机。若版本格式不兼容，在[路由设置](https://hiddify.com/app/Routing-in-Hiddify-app/)手动添加精确域名并选 Direct。
 
-Verge 和 Party 的自动操作需要只运行一款受支持的客户端。TUN 开启时，Link 会对比默认网络和物理网卡直连。TUN 关闭时，仅当系统代理指向当前客户端的本机端口且有可比较的结果，才会推荐代理规则。重载可能影响已有连接。若配置在预览后发生变化，请先重测。
+Sparkle 需要 TUN 或由它接管的系统代理。全局模式下，确认后运行中的核心会临时切到规则模式，所有应用的流量都会受影响。Link 不改 Sparkle 的默认模式。重启或刷新订阅后请检查规则模式及当前订阅的 Xagt Link DIRECT 覆写。保存后 Link 用新连接确认每个所选域名都命中 DIRECT，并检查服务可用性。验证失败时会尝试自动恢复。直连不保证更快。
+
+Verge、Party 和 Sparkle 的自动操作需要只运行一款受支持的客户端。TUN 开启时，Link 会对比默认网络和物理网卡直连。TUN 关闭时，仅当系统代理指向当前客户端的本机端口且有可比较的结果，才会推荐代理规则。重载可能影响已有连接。若配置在预览后发生变化，请先重测。
 
 ## 使用其他客户端
 
