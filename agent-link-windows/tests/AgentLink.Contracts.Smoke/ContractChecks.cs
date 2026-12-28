@@ -7,6 +7,7 @@ internal static class ContractChecks
     {
         switch (mode)
         {
+            case "contract-screen-input": ScreenInputAsync().GetAwaiter().GetResult(); break;
             case "contract-relay-lines": RelayLines(); break;
             case "contract-relay-invite": RelayInvite(); break;
             case "contract-relay-latency": RelayLatencyCheck(); break;
@@ -23,6 +24,35 @@ internal static class ContractChecks
             default: throw new ArgumentException("Unknown contract case.");
         }
         Console.WriteLine($"PASS: {mode}.");
+    }
+
+    private static async Task ScreenInputAsync()
+    {
+        static void Assert(bool value)
+        {
+            if (!value) throw new Exception("Screen input contract failed.");
+        }
+        Assert(new ScreenClick(0, 1, false).Valid && !new ScreenClick(1.1, 0, false).Valid &&
+            !new ScreenClick(double.NaN, 0, true).Valid);
+        for (uint count = 0; count <= 3; count++)
+        {
+            bool released = false, rejected = false;
+            try { LinkScreenService.CheckResult(count, 3, () => released = true); }
+            catch (LinkScreenService.InputRejected) { rejected = true; }
+            Assert(rejected == (count != 3) && released == (count == 2));
+        }
+        using var service = new LinkScreenService();
+        Assert(service.Admin.State == "off" && !await service.Admin.TryForwardAsync(new(.5, .5, false)));
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+        client.BaseAddress = new Uri(service.TryStart()!);
+        // Deliberately invalid coordinates never move the user's mouse.
+        using var content = new StringContent("""{"kind":"click","x":-1,"y":0}""");
+        using var denied = await client.PostAsync("/input", content);
+        Assert((int)denied.StatusCode == 403);
+        service.GatewayPid = Environment.ProcessId;
+        using var invalid = await client.PostAsync("/input", content);
+        Assert((int)invalid.StatusCode is 400 or 428 && !(await invalid.Content.ReadAsStringAsync()).Contains("applied"));
+        Assert(await AdminClicks.RunAsync("invalid", "0") != 0);
     }
 
     private static void ChatGptCredentialsCheck()

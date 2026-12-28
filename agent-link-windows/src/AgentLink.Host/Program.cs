@@ -15,6 +15,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--screen-click-worker", var name, var parent])
+            return AdminClicks.RunAsync(name, parent).GetAwaiter().GetResult();
         if (args is ["--bridge", var pipe, var capability])
             return WindowsTaskFiles.RunMcpAsync(pipe, capability).GetAwaiter().GetResult();
         if (args is ["--probe-update" or "--probe-seed", var operationId])
@@ -288,6 +290,7 @@ internal sealed partial class LinkHost : IDisposable
         // the QR is the approval.
         variables["DEVICE_GATEWAY_PAIRING_AUTO_APPROVE"] = pairingApproval ? "0" : "1";
         using var gateway = new OwnedProcess(launch);
+        screen.GatewayPid = gateway.Process.Id;
         var stderr = DrainAsync(gateway.Process.StandardError);
         Task? stdout = null;
         try
@@ -355,6 +358,8 @@ internal sealed partial class LinkHost : IDisposable
         }
         finally
         {
+            screen.GatewayPid = 0;
+            screen.Admin.Disable();
             ports = null;
             if (preparedUpdate?.Receipt.GatewayPid == gateway.Process.Id && stop.IsCancellationRequested)
             {
@@ -790,7 +795,7 @@ internal sealed partial class LinkHost : IDisposable
         if (request.Operation == "status")
         {
             var account = connector.GetSnapshot();
-            return new(true, Data: JsonSerializer.SerializeToNode(status with
+            var summary = JsonSerializer.SerializeToNode(status with
             {
                 MemberState = MemberStateName(account.Phase),
                 MemberSignedIn = account.SignedIn,
@@ -802,7 +807,9 @@ internal sealed partial class LinkHost : IDisposable
                 MemberWorking = account.Working,
                 MemberId = account.MemberId,
                 MemberResendAt = account.ResendAt,
-            }, LinkProtocol.Json));
+            }, LinkProtocol.Json)!;
+            summary["adminClicks"] = screen.Admin.State;
+            return new(true, Data: summary);
         }
         if (request.Operation == "memberAccount")
         {
@@ -826,6 +833,12 @@ internal sealed partial class LinkHost : IDisposable
             return new(true, Data: JsonSerializer.SerializeToNode(CcSwitch.ReadUsage(DateTimeOffset.UtcNow, days), LinkProtocol.Json));
         }
         if (request.Operation == "exit") return new(true);
+        if (request.Operation == "adminClicks")
+        {
+            if (request.Id == "enable" && screen.GatewayPid > 0) screen.Admin.Enable();
+            else if (request.Id == "disable") screen.Admin.Disable();
+            return new(true, Data: JsonValue.Create(screen.Admin.State));
+        }
         if (LinkProtocol.IsScheduleTransfer(request.Operation))
         {
             if (!status.Ready || ports is null) return new(false, "GATEWAY_UNAVAILABLE");

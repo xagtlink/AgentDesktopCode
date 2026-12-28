@@ -19,6 +19,9 @@ namespace AgentLink;
 /// Bound to loopback only.
 internal sealed class LinkScreenService : IDisposable
 {
+    internal readonly AdminClicks Admin = new();
+    internal volatile int GatewayPid;
+    private readonly SemaphoreSlim inputGate = new(1, 1);
     private const int MaxFrameWidth = 1600;
     private const long JpegQuality = 62L;
     private const int MaxBody = 1 * 1024 * 1024;
@@ -78,7 +81,7 @@ internal sealed class LinkScreenService : IDisposable
             try
             {
                 var request = await ReadRequest(client.GetStream());
-                if (request is not null) await Respond(client.GetStream(), request);
+                if (request is not null) await Respond(client.GetStream(), request, client.Client);
             }
             catch (Exception error) when (error is IOException or SocketException
                 or JsonException or InvalidOperationException
@@ -112,7 +115,7 @@ internal sealed class LinkScreenService : IDisposable
             if (kv.Length == 2 && kv[0].Trim().Equals("content-length", StringComparison.OrdinalIgnoreCase))
                 length = int.TryParse(kv[1].Trim(), out var declared) ? declared : 0;
         }
-        if (length > MaxBody) return null;
+        if (length < 0 || length > MaxBody) return null;
         var bodyStart = headEnd + 4;
         while (buffer.Length - bodyStart < length)
         {
@@ -135,7 +138,7 @@ internal sealed class LinkScreenService : IDisposable
     {
         var phrase = status switch
         {
-            200 => "OK", 400 => "Bad Request", 404 => "Not Found",
+            200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found",
             428 => "Precondition Required", 500 => "Internal Server Error",
             _ => "Service Unavailable",
         };
@@ -157,7 +160,7 @@ internal sealed class LinkScreenService : IDisposable
         return doc;
     }
 
-    private async Task Respond(NetworkStream stream, Request request)
+    private async Task Respond(NetworkStream stream, Request request, Socket socket)
     {
         switch (request.Method, request.Path)
         {
@@ -226,7 +229,26 @@ internal sealed class LinkScreenService : IDisposable
             }
             case ("POST", "/input"):
             {
-                try { Inject(request.Body); }
+                if (!GatewayPeer.Matches(socket, GatewayPid))
+                {
+                    await Json(stream, 403, Error("DEVICE_SCOPE_DENIED"));
+                    return;
+                }
+                try
+                {
+                    if (!await inputGate.WaitAsync(0)) throw new InputRejected();
+                    try
+                    {
+                        if (DesktopLocked()) throw new InputRejected();
+                        await Inject(request.Body);
+                    }
+                    finally { inputGate.Release(); }
+                }
+                catch (InputRejected)
+                {
+                    await Json(stream, 428, Error("SCREEN_INPUT_UNCONFIRMED"));
+                    return;
+                }
                 catch (Exception error) when (error is InvalidDataException or JsonException
                     or InvalidOperationException or FormatException)
                 {
@@ -300,7 +322,7 @@ internal sealed class LinkScreenService : IDisposable
     /// kind scroll: {dx,dy} in pixels, accumulated into wheel detents.
     /// kind text: {text} via the clipboard + Ctrl-V so CJK and emoji land
     /// intact. kind key: named single keys — same surface as the Mac service.
-    private void Inject(byte[] body)
+    private async Task Inject(byte[] body)
     {
         if (JsonNode.Parse(body) is not JsonObject doc
             || doc["kind"]?.GetValue<string>() is not { } kind) throw new InvalidDataException();
@@ -310,14 +332,8 @@ internal sealed class LinkScreenService : IDisposable
             {
                 if (doc["x"]?.GetValue<double>() is not { } x || doc["y"]?.GetValue<double>() is not { } y
                     || x is < 0 or > 1 || y is < 0 or > 1) throw new InvalidDataException();
-                var right = kind == "rightClick";
-                var px = (int)(x * 65535);
-                var py = (int)(y * 65535);
-                SendMouse(px, py, MouseAbsolute | MouseMove);
-                Thread.Sleep(15);
-                SendMouse(px, py, MouseAbsolute | MouseMove | (right ? MouseRightDown : MouseLeftDown));
-                Thread.Sleep(30);
-                SendMouse(px, py, MouseAbsolute | MouseMove | (right ? MouseRightUp : MouseLeftUp));
+                var click = new ScreenClick(x, y, kind == "rightClick");
+                if (!await Admin.TryForwardAsync(click)) Click(click);
                 return;
             }
             case "scroll":
@@ -371,9 +387,7 @@ internal sealed class LinkScreenService : IDisposable
         var up = control
             ? new[] { KeyInput(vk, KeyUp), KeyInput(VkControl, KeyUp) }
             : new[] { KeyInput(vk, KeyUp) };
-        SendInput((uint)down.Length, down, Marshal.SizeOf<INPUT>());
-        Thread.Sleep(20);
-        SendInput((uint)up.Length, up, Marshal.SizeOf<INPUT>());
+        SendChecked([.. down, .. up], up);
     }
 
     /// Paste-typing: keystroke injection cannot produce CJK or symbols on the
@@ -395,14 +409,20 @@ internal sealed class LinkScreenService : IDisposable
         }
         try
         {
-            EmptyClipboard();
+            if (!EmptyClipboard()) throw new InputRejected();
             var bytes = (text.Length + 1) * 2;
             var handle = GlobalAlloc(GmemMoveable, (nuint)bytes);
+            if (handle == IntPtr.Zero) throw new InputRejected();
             var target = GlobalLock(handle);
+            if (target == IntPtr.Zero) { GlobalFree(handle); throw new InputRejected(); }
             Marshal.Copy(text.ToCharArray(), 0, target, text.Length);
             Marshal.WriteInt16(target + text.Length * 2, 0);
             GlobalUnlock(handle);
-            SetClipboardData(CfUnicodeText, handle);
+            if (SetClipboardData(CfUnicodeText, handle) == IntPtr.Zero)
+            {
+                GlobalFree(handle);
+                throw new InputRejected();
+            }
         }
         finally { CloseClipboard(); }
     }
@@ -413,9 +433,37 @@ internal sealed class LinkScreenService : IDisposable
         u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = flags } },
     };
 
-    private static void SendMouse(int x, int y, uint flags, int data = 0)
+    internal sealed class InputRejected : Exception { }
+
+    internal static void Click(ScreenClick click)
     {
-        var input = new INPUT
+        if (!click.Valid || DesktopLocked()) throw new InputRejected();
+        int x = (int)(click.X * 65535), y = (int)(click.Y * 65535);
+        var up = Mouse(0, 0, click.Right ? MouseRightUp : MouseLeftUp);
+        // One batch keeps other input from interleaving between move, down and up.
+        SendChecked([Mouse(x, y, MouseAbsolute | MouseMove),
+            Mouse(0, 0, click.Right ? MouseRightDown : MouseLeftDown), up], [up]);
+    }
+
+    private static void SendChecked(INPUT[] events, INPUT[] release)
+    {
+        var count = SendInput((uint)events.Length, events, Marshal.SizeOf<INPUT>());
+        CheckResult(count, events.Length, () => SendInput((uint)release.Length, release, Marshal.SizeOf<INPUT>()));
+    }
+
+    internal static void CheckResult(uint count, int expected, Action release)
+    {
+        if (count == expected) return;
+        // Three-event clicks start with a move. Only release after a button/key went down.
+        if (count > (expected == 3 ? 1 : 0)) release();
+        throw new InputRejected();
+    }
+
+    private static void SendMouse(int x, int y, uint flags, int data = 0) =>
+        SendChecked([Mouse(x, y, flags, data)], []);
+
+    private static INPUT Mouse(int x, int y, uint flags, int data = 0) =>
+        new INPUT
         {
             type = InputMouse,
             u = new INPUTUNION
@@ -423,14 +471,13 @@ internal sealed class LinkScreenService : IDisposable
                 mi = new MOUSEINPUT { dx = x, dy = y, dwFlags = flags, mouseData = data },
             },
         };
-        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
-    }
+
 
     /// Idle-reset nudge used by the awake lease — a zero-delta move at the
     /// cursor's spot resets the lock countdown without touching the pointer.
     internal static void NudgeIdle()
     {
-        SendMouse(0, 0, MouseMove);
+        try { SendMouse(0, 0, MouseMove); } catch (InputRejected) { }
     }
 
     // -- P/Invoke ----------------------------------------------------------------
@@ -504,6 +551,7 @@ internal sealed class LinkScreenService : IDisposable
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseClipboard();
     [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr handle);
     [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr hMem);
     [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr hMem);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -532,6 +580,7 @@ internal sealed class LinkScreenService : IDisposable
 
     public void Dispose()
     {
+        Admin.Disable();
         stop?.Cancel();
         listener?.Stop();
         try { accept?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
