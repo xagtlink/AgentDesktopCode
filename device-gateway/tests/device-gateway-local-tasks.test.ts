@@ -200,10 +200,10 @@ class Fixture {
     if (req.method === 'GET' && url.startsWith('/local/v1/history/sessions/')) {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
-      if (url.startsWith('/local/v1/history/sessions/s2?')) {
+      if (/^\/local\/v1\/history\/sessions\/(s2|native-2)\?/.test(url)) {
         if (params.get('hostSession') !== '1') { send(404,{}); return; }
         send(200,{schemaVersion:'worker-vendor-transcript/1',engine:'claude',projectId:'p1',
-          sessionId:'s2',items:[],historyTurn:{store:'original',project:'old',task:'one'}});
+          sessionId:url.includes('/native-2?') ? 'native-2' : 's2',items:[],historyTurn:{store:'original',project:'old',task:'one'}});
         return;
       }
       if (params.get('extensionsOnly') === '1') {
@@ -1106,6 +1106,36 @@ describe('LocalTaskAccess session history', () => {
     const forwarded = fx.posts('/local/v1/history/questions').at(-1);
     expect(forwarded?.body).toMatchObject({ sessionId: 'sess-1', question: 'what did it do', engine: 'pi', model: 'm1' });
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
+  });
+
+  it('only resumes native directories via a ready managed default granted to this phone', async () => {
+    const {access, devices, auth} = harness(undefined, 'managed-claude-test');
+    const device = devices.get('dev1')!;
+    const target = {backendStoreId: STORE, projectId: 'p1', engineId: 'claude'};
+    device.launchScopes = [target];
+    fx.sharedEngine = 'claude';
+    fx.preflightReplies['p1|claude'] = {status: 200, body: {
+      engineId: 'claude', projectId: 'p1', engineVersion: '1', optionsRevision: 'v1',
+    }};
+    fx.launchReply = {status: 200, body: {taskId: 'native-new1', engineId: 'claude', engineVersion: '1'}};
+    const read = () => remote(access, 'GET', ROOT + '/' + STORE + '/history/sessions/native-2', null, null,
+      'engine=claude&continuation=1');
+    const group = {group: 'system-default', ready: true, targets: [target]};
+    for (const invalid of [{...group, ready: false}, {...group, group: 'custom'},
+      {...group, targets: [{...target, backendStoreId: 'other'}]}]) {
+      workspaceOwner(auth, {catalogs: {dev1: [invalid], dev2: [group]}});
+      expect((await codeOf(read())).status).toBe(404);
+    }
+    workspaceOwner(auth, {catalogs: {dev1: [group]}});
+    const route = ((await read()).body as {continuation: {route: string}}).continuation.route;
+    const send = () => remote(access, 'POST', ROOT + '/' + STORE + '/tasks', {
+      requestKey: 'message-1', engineId: 'claude', continueSessionId: 'native-2',
+      instruction: 'continue', optionsRevision: 'v1', sessionRoute: route}, 'message-1');
+    workspaceOwner(auth, {catalogs: {dev1: []}});
+    expect((await codeOf(send())).status).toBe(404);
+    workspaceOwner(auth, {catalogs: {dev1: [group]}});
+    await send();
+    expect(fx.posts('/local/v1/tasks')[0]?.body).toMatchObject({hostSession: true, adoptSessionId: 'native-2'});
   });
 
   it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok', 'acp-example'])(
