@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import type { GatewayStoreView, JsonObject } from '../context.js';
 import type { Devices } from '../devices.js';
@@ -54,7 +55,7 @@ function profile(value: unknown): Profile {
 type Bot = {
   profileId?: string; profile?: Profile; category?: TaskCategory; categorySource?: 'user' | 'model';
   id: string; deviceId: string; title: string; project: Project;
-  optionsRevision: string; cwd: string; accessMode?: AccessMode; requestHash: string; key: string; token: string;
+  optionsRevision: string; cwd: string; isolated?: boolean; accessMode?: AccessMode; requestHash: string; key: string; token: string;
   taskId?: string; state: string; code?: string; updatedAt: string; lastSyncAt?: string; targets: Target[];
   delegate: boolean; spawn: boolean; childAccessPolicy?: 'inherit' | 'confirmFullAccess' | 'perTask'; askFullAccess?: boolean; reviewOwner?: Reviewer; reviewRevision?: number;
 };
@@ -96,7 +97,15 @@ const projectOf = (row: JsonObject): Project => {
   Object.values(project).forEach(id);
   return project;
 };
-const offersWorkspace = (spec: JsonObject, cwd: string) =>
+// Private phone launches receive exactly one directory, named after the
+// validated launch receipt. Never accept an arbitrary descendant or sibling.
+function taskDirectory(root: string, taskId: string, isolated: boolean) {
+  id(taskId);
+  return isolated ? join(root, taskId) : root;
+}
+
+const offersWorkspace = (spec: JsonObject, cwd: string) => spec.isolatedPhoneWorkspace === true
+  ? spec.workspaceRoot === cwd :
   spec.workspaceRoot === cwd || (Array.isArray(spec.botWorkspaces) && spec.botWorkspaces.includes(cwd));
 const targetRef = (target: Target) => hash(JSON.stringify([target.backendStoreId, target.projectId, target.engineId, target.sessionId]));
 const launchKey = (entry: Delivery) => 'bot-execution-' + hash(entry.delegationId);
@@ -376,7 +385,7 @@ export class BotTasks {
         const firstSentence = instruction.split(/[\r\n。！？!?]|\.(?=\s|$)/, 1)[0]?.trim() || instruction;
         row = { id: botId, deviceId: device.id, title: Array.from(firstSentence).slice(0, 60).join(''),
           profileId, profile: identity, category: selected, categorySource: selected ? 'user' : undefined,
-          project, cwd, accessMode, optionsRevision, key: 'bot-launch-' + botId, requestHash, token: 'xbot-' + randomBytes(32).toString('base64url'),
+          project, cwd, isolated: spec.isolatedPhoneWorkspace === true, accessMode, optionsRevision, key: 'bot-launch-' + botId, requestHash, token: 'xbot-' + randomBytes(32).toString('base64url'),
           state: 'CREATING', updatedAt: now(), targets, delegate: body.delegate !== false, spawn: body.spawn !== false, childAccessPolicy, askFullAccess: body.askFullAccess !== false };
         this.store.put(tasks, botId, row);
       }
@@ -396,7 +405,8 @@ export class BotTasks {
           requestKey: row.key, ...(body.additionalWorkspaces===undefined?{}:{additionalWorkspaces:body.additionalWorkspaces}), accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
           instruction, ...(model ? {model} : {}), ...(effort ? {effort} : {}),
           ...(body.materials === undefined ? {} : { materials: body.materials }) },
-        row.key, { ...this.runner, token: row.token, instructions: [guidance, classify, childGuidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
+        row.key, { ...this.runner, token: row.token, instructions: [guidance, classify, childGuidance,
+          row.isolated ? '当前任务和每个新建执行会话各有独立目录。先在当前目录核对素材，不要假设执行者能读到主控文件。缺少素材时请用户补充。' : '', prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
       return this.view(this.recordLaunch(row, readReply(launch)));
     } finally { this.creating.delete(botId); }
   }
@@ -595,7 +605,7 @@ export class BotTasks {
 
   private ownsSession(row: Bot, session: NativeSession): boolean {
     return row.taskId === session.taskId && row.project.backendStoreId === session.backendStoreId &&
-      row.project.projectId === session.projectId && row.project.engineId === session.engineId && row.cwd === session.cwd;
+      row.project.projectId === session.projectId && row.project.engineId === session.engineId && taskDirectory(row.cwd, session.taskId, row.isolated === true) === session.cwd;
   }
 
   private async schedule(row: Bot, parent: NativeSession, value: unknown) {
@@ -656,7 +666,7 @@ export class BotTasks {
     if (input.operation === 'workspace_approval') {
       if (mode === 'open' || !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
       this.authorize(row, row.project);
-      if (parent.cwd !== row.cwd || parent.projectId !== row.project.projectId || parent.engineId !== row.project.engineId) {
+      if (!this.ownsSession(row, parent)) {
         fail('NATIVE_TARGET_CHANGED', 409);
       }
       const args = exact(input.arguments, 'requestKey', 'tool', 'question', 'details');
@@ -666,7 +676,7 @@ export class BotTasks {
       if (!isRecord(args.details) || JSON.stringify(args.details).length > 8192) fail('INVALID_REQUEST', 400);
       const approvalId = 'bot-tool-' + hash(JSON.stringify([row.id, parent.nativeSessionId, requestKey, canonical(args)]));
       const card = this.approvals.submit({ approvalId, agent: row.project.engineId, toolName: tool, question, toolInput: args.details,
-        projectDir: row.cwd, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id, this.profileFor(row));
+        projectDir: parent.cwd!, sessionRef: parent.nativeSessionId, options: ['允许本次','拒绝'], ttlMillis: 240_000 }, device.id, this.profileFor(row));
       return { state: card.state };
     }
     let childMode = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
@@ -950,10 +960,10 @@ export class BotTasks {
             : { accessMode: entry.accessMode ?? 'workspace', botExecution: true }) },
         key, undefined, () => { this.authorize(row, entry.project); return Date.now() + 15_000; }));
       const taskId = text(launch, 'taskId');
-      id(taskId);
+      const cwd = taskDirectory(row.cwd, taskId, !entry.sessionId && spec.isolatedPhoneWorkspace === true);
       const facts = readReply(await this.local.nativeCall(backendStoreId, 'GET', '/tasks/' + taskId, null));
       if (facts.taskId !== taskId || facts.storeId !== backendStoreId || facts.engineId !== engineId
-        || facts.projectId !== projectId || facts.cwd !== row.cwd) fail('NATIVE_TARGET_CHANGED', 409);
+        || facts.projectId !== projectId || facts.cwd !== cwd) fail('NATIVE_TARGET_CHANGED', 409);
       if (!facts.nativeSessionId) {
         if (terminal.has(String(facts.state))) this.persist(entry, { state: 'FAILED',
           result: { executionState: 'FAILED', reasonCode: 'NATIVE_SESSION_UNAVAILABLE' } });
@@ -963,7 +973,7 @@ export class BotTasks {
       if (entry.sessionId && entry.sessionId !== nativeSessionId) fail('NATIVE_TARGET_CHANGED', 409);
       const device = this.authorize(row, entry.project);
       await this.auth.appendLaunchedTask(device.id, device.revision, backendStoreId, projectId, engineId, taskId);
-      this.persist(entry, { target: { ...entry.project, cwd: row.cwd, taskId, nativeSessionId,
+      this.persist(entry, { target: { ...entry.project, cwd, taskId, nativeSessionId,
         generation: text(facts, 'generation') }, state: 'RUNNING' });
     }
     if (!entry.result && entry.target) {
