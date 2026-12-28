@@ -1,3 +1,4 @@
+import { linkHost } from './link-host.js';
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
 import { agentDisplayVersion } from './agent-version.js';
 import {checkDirectories} from './workspace-selection.js';
@@ -64,7 +65,7 @@ import { LocalTransportError } from './local-transport';
 import type { GatewayAuth, GatewayStoreView } from './context';
 
 type Json = Record<string, unknown>;
-const windowsPhoneChat = () => process.env.DEVICE_GATEWAY_WINDOWS_LINK === '1';
+
 // Constructed only by the authenticated local-owner route. Both callers retain the device's live scope.
 export type BotLaunchActor = string | { readonly deviceId: string };
 export async function authorizeBotLaunch(auth: Pick<LocalAuthLike, 'activeDevice' | 'authorizeLaunch'>, actor: BotLaunchActor,
@@ -1364,8 +1365,8 @@ export class LocalTaskAccess {
       let engine = params.get('engine');
       // Resolve a PC transcript on the phone's live transports before probing
       // a possibly retired store. A read-only client pages without a route.
-      const windows = windowsPhoneChat();
-      if (windows && historyTranscript && engine) {
+      const desktop = linkHost();
+      if (desktop && historyTranscript && engine) {
         const resolve = params.get('continuation') === '1';
         const plain = !allowsEngineControl(d, engine) &&
           [...params.keys()].every(name => ['engine', 'projectId', 'before', 'limit'].includes(name));
@@ -1393,7 +1394,7 @@ export class LocalTaskAccess {
         params.set('engine', engine);
         managedProject = matches[0]!.projectId;
       }
-      if (!windows && historyTranscript && params.get('continuation') === '1' && engine) {
+      if (!desktop && historyTranscript && params.get('continuation') === '1' && engine) {
         params.delete('continuation');
         const candidates = params.has('projectId') ? grants : d.launchScopes ?? [];
         const found = await this.sessionTranscript(d, backend, engine, p[3]!, candidates, params);
@@ -2431,14 +2432,14 @@ export class LocalTaskAccess {
   // The PC grants control per Agent. The scope selects a live transport,
   // not a working directory: only the Worker can resolve the native cwd.
   private canResumeHost(device: Device, scope: LaunchScope, connectionId: string): boolean {
-    if (!connectionId.startsWith('managed-') && !windowsPhoneChat()) return true;
+    if (!connectionId.startsWith('managed-') && !linkHost()) return true;
     const {backendStoreId, projectId, engineId} = scope;
     return !!device.actions?.includes('LAUNCH') && permitsLaunch(device, backendStoreId, projectId, engineId) &&
       workspaceAllowed(device.id, backendStoreId, projectId, engineId);
   }
 
   private readOnlyHost(device: Device, scope: LaunchScope): boolean {
-    return windowsPhoneChat() && !!device.actions?.includes('OBSERVE') &&
+    return linkHost() && !!device.actions?.includes('OBSERVE') &&
       !allowsEngineControl(device, scope.engineId) &&
       workspaceAllowed(device.id, scope.backendStoreId, scope.projectId, scope.engineId);
   }
@@ -2449,7 +2450,7 @@ export class LocalTaskAccess {
     const candidates = scopes.filter(s => s.engineId === engine &&
       (!params.has('projectId') || s.projectId === params.get('projectId')))
       .sort((a, b) => Number(b.backendStoreId === origin) - Number(a.backendStoreId === origin));
-    const unavailable = (error: unknown) => windowsPhoneChat() && (error instanceof LocalTransportError ||
+    const unavailable = (error: unknown) => linkHost() && (error instanceof LocalTransportError ||
       error instanceof GatewayError && error.code === 'LOCAL_SOURCE_UNAVAILABLE');
     let readable: Json | undefined;
     for (const scope of candidates) {
@@ -2462,7 +2463,7 @@ export class LocalTaskAccess {
       } catch (error) {
         // A missing registration is only skippable before selecting a
         // worker. A changed identity after a read is a binding failure.
-        if (unavailable(error) || windowsPhoneChat() && error instanceof GatewayError &&
+        if (unavailable(error) || linkHost() && error instanceof GatewayError &&
             error.code === 'LOCAL_SOURCE_IDENTITY_CHANGED') continue;
         throw error;
       }
@@ -2485,14 +2486,14 @@ export class LocalTaskAccess {
         if (unavailable(error)) continue;
         throw error;
       }
-      if (windowsPhoneChat() && reply.status === 503) continue;
+      if (linkHost() && reply.status === 503) continue;
       if (reply.status === 404 || reply.status === 403 || reply.status === 400) continue;
       const page = this.ok(reply);
       if (page.schemaVersion !== 'worker-vendor-transcript/1' || page.engine !== engine ||
           page.sessionId !== session || page.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
       // Only the gateway can bind a phone turn or mint a continuation.
       const { continuation: _route, sessionTurn: _turn, historyTurn: _history, ...transcript } = page;
-      if (windowsPhoneChat()) {
+      if (linkHost()) {
         readable ??= {...transcript, backendStoreId: origin};
         if (!resume) return readable;
       }
@@ -2505,7 +2506,7 @@ export class LocalTaskAccess {
       }
       // A temporarily unavailable launch must not prevent an authorized history read.
       if (preflight.status < 200 || preflight.status >= 300) {
-        if (windowsPhoneChat()) continue;
+        if (linkHost()) continue;
         return undefined;
       }
       const info = this.ok(preflight);
@@ -2819,7 +2820,7 @@ export class LocalTaskAccess {
       const deadline = this.launchDeadline?.();
       const reply = await this.source(backend, 'POST', branchContext ? '/branch-tasks' : '/tasks',
         branchContext ? { ...request.wire, branchContext } : request.wire, request.sourceKey,
-        deadline, this.launchDeadline, windowsPhoneChat() || botMcp ? guard : undefined);
+        deadline, this.launchDeadline, linkHost() || botMcp ? guard : undefined);
       await this.acceptLaunch(request, reply);
     } catch (error) {
       if (denied) {
@@ -3313,7 +3314,7 @@ export class LocalTaskAccess {
         if (this.controllerHandlesInput!(backend, task, p[4]!)) fail('REVIEW_OWNER_CHANGED', 409);
         return this.launchDeadline?.() ?? Date.now() + 15_000;
       } : this.launchDeadline;
-      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, recheck, windowsPhoneChat() ? guard : undefined);
+      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, recheck, linkHost() ? guard : undefined);
       r.result = reply.data;
       r.state = reply.status >= 200 && reply.status < 300 ? 'OBSERVED'
         : REJECTED.has(reply.status) ? 'REJECTED' : 'UNKNOWN';

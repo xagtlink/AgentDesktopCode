@@ -12,6 +12,7 @@
  * queries for our service, and re-announces periodically so client caches
  * stay warm. Names are written uncompressed — legal and far simpler.
  */
+import { linkHost } from './link-host.js';
 import dgram from 'node:dgram';
 import os from 'node:os';
 
@@ -121,7 +122,7 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
   const instance = `${advert.instance.replace(/\.local$/, '').replace(/\.$/, '')}.${SERVICE_TYPE}`;
   let txtFields = { ...advert.txt };
 
-  if (pinned === undefined && lanInterfaces().length === 0 && process.env.DEVICE_GATEWAY_WINDOWS_LINK !== '1') {
+  if (pinned === undefined && lanInterfaces().length === 0 && !linkHost()) {
     log('mdns.no-address');
     return { stop: () => {}, update: () => {} };
   }
