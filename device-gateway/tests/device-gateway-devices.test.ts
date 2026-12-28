@@ -1194,11 +1194,17 @@ describe('verified owner phone defaults', () => {
     store.put('history-owner', issued.deviceGrantId as string, 'member');
     const phone = devices.authenticate(issued.accessToken as string);
     expect(phone).toMatchObject({ ownerPhone: true, launchScopes: [] });
+    for (const rows of [devices.devices(), devices.agentAccess()]) {
+      const row = rows.find(r => r.deviceGrantId === issued.deviceGrantId);
+      expect(row?.memberPhoneKey).toBe(hash('link-phone:new-phone'));
+      expect(row).not.toHaveProperty('installationId');
+    }
     expect(phone.actions).toContain('GRAPHICS_ACT');
     expect(phone.actions).not.toContain('LAUNCH');
     expectFail(() => devices.authorizeLocalDevice(phone.id, 'wl-1', 'outside', 'GRAPHICS_CAPTURE'), 'DEVICE_SCOPE_DENIED');
     const restricted = mintDevice({ launchScopes: [launch('pi')], actions: ['OBSERVE','LAUNCH'] }).issued;
     const id = restricted.deviceGrantId as string;
+    expect(devices.agentAccess().find(row => row.deviceGrantId === id)).not.toHaveProperty('memberPhoneKey');
     store.put('history-owner', id, 'member');
     devices.updateScopeResources(id, next('widen'), '1', [], [], ['OBSERVE']);
     expect(devices.authenticate(restricted.accessToken as string).actions).toEqual(['OBSERVE']);

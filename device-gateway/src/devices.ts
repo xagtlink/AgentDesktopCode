@@ -822,13 +822,18 @@ export class Devices {
     return d;
   }
 
+  // Display correlation only. Never expose the installation ID or use it to authorize access.
+  private memberPhone(d: Device): Json {
+    return d.memberPaired && d.installationId ? { memberPhoneKey: hash('link-phone:' + d.installationId) } : {};
+  }
+
   /** Owner-only summary. Keep tokens, task content and installation metadata out of the UI. */
   agentAccess(): Json[] {
     const launches = this.legacyTaskEngines();
     return this.store.list<Device>('device').filter(d => d.state === 'ACTIVE' && !this.grantExpired(d)
       && d.label !== 'Sage Link 任务派发').map(d => {
       const engines = this.agentGrants(this.effective(d), launches);
-      return { deviceGrantId: d.id, label: d.label, grantRevision: String(d.revision),
+      return { ...this.memberPhone(d), deviceGrantId: d.id, label: d.label, grantRevision: String(d.revision),
         unclassifiedTasks: d.resources?.some(r => r.kind === 'WORKER_LOCAL' && r.taskId &&
           !this.taskEngine(r.backendStoreId, r.taskId, launches)) ?? false,
         engines: [...engines].map(([engineId, grant]) => ({ engineId, canControl: grant.canControl,
@@ -1166,6 +1171,7 @@ export class Devices {
       const now = this.now();
       return this.store.list<Device>('device').map((d) => ({
         ...this.deviceView(d),
+        ...this.memberPhone(d),
         pairedAt: new Date(d.absoluteExpiry - FAMILY_TTL).toISOString(),
         ...(this.store.get<{apns?: unknown}>('NOTICE_ROUTE', d.id)?.apns ? {platform:'ios'} : {}),
         ...(d.state === 'ACTIVE' && !this.grantExpired(d) && this.effective(d).ownerPhone && {ownerPhone:true}),

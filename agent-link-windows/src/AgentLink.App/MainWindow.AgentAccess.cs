@@ -17,7 +17,7 @@ public partial class MainWindow
     private sealed record SourceInspection(Dictionary<string, AccessSource> Sources, string[] Unreadable);
     private sealed record EngineGrant(string EngineId, bool CanControl, bool Enabled);
     private sealed record PcWorkspace(string Engine, string Path, string Name);
-    private sealed record AccessPhone(string DeviceGrantId, string? Label, string GrantRevision, EngineGrant[] Engines, bool UnclassifiedTasks, List<PcWorkspace>? PcWorkspaces = null);
+    private sealed record AccessPhone(string DeviceGrantId, string? Label, string GrantRevision, EngineGrant[] Engines, bool UnclassifiedTasks, List<PcWorkspace>? PcWorkspaces = null, string? MemberPhoneKey = null);
     private static AccessClient[] AccessClients(IReadOnlySet<string> engines)
     {
         // Keep an enrolled legacy CLI's real ID for phone controls. Two distinct
@@ -63,6 +63,7 @@ public partial class MainWindow
         var body = SetPage("Agent 接入");
         var loading = Text("正在读取本机 Agent 和配对授权…", 13, "LinkSecondary");
         body.Children.Add(loading);
+        var directoryTask = MemberPhones.ReadAsync();
         var sources = InspectAccessAsync();
         var localCatalog = catalog.RefreshAsync(force: true);
         // The host serves one pipe request at a time. Avoid competing with discovery
@@ -86,6 +87,7 @@ public partial class MainWindow
                 if (devices is not null) break;
             }
         }
+        var directory = await directoryTask;
         var probe = await sources;
         var native = await localCatalog;
         var choicesForPhone = await Task.Run(() => native.Workspaces.Where(w =>
@@ -114,15 +116,24 @@ public partial class MainWindow
         var phoneNames = new Dictionary<string, string>();
         foreach (var phone in paired)
         {
-            var name = phone.Label ?? "手机";
-            if (paired.Count(d => d.Label == phone.Label) > 1)
+            var record = directory.Items.FirstOrDefault(p => p.Key == phone.MemberPhoneKey);
+            var name = record?.Name ?? phone.Label ?? "手机";
+            if (record is null && paired.Count(d => d.Label == phone.Label) > 1)
                 name += " · " + phone.DeviceGrantId[^Math.Min(8, phone.DeviceGrantId.Length)..];
             phoneNames.Add(phone.DeviceGrantId, name);
-            choices.Add(new(phone.DeviceGrantId, name, phone.DeviceGrantId));
+            choices.Add(new(phone.DeviceGrantId, name + " · 已配对", record == null ? name : record.Platform + " · " + record.Presence));
         }
+        if (accessPhoneId is { } prior && paired.FirstOrDefault(d => d.MemberPhoneKey != null &&
+            "member:" + d.MemberPhoneKey == prior) is { } connected) accessPhoneId = connected.DeviceGrantId;
         if (paired.Length == 1 && accessPhoneId is null) accessPhoneId = paired[0].DeviceGrantId;
         var selected = paired.FirstOrDefault(d => d.DeviceGrantId == accessPhoneId);
-        if (selected is null) choices.Insert(0, new(null, devices is null ? "授权暂不可读" : paired.Length == 0 ? "尚未配对手机" : "选择手机"));
+        var remaining = directory.Items.Where(p => !paired.Any(d => d.MemberPhoneKey == p.Key))
+            .ToDictionary(p => "member:" + p.Key);
+        foreach (var (key, phone) in remaining)
+            choices.Add(new(key, phone.Name + (devices is null ? " · 待确认" : " · 未配对"), phone.Platform + " · " + phone.Presence));
+        if (selected is null && (accessPhoneId is null || !remaining.ContainsKey(accessPhoneId)))
+            accessPhoneId = choices.Count > 0 && paired.Length == 0 ? choices[0].Key : null;
+        if (accessPhoneId is null) choices.Insert(0, new(null, devices is null ? "授权暂不可读" : choices.Count == 0 ? "暂无手机" : "选择手机"));
         var header = (DockPanel)body.Children[0];
         var actions = (WrapPanel)header.Children[0];
         actions.Children.Add(Text("当前手机  ", 13, "LinkSecondary"));
@@ -130,25 +141,65 @@ public partial class MainWindow
         var notice = Text("", 13, "LinkWarn");
         notice.Margin = new(0, 0, 0, 8);
         notice.Visibility = Visibility.Collapsed;
-        if (devices is null)
+        if (devices is null || directory.Error != null)
         {
-            notice.Text = "暂时无法读取手机授权，请点击刷新重试。";
+            notice.Text = directory.Error ?? "暂时无法读取手机授权，请点击刷新重试。";
             notice.Visibility = Visibility.Visible;
         }
         body.Children.Add(notice);
         var workspaceWrites = new SemaphoreSlim(1, 1);
-        var phonePicker = LibraryPicker("当前手机", [.. choices], selected?.DeviceGrantId, 186,
+        var pairing = Text("", 13, "LinkSecondary");
+        var phonePicker = LibraryPicker("当前手机", [.. choices], accessPhoneId, 252,
             LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"), (id, _) =>
             {
                 accessPhoneId = id;
                 selected = paired.FirstOrDefault(d => d.DeviceGrantId == id);
                 Draw();
             });
-        phonePicker.IsEnabled = paired.Length > 0;
+        phonePicker.IsEnabled = paired.Length + remaining.Count > 0;
         actions.Children.Add(phonePicker);
         actions.Children.Add(LibraryButton("刷新", () => _ = RenderAsync()));
+        pairing.TextWrapping = TextWrapping.Wrap;
+        pairing.Margin = new Thickness(0, 0, 0, 12);
+        body.Children.Add(pairing);
         body.Children.Add(grid);
         Draw();
+        _ = WatchPhonesAsync();
+
+        async Task WatchPhonesAsync()
+        {
+            // Refresh only on a membership/grant change. Phone-initiated pairing remains automatic.
+            var baseline = paired.Select(d => d.DeviceGrantId).ToHashSet();
+            var nextRead = DateTimeOffset.UtcNow.AddSeconds(30);
+            while (version == pageVersion)
+            {
+                await Task.Delay(3000);
+                if (version != pageVersion) return;
+                if (!IsVisible) continue;
+                if (phonePicker.IsDropDownOpen || savingAgentControl || workspaceWrites.CurrentCount == 0) continue;
+                try
+                {
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    var status = await MemberPhones.StatusAsync(limit.Token);
+                    if (status is not { Ready: true }) continue;
+                    var latest = await ReadAccessPhonesAsync(limit.Token);
+                    var changed = latest != null && (devices == null || !baseline.SetEquals(latest.Select(d => d.DeviceGrantId)));
+                    if (directory.Error == null && directory.Owner != (status.MemberSignedIn ? status.MemberId : null))
+                        changed = true;
+                    if (!changed && status.MemberSignedIn && DateTimeOffset.UtcNow >= nextRead)
+                    {
+                        nextRead = DateTimeOffset.UtcNow.AddSeconds(30);
+                        var updated = await MemberPhones.ReadAsync(status);
+                        changed = updated.Error == null && (directory.Error != null || !updated.Items.SequenceEqual(directory.Items));
+                    }
+                    if (!changed || version != pageVersion || phonePicker.IsDropDownOpen || savingAgentControl ||
+                        workspaceWrites.CurrentCount == 0) continue;
+                    await RenderAsync();
+                    return;
+                }
+                catch (Exception e) when (IsUnavailable(e)) { }
+            }
+        }
 
         async Task ChangeControlAsync(AccessPhone owner, EngineGrant grant)
         {
@@ -212,6 +263,12 @@ public partial class MainWindow
         void Draw()
         {
             grid.Children.Clear();
+            pairing.Visibility = Visibility.Collapsed;
+            if (accessPhoneId != null && remaining.TryGetValue(accessPhoneId, out var target) && devices != null)
+            {
+                pairing.Visibility = Visibility.Visible;
+                pairing.Text = $"{target.Platform} · {target.Presence}　同一会员的手机连接本机后会自动配对。";
+            }
             // Installation, local history and phone permissions are independent.
             var local = clients.Where(c => c.Id != "devin-cloud").ToArray();
             DrawGroup("已安装", local.Where(c => installs[c.Id] != null));
@@ -284,7 +341,7 @@ public partial class MainWindow
                         Style = (Style)Resources["MobileSwitch"],
                         IsChecked = grant?.Enabled == true,
                         IsEnabled = grant?.CanControl == true,
-                        ToolTip = owner is null ? "请先选择手机"
+                        ToolTip = owner is null ? (remaining.ContainsKey(accessPhoneId ?? "") ? "手机连接本机后可用" : "请先选择手机")
                             : grant is null ? "此手机未接入，请在更多菜单中设置手机接入"
                             : !grant.CanControl ? "此手机仅可查看" : "允许当前手机控制 " + client.Brand + " " + client.Client,
                     };

@@ -70,7 +70,11 @@ public partial class LinkWindow : UserControl
     }
 
     internal void OpenAgentTab() => Tabs.SelectedIndex = 1;
-    internal void OpenConnectionTab() => Tabs.SelectedIndex = 0;
+    internal void OpenConnectionTab()
+    {
+        nextPhoneRead = default;
+        Tabs.SelectedIndex = 0;
+    }
     private string? focusGrant, focusPhoneEngine;
     internal void FocusPhone(string grant, string engine)
     {
@@ -105,39 +109,20 @@ public partial class LinkWindow : UserControl
 
     internal void ApplyTheme() => LinkTheme.Apply(Resources);
 
-    private string? platformOwner, platformHint;
-    private DateTimeOffset nextPlatformRead;
+    private MemberPhones directory = new(null, []);
+    private DateTimeOffset nextPhoneRead;
 
-    private async Task ReadPhonePlatformAsync(string? owner)
+    private async Task ReadMemberPhonesAsync(LinkStatus state)
     {
-        if (platformOwner != owner)
+        if (!state.MemberSignedIn || state.MemberId == null)
         {
-            platformOwner = owner;
-            platformHint = null;
-            nextPlatformRead = default;
+            directory = new(null, []);
+            nextPhoneRead = default;
+            return;
         }
-        if (owner == null || nextPlatformRead > DateTimeOffset.UtcNow) return;
-        nextPlatformRead = DateTimeOffset.UtcNow.AddMinutes(2);
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var reply = await LinkProtocol.CallFilesAsync(new("memberDeviceDirectory", "0"), limit.Token);
-            if (!reply.Ok || reply.Data?["items"] is not JsonArray rows || reply.Data["nextCursor"] != null)
-            {
-                platformHint = null;
-                nextPlatformRead = DateTimeOffset.UtcNow.AddSeconds(15);
-                return;
-            }
-            var systems = rows.OfType<JsonObject>().Where(d => Text(d, "kind") == "phone")
-                .Select(d => PlatformName(Text(d, "platform"))).Distinct().ToArray();
-            // A local pairing ID is unrelated to a member installation ID.
-            platformHint = systems.Length == 1 && systems[0] != null ? systems[0] + "（推测）" : null;
-        }
-        catch (Exception e) when (IsUnavailable(e))
-        {
-            platformHint = null;
-            nextPlatformRead = DateTimeOffset.UtcNow.AddSeconds(15);
-        }
+        if ((directory.Owner == state.MemberId || directory.Error != null) && nextPhoneRead > DateTimeOffset.UtcNow) return;
+        directory = await MemberPhones.ReadAsync(state);
+        nextPhoneRead = DateTimeOffset.UtcNow.AddSeconds(directory.Error == null ? 30 : 10);
     }
 
     internal static string? PlatformName(string? raw) => raw?.ToLowerInvariant() switch
@@ -195,9 +180,8 @@ public partial class LinkWindow : UserControl
             {
                 if (await ReadListAsync("devices") is { } devices)
                 {
-                    var lookup = ReadPhonePlatformAsync(state.MemberId);
-                    ShowDevices(devices, state.LocalSchedules);
-                    await lookup;
+                    await ReadMemberPhonesAsync(state);
+                    Invite.Visibility = state.MemberSignedIn ? Visibility.Collapsed : Visibility.Visible;
                     ShowDevices(devices, state.LocalSchedules);
                 }
             }
@@ -262,9 +246,9 @@ public partial class LinkWindow : UserControl
         RevokeAllDevices.Visibility = list.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var sig = JsonSerializer.Serialize(new
         {
-            localSchedules,
+            localSchedules, directory,
             devices = list.Select(d =>
-                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), Platform = PhoneDescription(d, platformHint), State = Text(d, "state"),
+                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), Platform = PhoneDescription(d, null), Key = Text(d, "memberPhoneKey"), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
                     Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
                     BotSelection = d["botWorkspaceSelection"],
@@ -302,15 +286,16 @@ public partial class LinkWindow : UserControl
                 Margin = new Thickness(2, 4, 0, 0), TextWrapping = TextWrapping.Wrap,
             });
         }
-        if (list.Length == 0)
+        if (list.Length == 0 && directory.Items.Length == 0)
         {
             DeviceList.Children.Add(new TextBlock
             {
-                Text = "尚未配对手机", Style = (Style)Resources["SecondaryText"],
+                Text = directory.Error ?? (directory.Owner == null ? "尚未配对手机" : "会员账号下暂无手机"), Style = (Style)Resources["SecondaryText"],
                 Margin = new Thickness(0, 8, 0, 0),
             });
             return;
         }
+        if (list.Length == 0) header.Visibility = Visibility.Collapsed;
         foreach (var device in list)
         {
             var system = IsSystemGrant(device);
@@ -344,7 +329,8 @@ public partial class LinkWindow : UserControl
             };
             var name = new TextBlock
             {
-                Text = system ? label : label + " · " + PhoneDescription(device, platformHint),
+                Text = system ? label : active && directory.Items.FirstOrDefault(p => p.Key == Text(device, "memberPhoneKey")) is { } match
+                    ? $"{match.Name} · {match.Platform} · 已配对" : label + " · " + PhoneDescription(device, null),
                 ToolTip = DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired)
                     ? $"{label} · 配对于 {paired.ToLocalTime():yyyy-MM-dd HH:mm}" : label, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -488,6 +474,33 @@ public partial class LinkWindow : UserControl
                 focusGrant = null;
                 row.Dispatcher.InvokeAsync(() => row.BringIntoView(), DispatcherPriority.Loaded);
             }
+        }
+        var others = directory.Items.Where(phone => !list.Any(d => Text(d, "state") == "ACTIVE" &&
+            GrantActive(d) && Text(d, "memberPhoneKey") == phone.Key)).ToArray();
+        if (others.Length == 0 && directory.Error == null) return;
+        DeviceList.Children.Add(new TextBlock
+        {
+            Text = directory.Error ?? $"会员手机 · {others.Length} 台未配对",
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 14, 0, 5)
+        });
+        if (others.Length == 0) return;
+        DeviceList.Children.Add(new TextBlock
+        {
+            Text = "在手机上使用同一会员账号连接本机，电脑会自动确认。",
+            Style = (Style)Resources["SecondaryText"], TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(2, 0, 0, 6)
+        });
+        foreach (var phone in others)
+        {
+            var row = new DockPanel { Margin = new Thickness(10, 9, 10, 9) };
+            var presence = new TextBlock { Text = phone.Presence, VerticalAlignment = VerticalAlignment.Center,
+                Style = (Style)Resources["SecondaryText"] };
+            DockPanel.SetDock(presence, Dock.Right);
+            row.Children.Add(presence);
+            row.Children.Add(new TextBlock { Text = phone.Name + "  ·  " + phone.Platform,
+                TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = phone.Name });
+            DeviceList.Children.Add(new Border { Child = row, BorderThickness = new Thickness(0, 0, 0, 1),
+                BorderBrush = (Brush)Resources["LinkLine"] });
         }
     }
 
