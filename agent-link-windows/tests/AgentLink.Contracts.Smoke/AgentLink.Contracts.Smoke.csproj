@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/AgentLink.Host/AgentLink.Host.csproj"/>
     <ProjectReference Include="../../src/AgentLink.Contracts/AgentLink.Contracts.csproj"/>
+    <Compile Include="../../src/AgentLink.App/LocalDataReset.cs" Link="LocalDataReset.cs" />
     <Compile Include="../../src/AgentLink.App/AgentInstallation.cs" Link="AgentInstallation.cs" />
   </ItemGroup>
 </Project>

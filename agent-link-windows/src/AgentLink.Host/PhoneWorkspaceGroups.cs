@@ -675,11 +675,13 @@ internal sealed partial class LinkHost
             {
                 if (!agents.TryGetValue(key, out var agent) || !agent.Enabled ||
                     !group.Paths.Contains(Path.TrimEndingDirectorySeparator(agent.Project), StringComparer.OrdinalIgnoreCase) ||
-                    !group.Engines.Contains(agent.Engine)) break;
-                if (ScopeFor(agent, source, available) is not { } scope) break;
-                resolved.Add(scope);
+                    !group.Engines.Contains(agent.Engine)) continue;
+                if (ScopeFor(agent, source, available) is { } scope) resolved.Add(scope);
             }
-            if (resolved.Count != group.Keys.Length) resolved.Clear();
+            // The private phone folder has independent transports. Other groups
+            // rely on complete, positionally indexed path/engine pairs.
+            if (resolved.Count != group.Keys.Length &&
+                (group.GroupId != "dir:system-default" || group.Paths.Length != 1)) resolved.Clear();
             if (group.Grants.SequenceEqual(resolved)) continue;
             groups[i] = group with { Grants = resolved.ToArray() };
             changed = true;

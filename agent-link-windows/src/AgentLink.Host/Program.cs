@@ -268,6 +268,7 @@ internal sealed partial class LinkHost : IDisposable
         }
         variables["DEVICE_GATEWAY_DATA_DIR"] = data;
         variables["DEVICE_GATEWAY_PHONE_GROUPS"] = phoneGroups.FileName;
+        variables["DEVICE_GATEWAY_WINDOWS_LINK"] = "1";
         variables["DEVICE_GATEWAY_WINDOWS_CLOUD_ORIGIN"] = MemberOrigin.TrimEnd('/');
         variables["DEVICE_GATEWAY_WINDOWS_CLOUD_SESSION"] = MemberCredentials.EnvFilePath;
         variables["DEVICE_GATEWAY_BIND"] = "::";

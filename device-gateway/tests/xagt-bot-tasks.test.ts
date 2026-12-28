@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { GatewayStore } from '../src/store.js';
 import { GatewayApprovals } from '../src/approvals.js';
 import { BotTasks } from '../src/xagt/bot-tasks.js';
@@ -214,6 +214,18 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     bots.rpc(tokens[bot - 1], { operation, arguments: args, threadId });
   try {
     pauseLaunch = new Promise(resolve => { unblockLaunch = resolve; });
+    // A phone with an enabled Agent and a launch scope cannot substitute
+    // that switch for the Bot's separate message permission.
+    const saved = owner.actions;
+    try {
+      vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+      owner.actions = ['OBSERVE', 'LAUNCH'];
+      await expect(bots.create('phone', first)).rejects.toMatchObject({code: 'DEVICE_SCOPE_DENIED'});
+      await expect(bots.create({deviceId: owner.id}, first)).rejects.toMatchObject({code: 'DEVICE_SCOPE_DENIED'});
+    } finally {
+      owner.actions = saved;
+      vi.unstubAllEnvs();
+    }
     const creating = bots.create('phone', first);
     const duplicate = await bots.create('phone', { ...first });
     expect(duplicate.state).toBe('CREATING');

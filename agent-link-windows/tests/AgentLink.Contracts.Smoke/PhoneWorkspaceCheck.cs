@@ -6,12 +6,34 @@ internal static class PhoneWorkspaceCheck
 {
     internal static void Run()
     {
+        ResetIsolation();
         ScopeIsolation();
         RestrictedScopeFiltering();
         DirectoryRules();
         SearchRootsAndPhoneDefaults();
         PreparedGroupIdentity();
         HistoryRestoration();
+    }
+
+    private static void ResetIsolation()
+    {
+        var root = Directory.CreateTempSubdirectory("link-reset-");
+        try
+        {
+            var db = Path.Combine(root.CreateSubdirectory("gateway").FullName, "device-gateway.db");
+            var identity = Path.Combine(root.FullName, "identity.dpapi");
+            var project = Path.Combine(root.CreateSubdirectory("files").FullName, "identity.dpapi");
+            foreach (var file in new[] { db, identity, project }) File.WriteAllText(file, "fixture");
+            using (File.OpenRead(identity))
+            {
+                try { LocalDataReset.Clear(root.FullName); throw new InvalidOperationException("locked identity"); }
+                catch (IOException) { }
+                if (!File.Exists(db)) throw new InvalidOperationException("rollback");
+            }
+            if (!LocalDataReset.Clear(root.FullName) || File.Exists(db) || File.Exists(identity) ||
+                File.ReadAllText(project) != "fixture") throw new InvalidOperationException("reset isolation");
+        }
+        finally { root.Delete(true); }
     }
 
     private static void ScopeIsolation()
