@@ -66,11 +66,27 @@ public partial class MainWindow
         var phones = ReadAccessPhonesAsync();
         await Task.WhenAll(sources, phones, ReadManagedAsync());
         if (version != pageVersion) return;
-        body.Children.Remove(loading);
         var probe = await sources;
         var devices = await phones;
-        var choices = new List<LibraryChoice>();
         var paired = devices ?? [];
+        var registrations = managed;
+        var workers = paired.SelectMany(p => p.Engines).Select(g => g.EngineId)
+            .Concat(registrations.Select(a => a.Engine)).ToHashSet(StringComparer.Ordinal);
+        var available = EngineCatalog.Candidates.Where(c => c.Available).ToArray();
+        var standard = AccessClients(workers.Union(available.Select(c => c.Id)).ToHashSet(StringComparer.Ordinal));
+        var clients = standard.Concat(workers.Except(standard.Select(c => c.Id)).Order()
+            .Select(id => new AccessClient(id, EngineCatalog.Name(id), "Worker", false))).ToArray();
+        var installs = await Task.Run(() => clients.ToDictionary(c => c.Id, c =>
+        {
+            // ACP registrations use our Node runtime. Show the provider command instead.
+            var path = EngineCatalog.IsAcp(c.Id) ? available.FirstOrDefault(a => a.Id == c.Id)?.ProviderCommand
+                : registrations.Where(a => a.Engine == c.Id && a.Executable is not null)
+                    .OrderByDescending(a => a.Running).ThenByDescending(a => a.Enabled).FirstOrDefault()?.Executable;
+            return AgentInstallation.Find(c.Id, path);
+        }));
+        if (version != pageVersion) return;
+        body.Children.Remove(loading);
+        var choices = new List<LibraryChoice>();
         var phoneNames = new Dictionary<string, string>();
         foreach (var phone in paired)
         {
@@ -87,6 +103,10 @@ public partial class MainWindow
         var actions = (WrapPanel)header.Children[0];
         actions.Children.Add(Text("当前手机  ", 13, "LinkSecondary"));
         var grid = new StackPanel();
+        var notice = Text("", 13, "LinkWarn");
+        notice.Margin = new(0, 0, 0, 8);
+        notice.Visibility = Visibility.Collapsed;
+        body.Children.Add(notice);
         var phonePicker = LibraryPicker("当前手机", [.. choices], selected?.DeviceGrantId, 186,
             LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"), (id, _) =>
             {
@@ -97,60 +117,115 @@ public partial class MainWindow
         phonePicker.IsEnabled = paired.Length > 0;
         actions.Children.Add(phonePicker);
         actions.Children.Add(LibraryButton("刷新", () => _ = RenderAsync()));
-        body.Children.Add(grid);
+        var frame = new Border { Child = grid, CornerRadius = new(10), BorderThickness = new(1) };
+        frame.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
+        body.Children.Add(frame);
         Draw();
+
+        async Task ChangeControlAsync(AccessPhone owner, EngineGrant grant)
+        {
+            if (!grant.CanControl || savingAgentControl || version != pageVersion || owner.DeviceGrantId != accessPhoneId) return;
+            savingAgentControl = true;
+            grid.IsEnabled = actions.IsEnabled = false;
+            notice.Visibility = Visibility.Collapsed;
+            try
+            {
+                var result = await LinkProtocol.CallAsync(new("setAgentControl", owner.DeviceGrantId, new JsonObject {
+                    ["expectedGrantRevision"] = owner.GrantRevision, ["engineId"] = grant.EngineId, ["enabled"] = !grant.Enabled }));
+                if (!result.Ok || result.Data is not JsonObject data ||
+                    data["enabled"] is not JsonValue enabled || !enabled.TryGetValue<bool>(out var actual) || actual == grant.Enabled ||
+                    data["grantRevision"] is not JsonValue revision || !revision.TryGetValue<string>(out var next))
+                    throw new IOException("Unconfirmed control change");
+                if (version != pageVersion) return;
+
+                // Update just this phone's revision and switch without losing the scroll position.
+                var updated = owner with { GrantRevision = next,
+                    Engines = owner.Engines.Select(e => e == grant ? e with { Enabled = actual } : e).ToArray() };
+                paired[Array.IndexOf(paired, owner)] = updated;
+                selected = updated;
+                Draw();
+            }
+            catch (Exception error) when (IsUnavailable(error))
+            {
+                notice.Text = "未能确认手机控制权限，点击刷新核对后再试。";
+                notice.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                savingAgentControl = false;
+                grid.IsEnabled = actions.IsEnabled = true;
+            }
+        }
 
         void Draw()
         {
             grid.Children.Clear();
             var titles = AccessGrid();
-            titles.SetResourceReference(Panel.BackgroundProperty, "LinkSubtle");
-            var headings = new[] { "Agent", "客户端", Ui.T("xagt link 读取", "xagt link read"), "手机接入", "手机控制" };
-            for (var i = 0; i < headings.Length; i++) Cell(titles, i, Text(headings[i], 13));
-            grid.Children.Add(titles);
-            var workers = paired.SelectMany(p => p.Engines).Select(g => g.EngineId)
-                .Concat(managed.Select(a => a.Engine)).ToHashSet(StringComparer.Ordinal);
-            var available = EngineCatalog.Candidates.Where(c => c.Available).Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-            var standard = AccessClients(workers.Union(available).ToHashSet(StringComparer.Ordinal));
-            var clients = standard.Concat(workers.Except(standard.Select(c => c.Id)).Order()
-                .Select(id => new AccessClient(id, EngineCatalog.Name(id), "Worker", false)));
-            string? previousBrand = null;
-            foreach (var client in clients)
+            var headerRow = new Border { Child = titles, CornerRadius = new(9, 9, 0, 0) };
+            headerRow.SetResourceReference(Border.BackgroundProperty, "LinkSubtle");
+            var headings = new[] { "应用", "版本", Ui.T("Link 接入状态", "Link status"), "手机控制" };
+            for (var i = 0; i < headings.Length; i++) Cell(titles, i, Text(headings[i], 13, "LinkSecondary"));
+            grid.Children.Add(headerRow);
+            foreach (var entry in clients)
             {
+                var app = installs[entry.Id];
+                var client = entry.Id == "opencode" && app?.Desktop == true ? entry with { Client = "桌面版" } : entry;
                 var file = probe?.Sources.GetValueOrDefault(client.Id);
-                var grant = selected?.Engines.FirstOrDefault(e => e.EngineId == client.Id);
+                var owner = selected;
+                var grant = owner?.Engines.FirstOrDefault(e => e.EngineId == client.Id);
+                var agents = registrations.Where(a => a.Engine == client.Id).ToArray();
                 var status = client.Id switch
                 {
+                    _ when agents.Any(a => a.Running && a.Enabled && a.BackendStoreId != null) => "已接入",
+                    _ when agents.Length > 0 => agents.Any(a => a.Enabled) ? "未运行" : "已停用",
                     _ when file is not null => "可读取",
-                    "acp-grok-cli" or "acp-cursor" => available.Contains(client.Id) ? "已检测到"
-                        : workers.Contains(client.Id) ? "无本地索引" : "未发现",
-                    _ when !client.Native => workers.Contains(client.Id) ? "无本地索引" : "计划接入",
-                    _ when probe is null || probe.Unreadable.Contains(client.Id) => "暂不可读",
-                    "grok" when NativeSessions.GrokInstalled => "已安装",
+                    _ when client.Native && (probe is null || probe.Unreadable.Contains(client.Id)) => "暂不可读",
+                    _ when app is not null => "未接入",
+                    "devin-cloud" or "gemini" => "计划接入",
                     _ => "未发现",
                 };
                 var row = AccessGrid();
-                var brand = new StackPanel { Orientation = Orientation.Horizontal };
-                brand.Children.Add(Badge(client.Brand switch { "Codex" => "codex-desktop", "Claude" => "claude-desktop", _ => client.Id }, 21));
-                var label = Text(client.Brand); label.Margin = new(8, 0, 0, 0); brand.Children.Add(label);
-                if (previousBrand != client.Brand) Cell(row, 0, brand);
-                previousBrand = client.Brand;
-                Cell(row, 1, Text(client.Client));
-                Cell(row, 2, Text(status, 13, file is not null ? "LinkReady" : "LinkSecondary"));
-                var uncertain = devices is null || selected?.UnclassifiedTasks == true && grant is null;
-                Cell(row, 3, Text(uncertain ? "待确认" : selected is null ? "—" : grant is null ? "未接入" : "已接入", 13));
-                Cell(row, 4, Text(uncertain ? "待确认" : grant is null ? "—" : grant.Enabled ? "已开启" : "已关闭", 13));
-                var owner = selected;
-                var menu = AccessMenu(client, file, owner, grant, owner is null ? null : phoneNames[owner.DeviceGrantId], version);
-                var more = Action("···", () => ShowLibraryMenu(row, menu));
-                more.Opacity = 0;
+                row.MinHeight = 61;
+                Cell(row, 0, AccessIdentity(client, app));
+                var number = Text(app?.Version ?? "—", 13, app?.Version is null ? "LinkSecondary" : "LinkText");
+                number.TextTrimming = TextTrimming.CharacterEllipsis;
+                number.ToolTip = app?.Version;
+                Cell(row, 1, number);
+                var state = new StackPanel { Orientation = Orientation.Horizontal };
+                var color = status switch { "已接入" => "LinkReady", "可读取" => "LinkLibraryAccent", _ => "LinkSecondary" };
+                var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Margin = new(0, 0, 6, 0) };
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, color);
+                state.Children.Add(dot);
+                state.Children.Add(Text(status, 13, color));
+                state.ToolTip = file != null ? "Link 可读取本地" + file.Kind : "Link 接入状态 · " + status;
+                Cell(row, 2, state);
+                var uncertain = devices is null || owner?.UnclassifiedTasks == true && grant is null;
+                var toggle = new CheckBox
+                {
+                    Style = (Style)Resources["MobileSwitch"],
+                    IsChecked = grant?.Enabled == true,
+                    IsEnabled = grant?.CanControl == true,
+                    ToolTip = uncertain ? "手机授权待确认" : owner is null ? "请先选择手机"
+                        : grant is null ? "此手机未接入，请在更多菜单中设置手机接入"
+                        : !grant.CanControl ? "此手机仅可查看" : "允许当前手机控制 " + client.Brand + " " + client.Client,
+                };
+                ToolTipService.SetShowOnDisabled(toggle, true);
+                AutomationProperties.SetName(toggle, client.Brand + " " + client.Client + " 手机控制");
+                toggle.Click += async (_, _) =>
+                {
+                    toggle.IsChecked = grant?.Enabled == true;
+                    if (owner is not null && grant is not null) await ChangeControlAsync(owner, grant);
+                };
+                Cell(row, 3, toggle);
+                var menu = AccessMenu(client, app, file, owner, owner is null ? null : phoneNames[owner.DeviceGrantId]);
+                var more = LibraryButton("⋯", () => ShowLibraryMenu(row, menu), new Thickness(6, 2, 6, 2));
+                more.FontSize = 18;
                 AutomationProperties.SetName(more, client.Brand + " " + client.Client + " 设置");
                 row.Background = Brushes.Transparent;
                 row.ContextMenu = menu;
                 void Highlight()
                 {
                     var active = row.IsMouseOver || row.IsKeyboardFocusWithin || menu.IsOpen;
-                    more.Opacity = active ? 1 : 0;
                     if (active) row.SetResourceReference(Panel.BackgroundProperty, "LinkHover");
                     else row.Background = Brushes.Transparent;
                 }
@@ -160,50 +235,87 @@ public partial class MainWindow
                 menu.Opened += (_, _) => Highlight();
                 menu.Closed += (_, _) => Highlight();
                 row.ContextMenuOpening += (_, _) => menu.ClearValue(ContextMenu.PlacementProperty);
-                Cell(row, 5, more);
-                var line = new Border { Child = row, BorderThickness = new(0, 0, 0, 1) };
+                Cell(row, 4, more);
+                var line = new Border { Child = row, BorderThickness = new(0, 1, 0, 0) };
                 line.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
                 grid.Children.Add(line);
             }
         }
     }
 
+    private FrameworkElement AccessIdentity(AccessClient client, AgentInstallation? app)
+    {
+        var identity = new DockPanel();
+        var badge = Badge(client.Id, 25);
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        badge.Margin = new(0, 0, 10, 0);
+        identity.Children.Add(badge);
+        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var title = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left };
+        var tag = new Border { Child = Text(client.Client, 11, "LinkSecondary"), CornerRadius = new(5),
+            Padding = new(6, 1, 6, 1), Margin = new(8, 0, 0, 0) };
+        tag.SetResourceReference(Border.BackgroundProperty, "LinkSubtle");
+        DockPanel.SetDock(tag, Dock.Right);
+        title.Children.Add(tag);
+        var name = Text(client.Brand);
+        name.FontWeight = FontWeights.SemiBold;
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.Children.Add(name);
+        lines.Children.Add(title);
+        if (app is not null)
+        {
+            // Keep the filename visible even for deeply nested WindowsApps packages.
+            var path = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left,
+                ToolTip = app.Executable, Margin = new(0, 3, 0, 0) };
+            AutomationProperties.SetName(path, app.Executable);
+            var fileName = Path.GetFileName(app.Executable);
+            var file = Text(Path.DirectorySeparatorChar + fileName, 12, "LinkSecondary");
+            file.TextTrimming = TextTrimming.CharacterEllipsis;
+            DockPanel.SetDock(file, Dock.Right);
+            path.Children.Add(file);
+            var folder = Text(app.Executable[..^(fileName.Length + 1)], 12, "LinkSecondary");
+            folder.TextTrimming = TextTrimming.CharacterEllipsis;
+            path.Children.Add(folder);
+            lines.Children.Add(path);
+        }
+        identity.Children.Add(lines);
+        return identity;
+    }
+
     private static Grid AccessGrid()
     {
-        var grid = new Grid { MinHeight = 38 };
-        foreach (var width in new[] { 1.35, .8, 1.15, .9, .9 })
-            grid.ColumnDefinitions.Add(new() { Width = new GridLength(width, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(44) });
+        var grid = new Grid { MinHeight = 36 };
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        foreach (var width in new[] { 112, 114, 90, 44 })
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(width) });
         return grid;
     }
 
     private static void Cell(Grid row, int index, FrameworkElement element)
     {
-        element.Margin = new(5, 3, 4, 3);
+        element.Margin = new(index == 0 ? 13 : 4, 3, 4, 3);
         element.VerticalAlignment = VerticalAlignment.Center;
+        if (index != 0) element.HorizontalAlignment = HorizontalAlignment.Center;
         Grid.SetColumn(element, index);
         row.Children.Add(element);
     }
 
-    private ContextMenu AccessMenu(AccessClient client, AccessSource? file, AccessPhone? phone, EngineGrant? grant,
-        string? phoneName, int version)
+    private ContextMenu AccessMenu(AccessClient client, AgentInstallation? app, AccessSource? file,
+        AccessPhone? phone, string? phoneName)
     {
         var menu = new ContextMenu();
         menu.Items.Add(new MenuItem { Header = client.Brand + " · " + client.Client, IsEnabled = false });
+        if (app is not null)
+        {
+            AddMenuItem(menu, "复制安装路径", () => CopySessionText(app.Executable));
+            AddMenuItem(menu, "打开安装位置", () => OpenAccessFile(app.Executable));
+        }
         var open = new MenuItem { Header = "打开" + (file?.Kind ?? "配置文件") + "所在位置", IsEnabled = file is not null };
         if (file is not null)
         {
             open.Header = Labels("打开" + file.Kind + "所在位置", file.Path);
             open.ToolTip = file.Path;
-            open.Click += (_, _) =>
-            {
-                try
-                {
-                    if (!Path.IsPathFullyQualified(file.Path) || !File.Exists(file.Path)) throw new IOException("文件位置已变化，请刷新。");
-                    using var process = Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file.Path + "\"") { UseShellExecute = false });
-                }
-                catch (Exception error) when (error is IOException or Win32Exception) { ShowError(error.Message); }
-            };
+            open.Click += (_, _) => OpenAccessFile(file.Path);
         }
         menu.Items.Add(open);
         var settings = new MenuItem { Header = "Agent 设置" };
@@ -231,24 +343,16 @@ public partial class MainWindow
         var phoneSettings = new MenuItem { Header = "手机接入设置", IsEnabled = phone is not null };
         phoneSettings.Click += (_, _) => { if (phone is not null) { connection.FocusPhone(phone.DeviceGrantId, client.Id); Open("手机列表"); } };
         menu.Items.Add(phoneSettings);
-        var toggle = new MenuItem { Header = "允许此手机控制", IsCheckable = true, IsChecked = grant?.Enabled == true,
-            IsEnabled = grant?.CanControl == true };
-        toggle.Click += async (_, _) =>
-        {
-            if (phone is null || grant is null || savingAgentControl || version != pageVersion || phone.DeviceGrantId != accessPhoneId) return;
-            savingAgentControl = true;
-            try
-            {
-                var result = await LinkProtocol.CallAsync(new("setAgentControl", phone.DeviceGrantId, new JsonObject {
-                    ["expectedGrantRevision"] = phone.GrantRevision, ["engineId"] = client.Id, ["enabled"] = !grant.Enabled }));
-                if (!result.Ok) throw new IOException(result.Error);
-            }
-            catch (Exception error) when (IsUnavailable(error))
-            { MessageBox.Show(this, "未能确认权限变更，请核对刷新后的状态。", Ui.Name); }
-            finally { savingAgentControl = false; }
-            if (current == "Agent 接入") await RenderAsync();
-        };
-        menu.Items.Add(toggle);
         return menu;
+    }
+
+    private void OpenAccessFile(string path)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) throw new IOException("文件位置已变化，请刷新。");
+            using var process = Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = false });
+        }
+        catch (Exception error) when (error is IOException or Win32Exception) { ShowError(error.Message); }
     }
 }

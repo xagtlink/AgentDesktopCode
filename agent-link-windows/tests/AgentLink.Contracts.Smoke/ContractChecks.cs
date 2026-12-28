@@ -15,6 +15,7 @@ internal static class ContractChecks
             case "contract-phone-workspaces": PhoneWorkspaceCheck.Run(); break;
             case "contract-local-schedule-grant": LocalScheduleGrantCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-schedule-transfer": ScheduleTransferCheck.RunAsync().GetAwaiter().GetResult(); break;
+            case "contract-agent-installation": AgentInstallationCheck.Run(); break;
             case "contract-menu-model": MenuModel(); break;
             case "contract-quick-configuration": QuickConfiguration(); break;
             case "contract-update-schedule": WindowsUpdateScheduleCheck.Run(); break;
