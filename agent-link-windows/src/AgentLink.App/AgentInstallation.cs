@@ -37,11 +37,20 @@ internal sealed record AgentInstallation(string Executable, string? Version, boo
                 _ => null,
             };
             if (FromFile(configured, npm) is { } selected) return selected;
-            if (npm is null) return null;
-            var bin = engine == "acp-gemini" ? "gemini" : engine;
+            // grok-build.cmd launches the desktop app, not the standalone Grok CLI.
+            var bin = engine switch
+            {
+                "acp-grok-cli" => "grok",
+                "acp-cursor" => "cursor-agent",
+                "acp-gemini" => "gemini",
+                _ => npm is not null ? engine : null,
+            };
+            if (bin is null) return null;
             var search = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';',
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            foreach (var dir in search.Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin")))
+            var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            foreach (var dir in search.Append(Path.Combine(user, ".local", "bin")).Append(Path.Combine(roaming, "npm")))
                 foreach (var suffix in new[] { ".exe", ".cmd", ".bat" })
                     if (FromFile(Path.Combine(dir.Trim('"'), bin + suffix), npm) is { } found) return found;
 

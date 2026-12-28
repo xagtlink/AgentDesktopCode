@@ -117,9 +117,7 @@ public partial class MainWindow
         phonePicker.IsEnabled = paired.Length > 0;
         actions.Children.Add(phonePicker);
         actions.Children.Add(LibraryButton("刷新", () => _ = RenderAsync()));
-        var frame = new Border { Child = grid, CornerRadius = new(10), BorderThickness = new(1) };
-        frame.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
-        body.Children.Add(frame);
+        body.Children.Add(grid);
         Draw();
 
         async Task ChangeControlAsync(AccessPhone owner, EngineGrant grant)
@@ -160,13 +158,34 @@ public partial class MainWindow
         void Draw()
         {
             grid.Children.Clear();
+            // Installation, local history and phone permissions are independent.
+            var local = clients.Where(c => c.Id != "devin-cloud").ToArray();
+            DrawGroup("已安装", local.Where(c => installs[c.Id] != null));
+            DrawGroup("未安装", local.Where(c => installs[c.Id] == null && c.Client != "Worker"));
+            DrawGroup("其他接入", clients.Where(c => c.Id == "devin-cloud" ||
+                c.Client == "Worker" && installs[c.Id] == null));
+        }
+
+        void DrawGroup(string label, IEnumerable<AccessClient> entries)
+        {
+            var group = entries.ToArray();
+            if (group.Length == 0) return;
+            var rows = new StackPanel();
+            var frame = new Border { Child = rows, CornerRadius = new(10), BorderThickness = new(1),
+                Margin = new(0, 0, 0, 16) };
+            frame.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
+            grid.Children.Add(frame);
             var titles = AccessGrid();
             var headerRow = new Border { Child = titles, CornerRadius = new(9, 9, 0, 0) };
             headerRow.SetResourceReference(Border.BackgroundProperty, "LinkSubtle");
-            var headings = new[] { "应用", "版本", Ui.T("Link 接入状态", "Link status"), "手机控制" };
-            for (var i = 0; i < headings.Length; i++) Cell(titles, i, Text(headings[i], 13, "LinkSecondary"));
-            grid.Children.Add(headerRow);
-            foreach (var entry in clients)
+            var heading = Text($"{label} · {group.Length}", 13);
+            heading.FontWeight = FontWeights.SemiBold;
+            Cell(titles, 0, heading);
+            Cell(titles, 1, Text("版本", 13, "LinkSecondary"));
+            Cell(titles, 2, Text(Ui.T("Link 接入状态", "Link status"), 13, "LinkSecondary"));
+            Cell(titles, 3, Text("手机控制", 13, "LinkSecondary"));
+            rows.Children.Add(headerRow);
+            foreach (var entry in group)
             {
                 var app = installs[entry.Id];
                 var client = entry.Id == "opencode" && app?.Desktop == true ? entry with { Client = "桌面版" } : entry;
@@ -187,7 +206,7 @@ public partial class MainWindow
                 var row = AccessGrid();
                 row.MinHeight = 61;
                 Cell(row, 0, AccessIdentity(client, app));
-                var number = Text(app?.Version ?? "—", 13, app?.Version is null ? "LinkSecondary" : "LinkText");
+                var number = Text(app?.Version ?? (label == "未安装" ? "未安装" : "—"), 13, app?.Version is null ? "LinkSecondary" : "LinkText");
                 number.TextTrimming = TextTrimming.CharacterEllipsis;
                 number.ToolTip = app?.Version;
                 Cell(row, 1, number);
@@ -238,7 +257,7 @@ public partial class MainWindow
                 Cell(row, 4, more);
                 var line = new Border { Child = row, BorderThickness = new(0, 1, 0, 0) };
                 line.SetResourceReference(Border.BorderBrushProperty, "LinkLine");
-                grid.Children.Add(line);
+                rows.Children.Add(line);
             }
         }
     }

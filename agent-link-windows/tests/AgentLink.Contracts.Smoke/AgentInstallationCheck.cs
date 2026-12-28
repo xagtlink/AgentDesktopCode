@@ -23,9 +23,21 @@ internal static class AgentInstallationCheck
                 if (AgentInstallation.Find("codex", command) is not { Version: null })
                     throw new InvalidOperationException("Unverified package version was displayed.");
             }
+            var prior = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", root.FullName);
+                var cli = Path.Combine(root.FullName, "grok.cmd");
+                File.WriteAllText(cli, "");
+                if (AgentInstallation.Find("acp-grok-cli", null)?.Executable != cli)
+                    throw new InvalidOperationException("A newly installed CLI was missed.");
+                File.Move(cli, Path.Combine(root.FullName, "grok-build.cmd"));
+                if (AgentInstallation.Find("acp-grok-cli", null)?.Executable?.StartsWith(root.FullName) == true)
+                    throw new InvalidOperationException("Desktop launcher misidentified as a CLI after refresh.");
+            }
+            finally { Environment.SetEnvironmentVariable("PATH", prior); }
             if (AgentInstallation.FromFile(Path.Combine(root.FullName, "missing.exe")) != null ||
-                AgentInstallation.FromFile("relative.cmd") != null ||
-                AgentInstallation.Find("acp-grok-cli", null) != null)
+                AgentInstallation.FromFile("relative.cmd") != null)
                 throw new InvalidOperationException("Missing CLI was reported as installed.");
         }
         finally { root.Delete(recursive: true); }
