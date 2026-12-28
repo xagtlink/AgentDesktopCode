@@ -47,11 +47,11 @@ public partial class MainWindow
         catch (Exception error) when (IsUnavailable(error) || error is Win32Exception) { return null; }
     }
 
-    private static async Task<AccessPhone[]?> ReadAccessPhonesAsync()
+    private static async Task<AccessPhone[]?> ReadAccessPhonesAsync(CancellationToken cancellation)
     {
         try
         {
-            var reply = await LinkProtocol.CallAsync(new("agentAccess"));
+            var reply = await LinkProtocol.CallAsync(new("agentAccess"), cancellation);
             return reply.Ok ? reply.Data?.Deserialize<AccessPhone[]>(LinkProtocol.Json) : null;
         }
         catch (Exception error) when (IsUnavailable(error)) { return null; }
@@ -63,11 +63,29 @@ public partial class MainWindow
         var loading = Text("正在读取本机 Agent 和配对授权…", 13, "LinkSecondary");
         body.Children.Add(loading);
         var sources = InspectAccessAsync();
-        var phones = ReadAccessPhonesAsync();
-        await Task.WhenAll(sources, phones, ReadManagedAsync());
+        // The host serves one pipe request at a time. Avoid competing with discovery
+        // and retry only the read, never a control change.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var devices = await ReadAccessPhonesAsync(deadline.Token);
         if (version != pageVersion) return;
+        await ReadManagedAsync();
+        if (version != pageVersion) return;
+        if (devices is null)
+        {
+            loading.Text = "正在重新读取手机授权…";
+            foreach (var delay in new[] { 300, 800, 1600 })
+            {
+                if (deadline.IsCancellationRequested) break;
+                await Task.Delay(delay);
+                if (version != pageVersion) return;
+                if (deadline.IsCancellationRequested) break;
+                devices = await ReadAccessPhonesAsync(deadline.Token);
+                if (version != pageVersion) return;
+                if (devices is not null) break;
+            }
+        }
         var probe = await sources;
-        var devices = await phones;
+        if (version != pageVersion) return;
         var paired = devices ?? [];
         var registrations = managed;
         var workers = paired.SelectMany(p => p.Engines).Select(g => g.EngineId)
@@ -106,6 +124,11 @@ public partial class MainWindow
         var notice = Text("", 13, "LinkWarn");
         notice.Margin = new(0, 0, 0, 8);
         notice.Visibility = Visibility.Collapsed;
+        if (devices is null)
+        {
+            notice.Text = "暂时无法读取手机授权，请点击刷新重试。";
+            notice.Visibility = Visibility.Visible;
+        }
         body.Children.Add(notice);
         var phonePicker = LibraryPicker("当前手机", [.. choices], selected?.DeviceGrantId, 186,
             LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"), (id, _) =>
@@ -219,23 +242,30 @@ public partial class MainWindow
                 state.ToolTip = file != null ? "Link 可读取本地" + file.Kind : "Link 接入状态 · " + status;
                 Cell(row, 2, state);
                 var uncertain = devices is null || owner?.UnclassifiedTasks == true && grant is null;
-                var toggle = new CheckBox
+                if (uncertain)
                 {
-                    Style = (Style)Resources["MobileSwitch"],
-                    IsChecked = grant?.Enabled == true,
-                    IsEnabled = grant?.CanControl == true,
-                    ToolTip = uncertain ? "手机授权待确认" : owner is null ? "请先选择手机"
-                        : grant is null ? "此手机未接入，请在更多菜单中设置手机接入"
-                        : !grant.CanControl ? "此手机仅可查看" : "允许当前手机控制 " + client.Brand + " " + client.Client,
-                };
-                ToolTipService.SetShowOnDisabled(toggle, true);
-                AutomationProperties.SetName(toggle, client.Brand + " " + client.Client + " 手机控制");
-                toggle.Click += async (_, _) =>
+                    Cell(row, 3, Text("待确认", 13, "LinkSecondary"));
+                }
+                else
                 {
-                    toggle.IsChecked = grant?.Enabled == true;
-                    if (owner is not null && grant is not null) await ChangeControlAsync(owner, grant);
-                };
-                Cell(row, 3, toggle);
+                    var toggle = new CheckBox
+                    {
+                        Style = (Style)Resources["MobileSwitch"],
+                        IsChecked = grant?.Enabled == true,
+                        IsEnabled = grant?.CanControl == true,
+                        ToolTip = owner is null ? "请先选择手机"
+                            : grant is null ? "此手机未接入，请在更多菜单中设置手机接入"
+                            : !grant.CanControl ? "此手机仅可查看" : "允许当前手机控制 " + client.Brand + " " + client.Client,
+                    };
+                    ToolTipService.SetShowOnDisabled(toggle, true);
+                    AutomationProperties.SetName(toggle, client.Brand + " " + client.Client + " 手机控制");
+                    toggle.Click += async (_, _) =>
+                    {
+                        toggle.IsChecked = grant?.Enabled == true;
+                        if (owner is not null && grant is not null) await ChangeControlAsync(owner, grant);
+                    };
+                    Cell(row, 3, toggle);
+                }
                 var menu = AccessMenu(client, app, file, owner, owner is null ? null : phoneNames[owner.DeviceGrantId]);
                 var more = LibraryButton("⋯", () => ShowLibraryMenu(row, menu), new Thickness(6, 2, 6, 2));
                 more.FontSize = 18;
