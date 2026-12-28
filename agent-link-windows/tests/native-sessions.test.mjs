@@ -163,9 +163,16 @@ test('Grok desktop metadata keeps local and independent sessions separate and sk
       }));
     }
     const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [script], { encoding: 'utf8',
-      env: { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root,
-        APPDATA: root, LOCALAPPDATA: root } });
+    const env = { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root,
+      APPDATA: root, LOCALAPPDATA: root };
+    const access = spawnSync(process.execPath, [script, '--agent-access'], { encoding: 'utf8', env });
+    assert.equal(access.status, 0, access.stderr);
+    const { sources } = JSON.parse(access.stdout);
+    assert.ok(sources.grok.path.endsWith('meta.json'));
+    assert.equal(sources['acp-grok-cli'], undefined);
+    assert.equal(sources['acp-cursor'], undefined);
+    assert.ok(!access.stdout.includes('Local project'));
+    const result = spawnSync(process.execPath, [script], { encoding: 'utf8', env });
     assert.equal(result.status, 0, result.stderr);
     const catalog = JSON.parse(result.stdout);
     assert.deepEqual(catalog.sessions.map(row => row.id), ids.slice(0, 2));
