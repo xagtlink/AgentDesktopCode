@@ -1234,7 +1234,7 @@ export class LocalTaskAccess {
         const scope = (d.launchScopes ?? []).find(s => s.backendStoreId === backend && s.projectId === project && s.engineId === engine);
         if (!session || !scope || this.sessionRoute(d, scope, session) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
         params.delete('sessionRoute');
-        if (!(await this.connectionForStore(backend)).connectionId.startsWith('managed-')) params.set('hostSession', '1');
+        if (this.canResumeHost(d, scope, (await this.connectionForStore(backend)).connectionId)) params.set('hostSession', '1');
       }
       const result = this.ok(await this.source(backend, 'GET', '/projects/' + project + '/file-search?' + params));
       if (result.schemaVersion !== 'workspace-file-search/1' || result.projectId !== project
@@ -1385,7 +1385,7 @@ export class LocalTaskAccess {
         const scope = grants.find(s => s.engineId === engine && s.projectId === project);
         if (!scope || this.sessionRoute(d, scope, p[3]!) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
         params.delete('sessionRoute');
-        if (!binding.connectionId.startsWith('managed-')) params.set('hostSession', '1');
+        if (this.canResumeHost(d, scope, binding.connectionId)) params.set('hostSession', '1');
       }
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
       if (project !== null && !(d.launchScopes ?? []).some(scope =>
@@ -1549,7 +1549,7 @@ export class LocalTaskAccess {
         if (sessionRoute !== undefined) {
           const scope = (d.launchScopes ?? []).find(s => s.backendStoreId === backend && s.projectId === projectId && s.engineId === engine);
           if (!scope || this.sessionRoute(d, scope, p[3]!) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
-          hostSession = !(await this.connectionForStore(backend)).connectionId.startsWith('managed-');
+          hostSession = this.canResumeHost(d, scope, (await this.connectionForStore(backend)).connectionId);
         }
         const sourceKey = await this.sourceKey(d.id, clientKey);
         if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
@@ -1781,7 +1781,7 @@ export class LocalTaskAccess {
           this.sessionRoute(d, s, continueSessionId) === sessionRoute);
         if (!scope) fail('DEVICE_SCOPE_DENIED', 403);
         // Only this authenticated route may ask the host to resume in its own directory.
-        const hostSession = !(await this.connectionForStore(backend)).connectionId.startsWith('managed-');
+        const hostSession = this.canResumeHost(d, scope, (await this.connectionForStore(backend)).connectionId);
         return this.launch(token, backend, { ...message, projectId: scope.projectId,
           sharedSession: true, adoptSessionId: continueSessionId }, key, undefined, hostSession);
       }
@@ -2399,6 +2399,18 @@ export class LocalTaskAccess {
     return hash(JSON.stringify([device.id, scope.backendStoreId, scope.projectId, scope.engineId, session]));
   }
 
+  // Windows shares a managed connection prefix with ordinary project workers.
+  // Only the paired phone's current, ready default grant may use native cwd.
+  private canResumeHost(device: Device, scope: LaunchScope, connectionId: string): boolean {
+    if (!connectionId.startsWith('managed-')) return true;
+    const {backendStoreId, projectId, engineId} = scope;
+    const entry = this.historyGroup(device.id, engineId, projectId);
+    return entry?.group.group === 'system-default' && entry.group.ready === true &&
+      entry.target.backendStoreId === backendStoreId && allowsEngineControl(device, engineId) &&
+      !!device.actions?.includes('CONTROL') && device.actions.includes('INTERACT') &&
+      workspaceAllowed(device.id, backendStoreId, projectId, engineId);
+  }
+
   private async sessionTranscript(device: Device, origin: string, engine: string, session: string,
                                   scopes: LaunchScope[], params: URLSearchParams): Promise<Json | undefined> {
     if (!['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok'].includes(engine) && !engine.startsWith('acp-')) return;
@@ -2410,7 +2422,7 @@ export class LocalTaskAccess {
       const query = new URLSearchParams(params);
       query.set('projectId', projectId);
       const binding = await this.connectionForStore(backendStoreId);
-      if (!binding.connectionId.startsWith('managed-')) query.set('hostSession', '1');
+      if (this.canResumeHost(device, scope, binding.connectionId)) query.set('hostSession', '1');
       if (engine === 'codex-desktop') query.set('display', 'control');
       const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
       let reply = await read();
@@ -2436,8 +2448,9 @@ export class LocalTaskAccess {
     return undefined;
   }
 
-  private async requireManagedSession(backend: string, project: string, engine: string, sessionId: string): Promise<void> {
+  private async requireManagedSession(backend: string, project: string, engine: string, sessionId: string, hostSession = false): Promise<void> {
     const query = new URLSearchParams({ engine, projectId: project, limit: '1' });
+    if (hostSession) query.set('hostSession', '1');
     const session = this.ok(await this.source(backend, 'GET', '/history/sessions/' + sessionId + '?' + query.toString()));
     if (session.sessionId !== sessionId || session.engine !== engine || session.projectId !== project) {
       fail('LOCAL_BINDING_MISMATCH', 409);
@@ -2617,7 +2630,7 @@ export class LocalTaskAccess {
         this.find(LAUNCH, device.id, key!) === undefined &&
         (await this.connectionForStore(backend)).connectionId.startsWith('managed-')) {
       if (parsed.adoptEngine !== undefined && parsed.adoptEngine !== engine) fail('DEVICE_SCOPE_DENIED', 403);
-      await this.requireManagedSession(backend, project, engine, parsed.adoptSessionId);
+      await this.requireManagedSession(backend, project, engine, parsed.adoptSessionId, hostSession);
     }
 
     if (engine === 'macos' && this.find(LAUNCH, device.id, key!) === undefined) {
