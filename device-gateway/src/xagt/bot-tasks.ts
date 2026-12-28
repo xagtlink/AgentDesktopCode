@@ -2,10 +2,17 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import type { GatewayStoreView, JsonObject } from '../context.js';
 import type { Devices } from '../devices.js';
 import type { GatewayApprovals } from '../approvals.js';
+import { workspaceAllowed } from '../workspace-groups.js';
 import { authorizeBotLaunch, type BotLaunchActor, type LocalTaskAccess } from '../local-tasks.js';
-import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunch, text } from '../protocol.js';
+import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunch, text, type Device } from '../protocol.js';
 import { continueNative, nativeFacts, nativeReceipt, readReply, type NativeSession } from './native-continuation.js';
 import type { LocalSchedules } from '../local-schedules.js';
+
+function canTarget(device: Device, project: Project): boolean {
+  const { backendStoreId, projectId, engineId } = project;
+  return !!device.actions?.includes('LAUNCH') && permitsLaunch(device, backendStoreId, projectId, engineId) &&
+    workspaceAllowed(device.id, backendStoreId, projectId, engineId);
+}
 
 const tasks = 'xagt-bot-tasks';
 const work = 'xagt-bot-delegations';
@@ -150,7 +157,11 @@ export class BotTasks {
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   }
   private observer(token: string, row: Bot, action = 'OBSERVE') {
-    if (row.deviceId !== this.auth.authenticate(token).id) fail('NOT_FOUND', 404);
+    const device = this.auth.authenticate(token);
+    if (row.deviceId !== device.id) fail('NOT_FOUND', 404);
+    // A pending launch has no task resource yet. LAUNCH alone cannot
+    // authorize rename, reviewer changes, or access to Bot metadata.
+    if (!device.actions?.includes(action)) fail('DEVICE_SCOPE_DENIED', 403);
     if (row.taskId) this.auth.authorizeLocal(token, row.project.backendStoreId, row.taskId, action);
     else this.auth.authorizeLaunch(token, row.project.backendStoreId, row.project.projectId, row.project.engineId);
   }
@@ -339,7 +350,11 @@ export class BotTasks {
       if (!offersWorkspace(spec, cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
       const targets = await Promise.all((body.targets as unknown[] | undefined ?? [])
         .map(value => this.validateTarget(token, value, cwd)));
-      await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
+      const current = await authorizeBotLaunch(this.auth, token, project.backendStoreId, project.projectId, project.engineId);
+      if (current.id !== device.id || current.revision !== device.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      if (!current.actions?.includes('OBSERVE') || !current.actions.includes('INTERACT') ||
+          ((accessMode === 'phone' || childAccessPolicy === 'confirmFullAccess') && !current.actions.includes('APPROVE')) ||
+          targets.some(target => !canTarget(current, target))) fail('DEVICE_SCOPE_DENIED', 403);
       let identity: Profile | undefined;
       let profileId: string | undefined;
       if (body.reuseBotId !== undefined) {
@@ -481,7 +496,7 @@ export class BotTasks {
     if (!row.spawn || !device.actions?.includes('LAUNCH')) return [];
     const approve = device.actions.includes('APPROVE');
     const inherited = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
-    const results = await scanScopes(device.launchScopes ?? [], async project => {
+    const results = await scanScopes((device.launchScopes ?? []).filter(p => canTarget(device, p)), async project => {
       try {
         const spec = await this.preflight(project);
         if (!offersWorkspace(spec, row.cwd)) return;
@@ -497,8 +512,8 @@ export class BotTasks {
       } catch { return; }
     });
     const current = this.auth.activeDevice(row.deviceId);
-    return results.filter((p): p is NonNullable<typeof p> => !!p &&
-      permitsLaunch(current, p.backendStoreId, p.projectId, p.engineId));
+    if (current.revision !== device.revision) fail('GRANT_REVISION_CONFLICT', 409);
+    return results.filter((p): p is NonNullable<typeof p> => !!p && canTarget(current, p));
   }
 
   async references(token: string, botId: string) {
@@ -508,7 +523,7 @@ export class BotTasks {
     const binding = await nativeFacts(this.local, row.project.backendStoreId, row.taskId, row.project.engineId);
     const device = this.auth.authenticate(token);
     const agents = await this.executors(row, executionMode(binding.facts.accessMode, row.accessMode));
-    const pages = await scanScopes(row.delegate ? device.launchScopes ?? [] : [], async project => {
+    const pages = await scanScopes(row.delegate ? (device.launchScopes ?? []).filter(p => canTarget(device, p)) : [], async project => {
       this.auth.authorizeLaunch(token, project.backendStoreId, project.projectId, project.engineId);
       try {
         return (await this.history(project, row.cwd))
@@ -520,9 +535,8 @@ export class BotTasks {
     this.observer(token, row, 'INTERACT');
     const current = this.auth.authenticate(token);
     const added = new Set(this.bot(row.id).targets.map(targetRef));
-    return { agents: agents.filter(p => permitsLaunch(current, p.backendStoreId, p.projectId, p.engineId)),
-      items: pages.flat().filter(project => !added.has(targetRef(project)) &&
-      permitsLaunch(current, project.backendStoreId, project.projectId, project.engineId)).slice(0, 100) };
+    return { agents: agents.filter(p => canTarget(current, p)),
+      items: pages.flat().filter(project => !added.has(targetRef(project)) && canTarget(current, project)).slice(0, 100) };
   }
 
   async addReference(token: string, botId: string, value: unknown) {
@@ -572,8 +586,7 @@ export class BotTasks {
   private authorize(row: Bot, project?: Project) {
     if (!row.taskId) fail('BOT_NOT_READY', 409);
     const device = this.auth.authorizeLocalDevice(row.deviceId, row.project.backendStoreId, row.taskId, 'INTERACT');
-    if (project && (!device.actions?.includes('LAUNCH') ||
-      !permitsLaunch(device, project.backendStoreId, project.projectId, project.engineId))) fail('DEVICE_SCOPE_DENIED', 403);
+    if (project && !canTarget(device, project)) fail('DEVICE_SCOPE_DENIED', 403);
     return device;
   }
 
@@ -656,9 +669,9 @@ export class BotTasks {
     let childMode = row.childAccessPolicy === 'confirmFullAccess' ? 'open' : mode;
     let confirmSpawn = mode === 'phone' || row.childAccessPolicy === 'confirmFullAccess';
     if (input.operation === 'sessions') {
-      const targets = row.delegate ? row.targets.filter(target => permitsLaunch(device, target.backendStoreId, target.projectId, target.engineId)) : [];
       const agents = await this.executors(row, mode);
-      this.authorize(row);
+      const current = this.authorize(row);
+      const targets = row.delegate ? row.targets.filter(target => canTarget(current, target)) : [];
       return { items: targets.map(target => ({ targetRef: targetRef(target), title: target.title, engine: target.engineId })),
         spawnTargets: agents.filter(agent => agent.accessModes.length),
         restrictedTargets: agents.filter(agent => !agent.accessModes.length).map(agent => agent.engineId) };
@@ -716,7 +729,9 @@ export class BotTasks {
       if (!offersWorkspace(spec, row.cwd)) fail('BOT_TARGET_OUT_OF_SCOPE', 403);
       if (!executionModes(project, spec).includes(childMode)) fail('NATIVE_ACTION_UNSUPPORTED', 409);
     }
-    this.authorize(row, project);
+    const current = this.authorize(row, project);
+    if (spawn && (confirmSpawn || childMode === 'phone') && !current.actions?.includes('APPROVE'))
+      fail('DEVICE_SCOPE_DENIED', 403);
     return this.store.transaction(() => {
       const prior = this.store.get<Delivery>(work, delegationId);
       if (prior) {

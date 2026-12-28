@@ -1108,6 +1108,41 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
+  it('uses only a live same-Agent grant when a Windows source was retired', async () => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { access, devices } = harness(undefined, 'managed-claude-test');
+    const device = devices.get('dev1')!;
+    device.launchScopes = ['retired', STORE].map(backendStoreId => ({backendStoreId, projectId: 'p1', engineId: 'claude'}));
+    fx.preflightReplies['p1|claude'] = {status: 200, body: {
+      engineId:'claude', projectId:'p1', engineVersion:'1', optionsRevision:'v1',
+    }};
+    const read = () => remote(access, 'GET', ROOT + '/retired/history/sessions/native-2', null, null,
+      'engine=claude&continuation=1');
+    expect((await read()).body).toMatchObject({backendStoreId: 'retired', continuation: {backendStoreId: STORE}});
+    device.launchScopes[0]!.engineId = 'codex';
+    expect((await codeOf(read())).status).toBe(403);
+  });
+
+  it.each(['phone', 'bot'])('rechecks %s permissions after the final Worker identity probe', async actor => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const {access, devices, transport} = harness();
+    const device = devices.get('dev1')!;
+    const identity = transport.identity.bind(transport);
+    transport.identity = async (...args) => {
+      const store = await identity(...args);
+      if (actor === 'phone') device.engineControlBlocks = [{engineId: 'pi', backendStoreIds: [STORE]}];
+      else device.actions = ['LAUNCH', 'OBSERVE'];
+      return store;
+    };
+    const body = {requestKey:'late-revoke', projectId:'p1', engineId:'pi', instruction:'test', optionsRevision:'r1'};
+    const result = actor === 'phone' ? remote(access, 'POST', ROOT + '/' + STORE + '/tasks', body, body.requestKey)
+      : access.launchBot({deviceId: device.id}, STORE, body, body.requestKey, {});
+    expect(await codeOf(result)).toMatchObject({code:'DEVICE_SCOPE_DENIED',status:403});
+    expect(fx.posts('/local/v1/tasks')).toHaveLength(0);
+  });
+
   it.each([false, true])('resumes via PC Agent control and rechecks revocation (Windows %s)', async (windows) => {
     vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', windows ? '1' : undefined);
     onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -1134,6 +1169,16 @@ describe('LocalTaskAccess session history', () => {
       const page = await read();
       expect(page.body).toMatchObject({sessionId: 'native-2'});
       expect(page.body).not.toHaveProperty('continuation');
+      expect(page.body).not.toHaveProperty('historyTurn');
+      for (const query of ['engine=claude&before=3&limit=2', 'engine=claude&projectId=p1&before=3&sessionRoute=' + route]) {
+        const older = await remote(access, 'GET', ROOT + '/' + STORE + '/history/sessions/native-2', null, null, query);
+        expect(older.body).toMatchObject({sessionId: 'native-2'});
+        expect(older.body).not.toHaveProperty('continuation');
+        expect(older.body).not.toHaveProperty('historyTurn');
+      }
+      const forged = remote(access, 'GET', ROOT + '/' + STORE + '/history/sessions/native-2', null, null,
+        'engine=claude&before=3&projectId=other');
+      expect((await codeOf(forged)).status).toBe(403);
       expect(fx.posts('/local/v1/task-preflights')).toHaveLength(count);
       expect(device.actions).toEqual(['OBSERVE', 'LAUNCH']);
     } else expect((await codeOf(read())).status).toBe(404);
@@ -1845,6 +1890,24 @@ describe('LocalTaskAccess inputs', () => {
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks/native-t1/commands`,
       inputBody({ requestKey: 'c-m', intent: 'STOP', model: 'x' }), 'c-m')))
       .toEqual({ code: 'INVALID_REQUEST', status: 400 });
+  });
+
+  it('rejects a pending Windows follow-up if INTERACT is revoked before dispatch', async () => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { access, devices, transport, store } = harness();
+    const identity = transport.identity.bind(transport);
+    transport.identity = async (...args) => {
+      const id = await identity(...args);
+      if (store.list<DeviceRequest>('local-input').length) devices.get('dev1')!.actions = ['OBSERVE', 'LAUNCH'];
+      return id;
+    };
+    const path = '/tasks/native-t1/messages';
+    const result = remote(access, 'POST', ROOT + '/' + STORE + path,
+      inputBody({ requestKey: 'revoke', kind: 'NATIVE_STEER', content: 'test' }), 'revoke');
+    expect(await codeOf(result)).toMatchObject({code: 'DEVICE_SCOPE_DENIED', status: 403});
+    expect(store.list<DeviceRequest>('local-input')[0]?.state).toBe('REJECTED');
+    expect(fx.posts('/local/v1' + path)).toHaveLength(0);
   });
 
   it('sends NATIVE_STEER messages when the task advertises steer', async () => {

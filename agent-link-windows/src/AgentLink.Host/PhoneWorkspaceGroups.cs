@@ -248,18 +248,41 @@ internal sealed class PhoneWorkspaceGroups(string root)
         // The gateway enforces control blocks. Do not drop the phone's existing
         // default binding on sync: it carries read access and the switch to re-enable.
         var blocked = OptionalStrings(phone["controlDisabledEngines"]).ToHashSet(StringComparer.Ordinal);
-        if (blocked.Count > 0 && phone["launchScopes"] is JsonArray scopes)
+        var retained = agents.Where(a => blocked.Contains(a.Engine) && ReadOnlyDefault(phone, path, a) != null)
+            .Select(a => a.Engine).ToHashSet(StringComparer.Ordinal);
+        return active.Except(disabled).Where(e => retained.Contains(e) || !blocked.Contains(e) && available(e))
+            .Order(StringComparer.Ordinal).ToArray();
+    }
+
+    // A cold Worker can be absent from the catalog during startup. Retain
+    // only an already granted, disabled route with its original store ID.
+    internal static LaunchScope? ReadOnlyDefault(JsonObject phone, string path, ManagedAgent agent)
+    {
+        if (!DeviceScopeSync.IsPhone(phone) || !HasActions(phone, "LAUNCH") ||
+            !agent.Enabled || agent.BackendStoreId is not { Length: > 0 } store ||
+            !OptionalStrings(phone["controlDisabledEngines"]).Contains(agent.Engine) ||
+            !string.Equals(Path.TrimEndingDirectorySeparator(agent.Project), path, StringComparison.OrdinalIgnoreCase) ||
+            phone["deviceGrantId"] is not JsonValue id || !id.TryGetValue<string>(out var device) ||
+            ManagedAgents.ProjectId(path) != DefaultName(device) || phone["launchScopes"] is not JsonArray scopes)
+            return null;
+        var existing = new LaunchScope(store, ManagedAgents.ProjectId(path), agent.Engine);
+        return scopes.OfType<JsonObject>().Any(s => ItemText(s["engineId"]) == agent.Engine &&
+            ItemText(s["projectId"]) == existing.ProjectId && ItemText(s["backendStoreId"]) == store) ? existing : null;
+    }
+
+    internal static (string[] Engines, string[] Keys) RegisterDefaults(string[] engines, Func<string,string> register)
+    {
+        var ready = new List<string>();
+        var keys = new List<string>();
+        foreach (var engine in engines)
         {
-            var project = ManagedAgents.ProjectId(path);
-            foreach (var agent in agents.Where(a => a.Enabled && blocked.Contains(a.Engine) &&
-                a.BackendStoreId is { Length: > 0 } && string.Equals(Path.TrimEndingDirectorySeparator(a.Project),
-                    path, StringComparison.OrdinalIgnoreCase)))
-                if (scopes.OfType<JsonObject>().Any(s => ItemText(s["engineId"]) == agent.Engine &&
-                    ItemText(s["projectId"]) == project && ItemText(s["backendStoreId"]) == agent.BackendStoreId))
-                    blocked.Remove(agent.Engine);
+            try { keys.Add(register(engine)); ready.Add(engine); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("默认目录注册暂不可用：" + engine + " " + error.GetType().Name);
+            }
         }
-        return active.Except(disabled).Except(blocked)
-            .Where(available).Order(StringComparer.Ordinal).ToArray();
+        return (ready.ToArray(), keys.ToArray());
     }
 
     private static bool Overlaps(string first, string second) =>
@@ -555,9 +578,12 @@ internal sealed partial class LinkHost
             !saved.Engines.SequenceEqual(engines) || !engines.All(registered.Contains);
         if (!needsRegistration) return;
         workspaceAccess.Read(devices);
-        phoneGroups.Save(phoneGroups.Groups, [ManagedAgents.ProjectId(path)]);
-        var keys = engines.Select(engine => managed.IncludeWorkspace(engine,path)).ToArray();
-        phoneGroups.Replace(device, group, new(device,group,"默认工作区",[path],engines,keys,[],true,Operation:"save"));
+        var project = ManagedAgents.ProjectId(path);
+        if (!phoneGroups.Restricted.Contains(project)) phoneGroups.Save(phoneGroups.Groups, [project]);
+        var (ready, keys) = PhoneWorkspaceGroups.RegisterDefaults(engines, engine => managed.IncludeWorkspace(engine,path));
+        if (ready.Length == 0 || saved != null && saved.Paths.SequenceEqual([path]) &&
+            saved.Engines.SequenceEqual(ready) && saved.Keys.SequenceEqual(keys)) return;
+        phoneGroups.Replace(device, group, new(device,group,"默认工作区",[path],ready,keys,[],true,Operation:"save"));
     }
 
     private static Dictionary<string,string[]>? HistoryRoutes(JsonNode? queue)
@@ -671,17 +697,21 @@ internal sealed partial class LinkHost
             }
             if (group.Keys.Length == 0) continue;
             var resolved = new List<LaunchScope>();
+            var phone = group.GroupId == "dir:system-default" && group.Paths.Length == 1
+                ? devices.OfType<JsonObject>().FirstOrDefault(d => (string?)d["deviceGrantId"] == group.Device) : null;
             foreach (var key in group.Keys)
             {
                 if (!agents.TryGetValue(key, out var agent) || !agent.Enabled ||
                     !group.Paths.Contains(Path.TrimEndingDirectorySeparator(agent.Project), StringComparer.OrdinalIgnoreCase) ||
                     !group.Engines.Contains(agent.Engine)) continue;
-                if (ScopeFor(agent, source, available) is { } scope) resolved.Add(scope);
+                var scope = ScopeFor(agent, source, available);
+                if (scope == null && phone != null)
+                    scope = PhoneWorkspaceGroups.ReadOnlyDefault(phone, group.Paths[0], agent);
+                if (scope != null) resolved.Add(scope);
             }
             // The private phone folder has independent transports. Other groups
             // rely on complete, positionally indexed path/engine pairs.
-            if (resolved.Count != group.Keys.Length &&
-                (group.GroupId != "dir:system-default" || group.Paths.Length != 1)) resolved.Clear();
+            if (resolved.Count != group.Keys.Length && phone == null) resolved.Clear();
             if (group.Grants.SequenceEqual(resolved)) continue;
             groups[i] = group with { Grants = resolved.ToArray() };
             changed = true;

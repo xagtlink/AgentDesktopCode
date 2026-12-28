@@ -52,7 +52,7 @@ internal sealed class WorkspaceAccess
         if (devices is null) throw new IOException("暂时无法读取现有手机授权。");
         // An upgrade adopts grants already held by paired phones.
         var existing = devices.OfType<JsonObject>()
-            .Where(device => device["state"]?.GetValue<string>() == "ACTIVE")
+            .Where(DeviceScopeSync.IsPhone)
             .SelectMany(device => device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [])
             .ToHashSet();
         Save(existing);

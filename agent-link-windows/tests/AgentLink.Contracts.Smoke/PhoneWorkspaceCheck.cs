@@ -6,6 +6,7 @@ internal static class PhoneWorkspaceCheck
 {
     internal static void Run()
     {
+        PortCache();
         ResetIsolation();
         ScopeIsolation();
         RestrictedScopeFiltering();
@@ -13,6 +14,30 @@ internal static class PhoneWorkspaceCheck
         SearchRootsAndPhoneDefaults();
         PreparedGroupIdentity();
         HistoryRestoration();
+    }
+
+    private static void PortCache()
+    {
+        var root = Directory.CreateTempSubdirectory("link-ports-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "ports.json");
+            File.WriteAllText(path, "{");
+            var (ports, persist) = LinkHost.ResolvePorts(path);
+            if (!persist) throw new InvalidOperationException("Invalid port cache was retained.");
+            File.WriteAllText(path, JsonSerializer.Serialize(ports, LinkProtocol.Json));
+            if (LinkHost.ResolvePorts(path) != (ports, false)) throw new InvalidOperationException("Stable ports changed.");
+            File.WriteAllText(path, JsonSerializer.Serialize(ports with { Relay = ports.Owner, Hooks = 0 }, LinkProtocol.Json));
+            var (repaired, save) = LinkHost.ResolvePorts(path);
+            if (!save || repaired.Phone != ports.Phone || repaired.Owner != ports.Owner ||
+                new[] { repaired.Phone, repaired.Owner, repaired.Relay, repaired.Hooks }.Distinct().Count() != 4)
+                throw new InvalidOperationException("Legacy ports were not repaired.");
+            using var busy = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, ports.Phone);
+            busy.Start();
+            if (LinkHost.ResolvePorts(path).Ports.Phone == ports.Phone)
+                throw new InvalidOperationException("Occupied phone port reused.");
+        }
+        finally { root.Delete(true); }
     }
 
     private static void ResetIsolation()
@@ -23,7 +48,14 @@ internal static class PhoneWorkspaceCheck
             var db = Path.Combine(root.CreateSubdirectory("gateway").FullName, "device-gateway.db");
             var identity = Path.Combine(root.FullName, "identity.dpapi");
             var project = Path.Combine(root.CreateSubdirectory("files").FullName, "identity.dpapi");
-            foreach (var file in new[] { db, identity, project }) File.WriteAllText(file, "fixture");
+            var grants = root.CreateSubdirectory("task-files");
+            var capability = Path.Combine(grants.FullName, new string('a', 64) + ".dpapi");
+            var result = Path.Combine(grants.FullName, "result-copy.dpapi");
+            var cards = Path.Combine(root.FullName, "worker-cards.json");
+            var scopes = root.CreateSubdirectory("gateway/link-files/scopes");
+            var scope = Path.Combine(scopes.FullName, "source-" + new string('b', 64) + ".json");
+            foreach (var file in new[] { db, identity, project, capability, result, cards, scope })
+                File.WriteAllText(file, "fixture");
             using (File.OpenRead(identity))
             {
                 try { LocalDataReset.Clear(root.FullName); throw new InvalidOperationException("locked identity"); }
@@ -31,7 +63,14 @@ internal static class PhoneWorkspaceCheck
                 if (!File.Exists(db)) throw new InvalidOperationException("rollback");
             }
             if (!LocalDataReset.Clear(root.FullName) || File.Exists(db) || File.Exists(identity) ||
-                File.ReadAllText(project) != "fixture") throw new InvalidOperationException("reset isolation");
+                File.Exists(capability) || File.Exists(scope) || File.Exists(cards) ||
+                File.ReadAllText(result) != "fixture" || File.ReadAllText(project) != "fixture")
+                throw new InvalidOperationException("reset isolation");
+            Directory.CreateDirectory(identity);
+            File.WriteAllText(db, "keep");
+            try { LocalDataReset.Clear(root.FullName); throw new InvalidOperationException("unexpected directory"); }
+            catch (IOException) { }
+            if (!File.Exists(db)) throw new InvalidOperationException("invalid state changed before validation");
         }
         finally { root.Delete(true); }
     }
@@ -54,6 +93,13 @@ internal static class PhoneWorkspaceCheck
             throw new InvalidOperationException("Expected an isolated phone grant.");
         devices[0]!["actions"] = body["actions"]!.DeepClone();
         devices[0]!["launchScopes"] = body["launchScopes"]!.DeepClone();
+        devices[0]!["botWorkspaceSelection"] = true;
+        devices[1]!["grantActive"] = false;
+        if (DeviceScopeSync.Changes(shared, available, devices, _ => []).Any() ||
+            DeviceScopeSync.Changes(available, available, devices).Any() ||
+            devices.OfType<JsonObject>().Any(DeviceScopeSync.IsPhone))
+            throw new InvalidOperationException("Phone sync rewrote Bot or expired device permissions.");
+        devices[0]!["botWorkspaceSelection"] = false;
         var revoke = DeviceScopeSync.Changes(shared, available, devices).Single();
         if (revoke.DeviceId != "a" || JsonSerializer.SerializeToNode(revoke.Body, LinkProtocol.Json)!["launchScopes"]!.AsArray().Count != 0)
             throw new InvalidOperationException("Private workspace survived revocation.");
@@ -228,6 +274,16 @@ internal static class PhoneWorkspaceCheck
                 WithControlOff(worker with { Enabled = false }).Length != 0 ||
                 PhoneWorkspaceGroups.RemoteEngines(controlled, restricted, true, a).Count != 0)
                 throw new InvalidOperationException("Control off must preserve only the existing default binding.");
+
+            if (!PhoneWorkspaceGroups.DefaultEngines(controlled, ownRoot, [worker], true, _ => false, _ => false)
+                    .SequenceEqual(["codex"]) ||
+                PhoneWorkspaceGroups.ReadOnlyDefault(controlled, ownRoot, worker) != new LaunchScope("store-a", a, "codex") ||
+                PhoneWorkspaceGroups.ReadOnlyDefault(controlled, ownRoot, worker with { BackendStoreId = "other" }) != null)
+                throw new InvalidOperationException("A cold read-only binding was lost or changed stores.");
+            var (ready, keys) = PhoneWorkspaceGroups.RegisterDefaults(["claude", "codex", "grok"],
+                engine => engine == "codex" ? throw new IOException() : "worker-" + engine);
+            if (!ready.SequenceEqual(["claude", "grok"]) || !keys.SequenceEqual(["worker-claude", "worker-grok"]))
+                throw new InvalidOperationException("An unavailable Agent broke unrelated phone routes.");
 
             var store = new PhoneWorkspaceGroups(root);
             store.SetPcWorkspace("a", "codex", work, "Demo", true);

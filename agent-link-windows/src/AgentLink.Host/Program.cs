@@ -80,6 +80,7 @@ internal sealed partial class LinkHost : IDisposable
     private readonly UpdateActivity updateActivity = new();
     private volatile PreparedUpdate? preparedUpdate;
     private bool gatewayStoppedForUpdate;
+    private volatile bool identityLoadFailed;
     private volatile LinkStatus status;
     private LinkIdentity? identity;
     private volatile bool enabled;
@@ -128,6 +129,7 @@ internal sealed partial class LinkHost : IDisposable
             catch (Exception error) when (error is IOException or UnauthorizedAccessException
                 or InvalidDataException or System.Security.Cryptography.CryptographicException or JsonException)
             {
+                identityLoadFailed = identity == null;
                 status = NewStatus("无法读取本机状态");
                 await local;
             }
@@ -143,7 +145,8 @@ internal sealed partial class LinkHost : IDisposable
             try
             {
                 await taskFileBroker;
-                if (preparedUpdate is { } update && gatewayStoppedForUpdate &&
+                if (preparedUpdate is { } update &&
+                    (gatewayStoppedForUpdate || identityLoadFailed && update.Ports is null) &&
                     LinkUpdateTransition.Matches(update.Receipt.OperationId))
                 {
                     await managed.StopForUpdateAsync();
@@ -193,36 +196,7 @@ internal sealed partial class LinkHost : IDisposable
         var data = Path.Combine(LinkProtocol.Root, "gateway");
         Directory.CreateDirectory(data);
         var portsFile = Path.Combine(LinkProtocol.Root, "ports.json");
-        var persistPorts = !File.Exists(portsFile);
-        var chosen = persistPorts ? AllocatePorts() :
-            JsonSerializer.Deserialize<Ports>(File.ReadAllBytes(portsFile), LinkProtocol.Json)
-                ?? throw new InvalidDataException("Missing saved ports.");
-        // Installs from before the relay listener have no saved Relay port;
-        // allocate one rather than reusing a port another product may own.
-        if (chosen.Relay is < 1024 or > 65535 || chosen.Relay == chosen.Phone || chosen.Relay == chosen.Owner)
-        {
-            chosen = chosen with { Relay = FreeLoopbackPort() };
-            persistPorts = true;
-        }
-        if (chosen.Hooks is < 1024 or > 65535 || chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay)
-        {
-            do { chosen = chosen with { Hooks = FreeLoopbackPort() }; }
-            while (chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay);
-            persistPorts = true;
-        }
-        if (chosen.Phone is < 1024 or > 65535 || chosen.Owner is < 1024 or > 65535 ||
-            chosen.Phone == chosen.Owner || chosen.Hooks is < 1024 or > 65535 ||
-            chosen.Hooks == chosen.Phone || chosen.Hooks == chosen.Owner || chosen.Hooks == chosen.Relay)
-            throw new InvalidDataException("Invalid saved ports.");
-        // A persisted port is only trustworthy while it still binds — Windows
-        // port-exclusion ranges and port thieves would otherwise wedge every
-        // restart. Re-pick all four at once rather than half-patching (same
-        // rule the Mac service uses on gateway respawn).
-        if (!persistPorts && !(PortFree(chosen.Phone) && PortFree(chosen.Owner) && PortFree(chosen.Relay) && PortFree(chosen.Hooks)))
-        {
-            chosen = AllocatePorts();
-            persistPorts = true;
-        }
+        var (chosen, persistPorts) = ResolvePorts(portsFile);
 
         var launch = ProcessInfo(Path.Combine(InstallRoot, "runtime", "gateway-node.exe"), data);
         launch.ArgumentList.Add("--import");
@@ -409,6 +383,35 @@ internal sealed partial class LinkHost : IDisposable
         return info;
     }
 
+    internal static (Ports Ports, bool Persist) ResolvePorts(string file)
+    {
+        // A port cache is a dial hint, never installation identity. Invalid
+        // JSON, a partial upgrade or a conflicting listener must not wedge Link.
+        Ports? prior = null;
+        if (File.Exists(file))
+        {
+            try { prior = JsonSerializer.Deserialize<Ports>(File.ReadAllBytes(file), LinkProtocol.Json); }
+            catch (JsonException) { }
+        }
+        if (prior == null || prior.Phone == prior.Owner || !Usable(prior.Phone) || !Usable(prior.Owner))
+            return (AllocatePorts(), true);
+        var used = new HashSet<int> { prior.Phone, prior.Owner };
+        int Auxiliary(int port)
+        {
+            if (!used.Contains(port) && Usable(port)) { used.Add(port); return port; }
+            for (var i = 0; i < 8; i++)
+            {
+                var next = FreeLoopbackPort();
+                if (used.Add(next)) return next;
+            }
+            throw new IOException("无法分配本机端口");
+        }
+        var chosen = prior with { Relay = Auxiliary(prior.Relay), Hooks = Auxiliary(prior.Hooks) };
+        return (chosen, chosen != prior);
+
+        static bool Usable(int port) => port is >= 1024 and <= 65535 && PortFree(port);
+    }
+
     internal static Ports AllocatePorts()
     {
         for (var attempt = 0; ; attempt++)
@@ -418,6 +421,8 @@ internal sealed partial class LinkHost : IDisposable
             using var relay = new TcpListener(IPAddress.Loopback, 0);
             using var hooks = new TcpListener(IPAddress.Loopback, 0);
             phone.Server.DualMode = true;
+            phone.ExclusiveAddressUse = owner.ExclusiveAddressUse =
+                relay.ExclusiveAddressUse = hooks.ExclusiveAddressUse = true;
             phone.Start();
             owner.Start();
             relay.Start();
@@ -425,9 +430,10 @@ internal sealed partial class LinkHost : IDisposable
             var chosen = new Ports(((IPEndPoint)phone.LocalEndpoint).Port,
                 ((IPEndPoint)owner.LocalEndpoint).Port, ((IPEndPoint)relay.LocalEndpoint).Port,
                 ((IPEndPoint)hooks.LocalEndpoint).Port);
-            if (attempt == 2 || chosen.Phone != chosen.Owner && chosen.Phone != chosen.Relay
+            if (chosen.Phone != chosen.Owner && chosen.Phone != chosen.Relay
                 && chosen.Phone != chosen.Hooks && chosen.Owner != chosen.Relay
                 && chosen.Owner != chosen.Hooks && chosen.Relay != chosen.Hooks) return chosen;
+            if (attempt == 7) throw new IOException("无法分配本机端口");
         }
     }
 
@@ -435,12 +441,13 @@ internal sealed partial class LinkHost : IDisposable
     {
         try
         {
-            var v6 = new TcpListener(IPAddress.IPv6Any, port);
-            v6.Start();
-            v6.Stop();
-            var v4 = new TcpListener(IPAddress.Loopback, port);
-            v4.Start();
-            v4.Stop();
+            // An IPv6 wildcard can bind alongside an existing IPv4
+            // loopback listener on Windows. Check both endpoints explicitly.
+            using (var local = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true })
+                local.Start();
+            using var listener = new TcpListener(IPAddress.IPv6Any, port) { ExclusiveAddressUse = true };
+            listener.Server.DualMode = true;
+            listener.Start();
             return true;
         }
         catch (SocketException) { return false; }
@@ -448,7 +455,7 @@ internal sealed partial class LinkHost : IDisposable
 
     private static int FreeLoopbackPort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
@@ -769,7 +776,7 @@ internal sealed partial class LinkHost : IDisposable
                         reply = new(false, "内部错误：" + unexpected.GetType().Name);
                     }
                     await LinkProtocol.WriteAsync(channel, reply, deadline.Token);
-                    updateAcknowledged = request.Operation == "prepare-update" && reply.Ok;
+                    updateAcknowledged = request.Operation is ("prepare-update" or "prepare-reset") && reply.Ok;
                     if (reply.Ok && (request.Operation == "exit" || updateAcknowledged)) stop.Cancel();
                 }
                 catch (Exception error) when (error is IOException or OperationCanceledException or JsonException
@@ -778,7 +785,11 @@ internal sealed partial class LinkHost : IDisposable
                 {
                     if (!updateAcknowledged && preparedUpdate is { } abandoned)
                     {
-                        try { await ReleaseUpdateAsync(abandoned.Receipt.OperationId, abandoned.Ports); }
+                        try
+                        {
+                            if (abandoned.Ports is { } active)
+                                await ReleaseUpdateAsync(abandoned.Receipt.OperationId, active);
+                        }
                         finally
                         {
                             preparedUpdate = null;
@@ -967,6 +978,22 @@ internal sealed partial class LinkHost : IDisposable
                     return new(false, "INVALID_REQUEST");
                 sessionApprovals.SetEnabled(approvalEnabled);
                 return new(true, Data: JsonValue.Create(true));
+            }
+            if (request.Operation == "prepare-reset")
+            {
+                // Only an initial identity read failure can take this path.
+                // A busy, starting or previously running gateway must always
+                // go through its own update reservation.
+                if (!identityLoadFailed) return status.Ready && ports != null
+                    ? await PrepareUpdateAsync(request.Id, cancellation) : new(false, "GATEWAY_UNCONFIRMED");
+                if (identity != null || ports != null ||
+                    request.Id is not { } id || !LinkUpdateTransition.Matches(id))
+                    return new(false, "GATEWAY_UNCONFIRMED");
+                if (connector.LoginPending || managed.HasUnregisteredWorker || bundledPi.Starting ||
+                    updateActivity.Reserve() is not { } hold) return new(false, "UPDATE_LOCAL_ACTIVITY");
+                var receipt = new LinkUpdateHandoff(id, Environment.ProcessId, 0, "", new("", "", 0));
+                preparedUpdate = new(receipt, null, hold);
+                return new(true, Data: JsonSerializer.SerializeToNode(receipt, LinkProtocol.Json));
             }
             if (!status.Ready || ports is null) return new(false, "后台网关暂未就绪");
             if (request.Operation == "setSessionApprovalMode" && request.Args is JsonObject modeArgs)
@@ -1480,7 +1507,7 @@ internal sealed partial class LinkHost : IDisposable
     {
         [System.Text.Json.Serialization.JsonIgnore] internal NativePiWorkbench? Workbench { get; set; }
     }
-    private sealed record PreparedUpdate(LinkUpdateHandoff Receipt, Ports Ports, IDisposable Activity);
+    private sealed record PreparedUpdate(LinkUpdateHandoff Receipt, Ports? Ports, IDisposable Activity);
 }
 
 internal sealed record Ports(int Phone, int Owner, int Relay, int Hooks);
