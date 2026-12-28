@@ -64,6 +64,7 @@ import { LocalTransportError } from './local-transport';
 import type { GatewayAuth, GatewayStoreView } from './context';
 
 type Json = Record<string, unknown>;
+const windowsPhoneChat = () => process.env.DEVICE_GATEWAY_WINDOWS_LINK === '1';
 // Constructed only by the authenticated local-owner route. Both callers retain the device's live scope.
 export type BotLaunchActor = string | { readonly deviceId: string };
 export async function authorizeBotLaunch(auth: Pick<LocalAuthLike, 'activeDevice' | 'authorizeLaunch'>, actor: BotLaunchActor,
@@ -2408,7 +2409,7 @@ export class LocalTaskAccess {
   // The PC grants control per Agent. The scope selects a live transport,
   // not a working directory: only the Worker can resolve the native cwd.
   private canResumeHost(device: Device, scope: LaunchScope, connectionId: string): boolean {
-    if (!connectionId.startsWith('managed-')) return true;
+    if (!connectionId.startsWith('managed-') && !windowsPhoneChat()) return true;
     const {backendStoreId, projectId, engineId} = scope;
     return !!device.actions?.includes('LAUNCH') && permitsLaunch(device, backendStoreId, projectId, engineId) &&
       workspaceAllowed(device.id, backendStoreId, projectId, engineId);
@@ -2420,16 +2421,34 @@ export class LocalTaskAccess {
     const candidates = scopes.filter(s => s.engineId === engine &&
       (!params.has('projectId') || s.projectId === params.get('projectId')))
       .sort((a, b) => Number(b.backendStoreId === origin) - Number(a.backendStoreId === origin));
+    const unavailable = (error: unknown) => windowsPhoneChat() && (error instanceof LocalTransportError ||
+      error instanceof GatewayError && error.code === 'LOCAL_SOURCE_UNAVAILABLE');
+    let readable: Json | undefined;
     for (const scope of candidates) {
       const {backendStoreId, projectId} = scope;
       const query = new URLSearchParams(params);
       query.set('projectId', projectId);
-      const binding = await this.connectionForStore(backendStoreId);
-      if (!this.canResumeHost(device, scope, binding.connectionId)) continue;
+      let binding: ConnectionRowLite;
+      try {
+        binding = await this.connectionForStore(backendStoreId);
+      } catch (error) {
+        if (unavailable(error)) continue;
+        throw error;
+      }
+      const resume = this.canResumeHost(device, scope, binding.connectionId);
+      // A disabled phone may still read its scoped transcript. Never mint
+      // a continuation for it or modify shared Bot or task permissions.
+      if (!resume && !(windowsPhoneChat() && device.actions?.includes('OBSERVE') &&
+          !allowsEngineControl(device, engine) && workspaceAllowed(device.id, backendStoreId, projectId, engine))) continue;
       query.set('hostSession', '1');
       if (engine === 'codex-desktop') query.set('display', 'control');
       const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
-      let reply = await read();
+      let reply: RawResult;
+      try { reply = await read(); }
+      catch (error) {
+        if (unavailable(error)) continue;
+        throw error;
+      }
       if (query.has('display') && isRecord(reply.data) &&
           (reply.data.code === 'DESKTOP_TIMELINE_TOO_LARGE' || reply.data.code === 'INVALID_REQUEST')) {
         query.delete('display');
@@ -2439,9 +2458,23 @@ export class LocalTaskAccess {
       const page = this.ok(reply);
       if (page.schemaVersion !== 'worker-vendor-transcript/1' || page.engine !== engine ||
           page.sessionId !== session || page.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
-      const preflight = await this.source(backendStoreId, 'POST', '/task-preflights', {projectId, engineId: engine});
+      if (windowsPhoneChat()) {
+        readable ??= {...page, backendStoreId: origin};
+        delete readable.continuation;
+        if (!resume) return readable;
+      }
+      let preflight: RawResult;
+      try {
+        preflight = await this.source(backendStoreId, 'POST', '/task-preflights', {projectId, engineId: engine});
+      } catch (error) {
+        if (unavailable(error)) continue;
+        throw error;
+      }
       // A temporarily unavailable launch must not prevent an authorized history read.
-      if (preflight.status < 200 || preflight.status >= 300) return undefined;
+      if (preflight.status < 200 || preflight.status >= 300) {
+        if (windowsPhoneChat()) continue;
+        return undefined;
+      }
       const info = this.ok(preflight);
       if (info.engineId !== engine || info.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
       return {...page, backendStoreId: origin, continuation: {
@@ -2449,7 +2482,7 @@ export class LocalTaskAccess {
         optionsRevision: text(info, 'optionsRevision'), route: this.sessionRoute(device, scope, session),
       }};
     }
-    return undefined;
+    return readable;
   }
 
   private async requireManagedSession(backend: string, project: string, engine: string, sessionId: string, hostSession = false): Promise<void> {

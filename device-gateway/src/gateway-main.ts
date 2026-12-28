@@ -1557,7 +1557,7 @@ export async function main(): Promise<void> {
         txt: { alts: altsTxt(origins) ?? '' },
       });
     } catch { /* interface flap mid-scan — retry next round */ }
-  }, 30_000);
+  }, process.env.DEVICE_GATEWAY_WINDOWS_LINK === '1' ? 5_000 : 30_000);
   refreshAlternates.unref();
 
   let shuttingDown = false;

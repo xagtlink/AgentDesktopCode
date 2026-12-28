@@ -121,7 +121,7 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
   const instance = `${advert.instance.replace(/\.local$/, '').replace(/\.$/, '')}.${SERVICE_TYPE}`;
   let txtFields = { ...advert.txt };
 
-  if (pinned === undefined && lanInterfaces().length === 0) {
+  if (pinned === undefined && lanInterfaces().length === 0 && process.env.DEVICE_GATEWAY_WINDOWS_LINK !== '1') {
     log('mdns.no-address');
     return { stop: () => {}, update: () => {} };
   }
@@ -167,14 +167,23 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
     } catch { /* malformed query — ignore */ }
   });
 
+  const joined = new Set<string>();
+  let bound = false;
+  function reconcile(): void {
+    if (!bound) return;
+    const active = new Set(lanInterfaces());
+    for (const addr of joined) if (!active.has(addr)) {
+      try { socket.dropMembership(MDNS_ADDRESS, addr); } catch { /* interface already gone */ }
+      joined.delete(addr);
+    }
+    for (const addr of active) if (!joined.has(addr)) {
+      try { socket.addMembership(MDNS_ADDRESS, addr); joined.add(addr); } catch { /* retry after flap */ }
+    }
+  }
   socket.bind(MDNS_PORT, () => {
+    bound = true;
     try {
-      // Join on every routable interface — the single-arg form lets the
-      // kernel pick one, and a VPN's covering routes can steal the choice
-      // and leave this responder deaf on the real LAN.
-      for (const addr of lanInterfaces()) {
-        try { socket.addMembership(MDNS_ADDRESS, addr); } catch { /* iface flap */ }
-      }
+      reconcile();
       // Pin multicast egress to the LAN IP: the route table can send
       // 224.0.0.251 into a proxy TUN under covering routes.
       socket.setMulticastTTL(255);
@@ -213,7 +222,7 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
   const burst = (): void => sendAll();
 
   const announce = setInterval(() => {
-    try { sendAll(); } catch { /* socket closed */ }
+    try { reconcile(); sendAll(); } catch { /* socket closed */ }
   }, ANNOUNCE_EVERY_MS);
   announce.unref();
 
@@ -221,9 +230,10 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
     update: (fields) => {
       if (fields.address !== undefined) pinned = fields.address;
       if (fields.txt !== undefined) txtFields = { ...txtFields, ...fields.txt };
-      try { burst(); } catch { /* socket closed */ }
+      try { reconcile(); burst(); } catch { /* socket closed */ }
     },
     stop: () => {
+      bound = false;
       clearInterval(announce);
       try { socket.close(); } catch { /* already closed */ }
     },

@@ -82,6 +82,8 @@
                         </DockPanel>
                         <Button Content="＋ 注册工作区" Style="{StaticResource Primary}" Click="Add_Click"/>
                     </StackPanel>
+                    <Button DockPanel.Dock="Bottom" Content="清除本机 Link 数据…" Margin="0,8,0,0" Click="ResetLocal_Click"/>
+                    <Button DockPanel.Dock="Bottom" Content="重新连接…" Margin="0,8,0,0" Click="Reconnect_Click"/>
                     <Button DockPanel.Dock="Bottom" Content="接入 Worker 注册卡…" Margin="0,8,0,0" Click="Attach_Click"/>
                     <ListBox x:Name="Workspaces" Margin="0,10,0,0" BorderThickness="0" Background="Transparent"
                              Foreground="{DynamicResource LinkText}" SelectionChanged="Selection_Changed"

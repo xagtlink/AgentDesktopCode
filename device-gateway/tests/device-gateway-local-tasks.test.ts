@@ -5,7 +5,7 @@ import { createClientAccess } from "../src/client-access";
  * worker-local source (node:http). Exercises the Java route table end to end:
  * identity pinning, ledger idempotency, action scoping and error-code mapping.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { createServer } from 'node:http';
 import { inflateRawSync } from 'node:zlib';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -1108,7 +1108,9 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
-  it('resumes via PC Agent control without a workspace selection and rechecks revocation', async () => {
+  it.each([false, true])('resumes via PC Agent control and rechecks revocation (Windows %s)', async (windows) => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', windows ? '1' : undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const {access, devices, auth} = harness(undefined, 'managed-claude-test');
     const device = devices.get('dev1')!;
     const target = {backendStoreId: STORE, projectId: 'p1', engineId: 'claude'};
@@ -1127,7 +1129,14 @@ describe('LocalTaskAccess session history', () => {
       requestKey: 'message-1', engineId: 'claude', continueSessionId: 'native-2',
       instruction: 'continue', optionsRevision: 'v1', sessionRoute: route}, 'message-1');
     device.engineControlBlocks = [{engineId: 'claude', backendStoreIds: [STORE]}];
-    expect((await codeOf(read())).status).toBe(404);
+    if (windows) {
+      const count = fx.posts('/local/v1/task-preflights').length;
+      const page = await read();
+      expect(page.body).toMatchObject({sessionId: 'native-2'});
+      expect(page.body).not.toHaveProperty('continuation');
+      expect(fx.posts('/local/v1/task-preflights')).toHaveLength(count);
+      expect(device.actions).toEqual(['OBSERVE', 'LAUNCH']);
+    } else expect((await codeOf(read())).status).toBe(404);
     expect((await codeOf(send())).status).toBe(403);
     expect(fx.posts('/local/v1/tasks')).toHaveLength(0);
     device.engineControlBlocks = [];

@@ -10,6 +10,8 @@ namespace AgentLink;
 
 internal static class Program
 {
+    internal static bool RestartRequested { get; set; }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -252,6 +254,10 @@ internal static class Program
         health.Stop();
         stopping.Cancel();
         mutex.ReleaseMutex();
+        if (RestartRequested && !WindowsSession.IsEnding)
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!) {
+                UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory
+            })?.Dispose();
         return 0;
     }
 
