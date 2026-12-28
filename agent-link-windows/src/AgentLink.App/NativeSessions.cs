@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 namespace AgentLink;
 
-internal sealed record NativeWorkspace(string Key, string Engine, string Directory, string Name);
+internal sealed record NativeWorkspace(string Key, string Engine, string Directory, string Name, bool PhoneCandidate = true);
 internal sealed record NativeSession(string Engine, string Id, string? WorkspaceKey, string Title, long Updated, string? Directory);
 internal sealed record NativeMessage(string Role, string Text);
 internal sealed record NativeCatalog(NativeWorkspace[] Workspaces, NativeSession[] Sessions, string[] Errors)

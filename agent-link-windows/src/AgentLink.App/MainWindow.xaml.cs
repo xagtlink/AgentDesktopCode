@@ -215,9 +215,7 @@ public partial class MainWindow : Window
                     return;
                 case "高级配置":
                     Page.Content = advanced;
-                    var workspaceKey = accessWorkspaceKey;
-                    accessWorkspaceKey = null;
-                    await advanced.OpenAsync(workspaceKey);
+                    await advanced.OpenAsync();
                     return;
                 case "Agent 接入": await RenderAgentAccessAsync(version); return;
                 case "设备列表": await RenderDevicesAsync(version); return;

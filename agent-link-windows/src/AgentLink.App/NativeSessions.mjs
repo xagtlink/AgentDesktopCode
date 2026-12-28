@@ -106,6 +106,9 @@ function codex() {
       const config = readJson(join(root, '.codex-global-state.json'));
       for (const path of strings(config['electron-saved-workspace-roots'])) workspace('codex-desktop', path);
     } catch (error) { if (error.code !== 'ENOENT') errors.push('Codex 项目配置暂不可读'); }
+    // Keep all roots for desktop history. Only offer a project's first root
+    // to phones, even when another root also appears in the legacy list.
+    const primary = new Set([...projectIndex.values()].map(keys => keys[0]));
     const expr = (name, fallback) => columns.has(name) ? name : fallback;
     const origin = expr('originator', "''");
     const project = expr('project_id', 'NULL');
@@ -151,6 +154,11 @@ function codex() {
               !basename(path).toLowerCase().endsWith(suffix)) return [];
           return jsonlTranscript(path, true);
         };
+      }
+    }
+    if (primary.size) {
+      for (const row of workspaces.values()) {
+        if (row.engine === 'codex-desktop') row.phoneCandidate = primary.has(row.key);
       }
     }
   } finally { db.close(); }

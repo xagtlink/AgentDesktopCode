@@ -140,6 +140,8 @@ test('catalog keeps project paths and Agent sources distinct and hides generated
     assert.equal(renamed.workspaceKey, firstMessage.workspaceKey);
     assert.equal(catalog.workspaces.find((row) => row.key === branch.workspaceKey).directory, worktree);
     assert.notEqual(branch.workspaceKey, renamed.workspaceKey);
+    assert.deepEqual(catalog.workspaces.filter(w => w.engine === 'codex-desktop' && w.phoneCandidate)
+      .map(w => w.directory), [project]);
     assert.notEqual(cli.workspaceKey, renamed.workspaceKey);
     assert.equal(unassigned.workspaceKey, null);
     assert.equal(unassigned.directory, draft);

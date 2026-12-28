@@ -208,6 +208,26 @@ internal static class PhoneWorkspaceCheck
                 throw new InvalidOperationException("Control off must preserve only the existing default binding.");
 
             var store = new PhoneWorkspaceGroups(root);
+            store.SetPcWorkspace("a", "codex", work, "Demo", true);
+            store.SetPcWorkspace("a", "codex", folder, "Projects", true);
+            store.SetPcWorkspace("b", "claude", work, "Demo", true);
+            var choices = new PhoneWorkspaceGroups(root).Groups;
+            if (choices.Length != 3 || choices.Any(g => g.Ids().Count != 0 || g.Grants.Length != 0) ||
+                choices.Count(g => g.Device == "a" && g.PcEngine == "codex") != 2 ||
+                store.Policies.Count != 0)
+                throw new InvalidOperationException("Choosing a PC workspace changed execution or search grants.");
+            var used = choices.Single(g => g.Device == "a" && g.Paths.Single() == work);
+            store.Replace("a", used.GroupId, used with { Prepared = new() { [work] = ["codex"] } });
+            store.SetPcWorkspace("a", "codex", work, "Demo", false);
+            store.SetPcWorkspace("a", "codex", folder, "Projects", false);
+            var remaining = store.Groups.Single(g => g.Device == "a");
+            if (!remaining.Hidden || !remaining.PreparedFor(work).SequenceEqual(["codex"]) ||
+                store.Groups.Single(g => g.Device == "b").Hidden)
+                throw new InvalidOperationException("Hiding a choice lost history or affected another phone.");
+            store.SetPcWorkspace("a", "codex", work, "Demo", true);
+            if (store.Groups.Single(g => g.Device == "a").Hidden)
+                throw new InvalidOperationException("Rechecking a workspace failed.");
+
             var group = new PhoneWorkspaceGroups.Group("a", "dir:test", "Demo", [work], [], [], [],
                 Delegated: true, Operation: "organize", Prepared: new() { [work] = ["codex"] });
             store.Save([group, group with { Device = "b" }], [a, b]);
