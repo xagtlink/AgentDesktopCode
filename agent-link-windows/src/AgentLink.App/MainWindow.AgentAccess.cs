@@ -35,7 +35,7 @@ public partial class MainWindow
         ];
     }
 
-    private string? accessPhoneId, accessMcpEngine, accessMcpPath;
+    private string? accessPhoneId;
     private bool savingAgentControl;
 
     private static async Task<SourceInspection?> InspectAccessAsync()
@@ -405,12 +405,7 @@ public partial class MainWindow
         if (client.Id is "codex" or "codex-desktop" or "claude" or "claude-desktop")
         {
             var mcp = new MenuItem { Header = "MCP 连接" };
-            mcp.Click += (_, _) =>
-            {
-                accessMcpEngine = client.Id;
-                accessMcpPath = client.Id == "claude-desktop" && file?.Kind == "配置文件" ? file.Path : null;
-                Open("MCP 连接");
-            };
+            mcp.Click += (_, _) => Open("MCP 连接");
             settings.Items.Add(mcp);
         }
         if (settings.Items.Count > 0) settings.Items.Add(new Separator());

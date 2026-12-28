@@ -33,9 +33,26 @@ function desktopClientFile(home: string, env: Record<string, string | undefined>
 export async function grokDesktopUsage(home: string, clientFile: string): Promise<unknown> {
   const clientInstanceId = (await readFile(clientFile, 'utf8')).trim();
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(clientInstanceId)) throw new Error('GROK_DESKTOP_CLIENT_INVALID');
-  const socket = join(home, '.grok', 'agent-host-daemon', 'daemon.sock');
-  const stat = await lstat(socket);
-  if (!stat.isSocket() || (process.getuid && stat.uid !== process.getuid())) throw new Error('GROK_DESKTOP_DAEMON_UNAVAILABLE');
+  const root = join(home, '.grok', 'agent-host-daemon');
+  let socket = join(root, 'daemon.sock');
+  if (process.platform === 'win32') {
+    const info = JSON.parse(await readFile(join(root, 'daemon.json'), 'utf8'));
+    if (!Number.isSafeInteger(info.pid) || info.pid <= 0) throw new Error('GROK_DESKTOP_DAEMON_UNAVAILABLE');
+    // Select the vendor daemon's own --listen endpoint. Do not enumerate other
+    // users' pipes or return the full process command line.
+    const query = [
+      "$p=Get-CimInstance Win32_Process -Filter 'ProcessId=" + info.pid + "'",
+      String.raw`if ($p.ExecutablePath -like '*\resources\app\resources\helpers\node.exe' -and $p.CommandLine -match '--listen[ =]"?(?:unix://)?(\\\\\.\\pipe\\grok-build-desktop-[a-z0-9_.-]+)') { $Matches[1] }`,
+    ].join('; ');
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const { stdout } = await run(shell, ['-NoProfile', '-NonInteractive', '-Command', query],
+      { windowsHide: true, timeout: 4000, maxBuffer: 2048 });
+    socket = stdout.trim();
+    if (!/^\\\\\.\\pipe\\grok-build-desktop-[a-z0-9_.-]+$/i.test(socket)) throw new Error('GROK_DESKTOP_DAEMON_UNAVAILABLE');
+  } else {
+    const stat = await lstat(socket);
+    if (!stat.isSocket() || (process.getuid && stat.uid !== process.getuid())) throw new Error('GROK_DESKTOP_DAEMON_UNAVAILABLE');
+  }
   const client = connectHttp2('http://localhost', { createConnection: () => createConnection(socket) });
   client.on('error', () => {});
   // An absolute deadline also covers connecting and a peer that dribbles bytes.

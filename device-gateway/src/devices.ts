@@ -1166,6 +1166,8 @@ export class Devices {
       const now = this.now();
       return this.store.list<Device>('device').map((d) => ({
         ...this.deviceView(d),
+        pairedAt: new Date(d.absoluteExpiry - FAMILY_TTL).toISOString(),
+        ...(this.store.get<{apns?: unknown}>('NOTICE_ROUTE', d.id)?.apns ? {platform:'ios'} : {}),
         ...(d.state === 'ACTIVE' && !this.grantExpired(d) && this.effective(d).ownerPhone && {ownerPhone:true}),
         ...(d.engineControlBlocks?.length && { controlDisabledEngines: d.engineControlBlocks.map(b => b.engineId) }),
         grantActive: d.state === 'ACTIVE' && !this.grantExpired(d),

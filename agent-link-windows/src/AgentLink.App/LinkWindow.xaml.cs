@@ -105,6 +105,58 @@ public partial class LinkWindow : UserControl
 
     internal void ApplyTheme() => LinkTheme.Apply(Resources);
 
+    private string? platformOwner, platformHint;
+    private DateTimeOffset nextPlatformRead;
+
+    private async Task ReadPhonePlatformAsync(string? owner)
+    {
+        if (platformOwner != owner)
+        {
+            platformOwner = owner;
+            platformHint = null;
+            nextPlatformRead = default;
+        }
+        if (owner == null || nextPlatformRead > DateTimeOffset.UtcNow) return;
+        nextPlatformRead = DateTimeOffset.UtcNow.AddMinutes(2);
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var reply = await LinkProtocol.CallFilesAsync(new("memberDeviceDirectory", "0"), limit.Token);
+            if (!reply.Ok || reply.Data?["items"] is not JsonArray rows || reply.Data["nextCursor"] != null)
+            {
+                platformHint = null;
+                nextPlatformRead = DateTimeOffset.UtcNow.AddSeconds(15);
+                return;
+            }
+            var systems = rows.OfType<JsonObject>().Where(d => Text(d, "kind") == "phone")
+                .Select(d => PlatformName(Text(d, "platform"))).Distinct().ToArray();
+            // A local pairing ID is unrelated to a member installation ID.
+            platformHint = systems.Length == 1 && systems[0] != null ? systems[0] + "（推测）" : null;
+        }
+        catch (Exception e) when (IsUnavailable(e))
+        {
+            platformHint = null;
+            nextPlatformRead = DateTimeOffset.UtcNow.AddSeconds(15);
+        }
+    }
+
+    internal static string? PlatformName(string? raw) => raw?.ToLowerInvariant() switch
+    {
+        "ios" or "iphone" or "ipad" or "ipados" => "iOS",
+        "android" => "Android",
+        _ => null,
+    };
+
+    internal static string PhoneDescription(JsonObject device, string? hint)
+    {
+        var label = Text(device, "label") ?? "";
+        var platform = PlatformName(Text(device, "platform")) ??
+            (label.Contains("Android", StringComparison.OrdinalIgnoreCase) ? "Android" :
+            label.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("iPad", StringComparison.OrdinalIgnoreCase) ? "iOS" : PlatformName(label));
+        return platform ?? hint ?? "系统未知";
+    }
+
     internal async Task RefreshAsync()
     {
         if (working) return;
@@ -141,7 +193,13 @@ public partial class LinkWindow : UserControl
             if (Tabs.SelectedIndex == 1) await BuildAgentListAsync();
             else if (Tabs.SelectedIndex == 0)
             {
-                if (await ReadListAsync("devices") is { } devices) ShowDevices(devices, state.LocalSchedules);
+                if (await ReadListAsync("devices") is { } devices)
+                {
+                    var lookup = ReadPhonePlatformAsync(state.MemberId);
+                    ShowDevices(devices, state.LocalSchedules);
+                    await lookup;
+                    ShowDevices(devices, state.LocalSchedules);
+                }
             }
         }
         catch (Exception error) when (IsUnavailable(error))
@@ -206,7 +264,7 @@ public partial class LinkWindow : UserControl
         {
             localSchedules,
             devices = list.Select(d =>
-                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), State = Text(d, "state"),
+                new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), Platform = PhoneDescription(d, platformHint), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
                     Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
                     BotSelection = d["botWorkspaceSelection"],
@@ -286,7 +344,9 @@ public partial class LinkWindow : UserControl
             };
             var name = new TextBlock
             {
-                Text = label, ToolTip = label, TextTrimming = TextTrimming.CharacterEllipsis,
+                Text = system ? label : label + " · " + PhoneDescription(device, platformHint),
+                ToolTip = DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired)
+                    ? $"{label} · 配对于 {paired.ToLocalTime():yyyy-MM-dd HH:mm}" : label, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             var nameCell = new DockPanel { Margin = new Thickness(0, 0, 8, 0) };
@@ -429,11 +489,6 @@ public partial class LinkWindow : UserControl
                 row.Dispatcher.InvokeAsync(() => row.BringIntoView(), DispatcherPriority.Loaded);
             }
         }
-    }
-
-    private async void BotRequests_Click(object sender, RoutedEventArgs e)
-    {
-        if (Window.GetWindow(this) is MainWindow main) await main.ShowBotRequestsAsync();
     }
 
     private async void RevokeAllDevices_Click(object sender, RoutedEventArgs e)

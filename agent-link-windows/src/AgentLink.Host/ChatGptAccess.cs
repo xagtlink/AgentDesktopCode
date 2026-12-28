@@ -46,7 +46,9 @@ internal sealed partial class LinkHost
             try
             {
                 accountUsageCache = await OwnerAsync(HttpMethod.Get, "account-usage", null, cancellation);
-                accountUsageAt = DateTimeOffset.UtcNow;
+                accountUsageAt = accountUsageCache?["reports"] is JsonArray reports &&
+                    reports.OfType<JsonObject>().Any(r => (string?)r["report"]?["status"] != "available")
+                    ? DateTimeOffset.UtcNow.AddSeconds(-270) : DateTimeOffset.UtcNow;
                 return new(true, Data: accountUsageCache?.DeepClone());
             }
             catch
