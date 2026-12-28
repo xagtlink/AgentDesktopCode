@@ -17,13 +17,23 @@ public partial class MainWindow
     private sealed record SourceInspection(Dictionary<string, AccessSource> Sources, string[] Unreadable);
     private sealed record EngineGrant(string EngineId, bool CanControl, bool Enabled);
     private sealed record AccessPhone(string DeviceGrantId, string? Label, string GrantRevision, EngineGrant[] Engines, bool UnclassifiedTasks);
-    private static readonly AccessClient[] AccessClients = [
-        new("claude-desktop", "Claude", "桌面版"), new("claude", "Claude", "CLI"),
-        new("codex-desktop", "Codex", "桌面版"), new("codex", "Codex", "CLI"),
-        new("cursor-desktop", "Cursor", "桌面版", false), new("cursor", "Cursor", "CLI", false),
-        new("gemini", "Gemini", "CLI", false), new("devin", "Devin", "桌面版"),
-        new("devin-cloud", "Devin", "云端", false), new("opencode", "OpenCode", "CLI"),
-    ];
+    private static AccessClient[] AccessClients(IReadOnlySet<string> engines)
+    {
+        // Keep an enrolled legacy CLI's real ID for phone controls. Two distinct
+        // registrations can coexist and must never share a control switch.
+        var legacy = engines.Contains("acp-cursor");
+        var unified = engines.Contains("acp-grok-cli");
+        return [
+            new("claude-desktop", "Claude", "桌面版"), new("claude", "Claude", "CLI"),
+            new("codex-desktop", "Codex", "桌面版"), new("codex", "Codex", "CLI"),
+            new("grok", "Grok Build", "桌面版"),
+            new(legacy && !unified ? "acp-cursor" : "acp-grok-cli", "Grok Build", "CLI", false),
+            .. legacy && unified ? new[] { new AccessClient("acp-cursor", "Grok Build", "CLI（旧版）", false) } : [],
+            new("gemini", "Gemini", "CLI", false), new("devin", "Devin", "桌面版"),
+            new("devin-cloud", "Devin", "云端", false), new("opencode", "OpenCode", "CLI"),
+        ];
+    }
+
     private string? accessPhoneId, accessMcpEngine, accessMcpPath, accessWorkspaceKey;
     private bool savingAgentControl;
 
@@ -98,17 +108,27 @@ public partial class MainWindow
             var headings = new[] { "Agent", "客户端", Ui.T("xagt link 读取", "xagt link read"), "手机接入", "手机控制" };
             for (var i = 0; i < headings.Length; i++) Cell(titles, i, Text(headings[i], 13));
             grid.Children.Add(titles);
-            var clients = AccessClients.Concat(paired.SelectMany(p => p.Engines).Select(g => g.EngineId).Concat(managed.Select(a => a.Engine))
-                .Distinct().Except(AccessClients.Select(c => c.Id)).Order()
+            var workers = paired.SelectMany(p => p.Engines).Select(g => g.EngineId)
+                .Concat(managed.Select(a => a.Engine)).ToHashSet(StringComparer.Ordinal);
+            var available = EngineCatalog.Candidates.Where(c => c.Available).Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            var standard = AccessClients(workers.Union(available).ToHashSet(StringComparer.Ordinal));
+            var clients = standard.Concat(workers.Except(standard.Select(c => c.Id)).Order()
                 .Select(id => new AccessClient(id, EngineCatalog.Name(id), "Worker", false)));
             string? previousBrand = null;
             foreach (var client in clients)
             {
                 var file = probe?.Sources.GetValueOrDefault(client.Id);
                 var grant = selected?.Engines.FirstOrDefault(e => e.EngineId == client.Id);
-                var knownWorker = paired.Any(p => p.Engines.Any(e => e.EngineId == client.Id)) || managed.Any(a => a.Engine == client.Id);
-                var status = file is not null ? "可读取" : !client.Native ? knownWorker ? "无本地索引" : "计划接入"
-                    : probe is null || probe.Unreadable.Contains(client.Id) ? "暂不可读" : "未发现";
+                var status = client.Id switch
+                {
+                    _ when file is not null => "可读取",
+                    "acp-grok-cli" or "acp-cursor" => available.Contains(client.Id) ? "已检测到"
+                        : workers.Contains(client.Id) ? "无本地索引" : "未发现",
+                    _ when !client.Native => workers.Contains(client.Id) ? "无本地索引" : "计划接入",
+                    _ when probe is null || probe.Unreadable.Contains(client.Id) => "暂不可读",
+                    "grok" when NativeSessions.GrokInstalled => "已安装",
+                    _ => "未发现",
+                };
                 var row = AccessGrid();
                 var brand = new StackPanel { Orientation = Orientation.Horizontal };
                 brand.Children.Add(Badge(client.Brand switch { "Codex" => "codex-desktop", "Claude" => "claude-desktop", _ => client.Id }, 21));
