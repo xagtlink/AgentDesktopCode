@@ -393,7 +393,9 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
       expect(children).toHaveLength(previous + 1);
     }
 
-    const changed = await rpc('spawn', { ...launchScopes[1], instruction: 'follow current setting', requestKey: 'updated-parent' }, 4);
+    const inherited = { ...launchScopes[1], instruction: 'follow current setting', requestKey: 'updated-parent' };
+    await expect(rpc('spawn', { ...inherited, accessMode: 'open' }, 4)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    const changed = await rpc('spawn', { ...inherited, accessMode: 'workspace' }, 4);
     expect(changed.approvalId).toBeUndefined();
     await bots.tick();
     expect(children.at(-1)).toMatchObject({ accessMode: 'workspace', botExecution: true });

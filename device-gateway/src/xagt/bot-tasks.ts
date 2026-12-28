@@ -718,8 +718,10 @@ export class BotTasks {
     const args = exact(input.arguments, 'instruction', 'requestKey',
       ...(spawn ? ['backendStoreId', 'projectId', 'engineId','accessMode'] : ['targetRef']));
     if (spawn && args.accessMode !== undefined) {
-      if (row.childAccessPolicy !== 'perTask' || !['phone','workspace','open'].includes(String(args.accessMode))) fail('INVALID_REQUEST', 400);
-      childMode = args.accessMode as AccessMode;
+      // A controller may echo the inherited mode. Only per-task policy can override it.
+      if (row.childAccessPolicy !== 'perTask' && args.accessMode !== childMode) fail('INVALID_REQUEST', 400);
+      if (args.accessMode !== 'phone' && args.accessMode !== 'workspace' && args.accessMode !== 'open') fail('INVALID_REQUEST', 400);
+      childMode = args.accessMode;
     } else if (spawn && row.childAccessPolicy === 'perTask') childMode = 'workspace';
     if (spawn && row.childAccessPolicy === 'perTask' && childMode === 'open' && row.askFullAccess !== false) confirmSpawn = true;
     if (spawn && (confirmSpawn || childMode === 'phone') && !device.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
