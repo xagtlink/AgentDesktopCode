@@ -208,7 +208,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
   const approvals = new GatewayApprovals(store, { activeDevices: () => [owner, other] });
   const bots = new BotTasks(store, port, auth, approvals, { origin: 'http://127.0.0.1:1', node: '/node', script: '/xagt-collab-mcp.mjs' });
   const identity = { name: 'GrokBot', avatar: 'planet' };
-  const first = { ...launchScopes[0], botProfile: identity, childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
+  const first = { ...launchScopes[0], model: 'test-model', effort: 'high', botProfile: identity, childAccessPolicy: 'perTask', requestKey: 'request-a', instruction: '做成小游戏', optionsRevision: 'v1',
     targets: [{ ...launchScopes[1], sessionId: 'claude-original' }] };
   const rpc = (operation: string, args: object, bot = 1, threadId = 'codex-thread-' + bot) =>
     bots.rpc(tokens[bot - 1], { operation, arguments: args, threadId });
@@ -274,6 +274,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
 
     expect(a.profileId).toBe(a.botId);
     expect(b.profileId).toBe(a.profileId);
+    expect(launched[0]).toMatchObject({model:'test-model', effort:'high'});
     expect(instructions[0]).toContain('xagt_bot_classify');
     expect(instructions[1]).not.toContain('xagt_bot_classify');
     expect((await bots.list('phone')).profiles).toEqual({ [a.botId]: identity });

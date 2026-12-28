@@ -314,7 +314,7 @@ export class BotTasks {
 
   async create(token: BotLaunchActor, value: unknown) {
     const body = exact(value, 'requestKey','backendStoreId','projectId','engineId','instruction','optionsRevision',
-      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','additionalWorkspaces','accessMode','botProfile','reuseBotId','category');
+      'targets','delegate','spawn','childAccessPolicy','askFullAccess','prompt','delivery','materials','cwd','additionalWorkspaces','accessMode','botProfile','reuseBotId','category','model','effort');
     const key = text(body, 'requestKey');
     id(key);
     const project = projectOf(body);
@@ -327,6 +327,9 @@ export class BotTasks {
     if (accessMode === 'phone' && !device.actions.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
     const botId = hash(JSON.stringify([device.id, key]));
     const requestHash = hash(JSON.stringify(canonical(body)));
+    const model = body.model === undefined ? undefined : bounded(body, 'model', 200);
+    const effort = body.effort === undefined ? undefined : bounded(body, 'effort', 30);
+    if (effort && !model) fail('INVALID_REQUEST', 400);
     const prompt = body.prompt === undefined ? '' : bounded(body, 'prompt', 2000);
     const delivery = body.delivery === undefined ? '' : bounded(body, 'delivery', 300);
     const childAccessPolicy = body.childAccessPolicy ?? 'inherit';
@@ -391,7 +394,7 @@ export class BotTasks {
       const launch = await this.local.launchBot(token, project.backendStoreId,
         { projectId: project.projectId, engineId: project.engineId, optionsRevision,
           requestKey: row.key, ...(body.additionalWorkspaces===undefined?{}:{additionalWorkspaces:body.additionalWorkspaces}), accessMode: row.accessMode ?? 'workspace', cwd: row.cwd,
-          instruction,
+          instruction, ...(model ? {model} : {}), ...(effort ? {effort} : {}),
           ...(body.materials === undefined ? {} : { materials: body.materials }) },
         row.key, { ...this.runner, token: row.token, instructions: [guidance, classify, childGuidance, prompt, delivery ? '交付形式：' + delivery : ''].filter(Boolean).join('\n\n') });
       return this.view(this.recordLaunch(row, readReply(launch)));
