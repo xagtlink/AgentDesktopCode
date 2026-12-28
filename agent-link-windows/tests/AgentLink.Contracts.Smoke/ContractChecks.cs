@@ -7,6 +7,7 @@ internal static class ContractChecks
     {
         switch (mode)
         {
+            case "contract-pipe-contention": PipeContentionCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-screen-input": ScreenInputAsync().GetAwaiter().GetResult(); break;
             case "contract-relay-lines": RelayLines(); break;
             case "contract-relay-invite": RelayInvite(); break;
