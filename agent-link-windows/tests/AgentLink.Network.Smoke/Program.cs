@@ -82,6 +82,7 @@ CheckPaths();
 CheckClientRules();
 await CheckVerge(hk, de);
 await CheckParty(hk, de);
+await CheckSparkle();
 foreach (string mode in new[] { "ok", "wrong-id", "wrong-type", "large", "timeout" })
     await Exchange(mode);
 Console.WriteLine("PASS: endpoints, median, proxy selection, errors, fragmented replies, invalid messages, cancellation.");
@@ -133,8 +134,8 @@ static void CheckPaths()
 
 static void CheckClientRules()
 {
-    Check(VpnClient.All.Length == 6 && VpnClient.All.Select(c => c.Kind).Distinct().Count() == 6);
-    Check(VpnClient.All.Count(c => c.Managed) == 2);
+    Check(VpnClient.All.Length == 7 && VpnClient.All.Select(c => c.Kind).Distinct().Count() == 7);
+    Check(VpnClient.All.Count(c => c.Managed) == 3);
     Check(VpnClient.Unique([]) == null && VpnClient.Unique([VpnKind.Verge, VpnKind.Hiddify]) == null);
     foreach (var c in VpnClient.All)
         Check(VpnClient.Unique([c.Kind, c.Kind]) == c && c.Processes.Length > 0);
@@ -189,7 +190,7 @@ static void CheckClientRules()
         catch(InvalidDataException) { }
     }
     finally { test.Delete(true); }
-    Console.WriteLine("PASS: six clients, ambiguity, route suggestions, node scope, JS/YAML/JSON, Hiddify merge and backup protection.");
+    Console.WriteLine("PASS: seven clients, ambiguity, route suggestions, node scope, JS/YAML/JSON, Hiddify merge and backup protection.");
 }
 
 static async Task CheckVerge(Result hk, Result de)
@@ -361,4 +362,60 @@ static async Task Exchange(string mode)
     try { await task; Check(mode == "ok" && times.Count == 3); }
     catch (InvalidDataException) when (mode is "wrong-id" or "wrong-type" or "large") { Check(times.Count == 0); }
     catch (OperationCanceledException) when (mode == "timeout") { Check(times.Count == 0); }
+}
+
+static async Task CheckSparkle()
+{
+    var test = Directory.CreateTempSubdirectory("link-sparkle-");
+    try
+    {
+        var dir = test.FullName;
+        var client = new ClashClient(ClashKind.Sparkle, dir);
+        var store = Path.Combine(dir, "state");
+        Directory.CreateDirectory(Path.Combine(dir, "override"));
+        Directory.CreateDirectory(Path.Combine(dir, "work"));
+        var profiles = Path.Combine(dir, "profile.yaml");
+        var registry = Path.Combine(dir, "override.yaml");
+        const string selected = "items:\n  - id: abc\n    override: []\n  - id: def\n    override: []\ncurrent: abc\n";
+        File.WriteAllText(profiles, selected);
+        File.WriteAllText(registry, "items: []\n");
+        File.WriteAllText(Path.Combine(dir, "config.yaml"), "diffWorkDir: false\n");
+        var (_, overlay, gate) = client.Paths();
+        const string runtime = "mode: global\nrules:\n  - MATCH,other\n";
+        File.WriteAllText(gate, runtime);
+        DirectPlan Plan() => ClashOptimizer.Inspect(client, store, []);
+        Task<DirectOutcome> Change(DirectPlan plan, bool pass = true) =>
+            ClashOptimizer.ChangeAsync(store, plan, (_, _) => Task.CompletedTask,
+                (text, _) => { Check(File.ReadAllText(gate) == text); return Task.CompletedTask; },
+                _ => Task.FromResult(pass));
+        var plan = Plan();
+        Check(plan is { SwitchMode: true, Sites.Length: 2 });
+        File.WriteAllText(profiles, selected.Replace("current: abc", "current: def"));
+        Check(await Change(plan) == DirectOutcome.Changed);
+        File.WriteAllText(profiles, selected);
+        void Restored()
+        {
+            Check(File.ReadAllText(profiles) == selected && File.ReadAllText(registry) == "items: []\n");
+            Check(!File.Exists(overlay) && File.ReadAllText(gate) == runtime);
+        }
+        Check(await Change(plan, false) == DirectOutcome.RolledBack);
+        Restored();
+        Check(await Change(plan with { Sites = [Site.Service] }) == DirectOutcome.Applied);
+        Check(ClashProfile.Values(ClashProfile.Map(File.ReadAllText(overlay)), "+rules")
+            .SequenceEqual([ClashProfile.Rule(Site.Service)]));
+        Check(Plan() is { Restore: true, Active: true, SwitchMode: true });
+        Check(await Change(Plan()) == DirectOutcome.Restored);
+        Restored();
+        var existing = selected.Replace("id: abc\n    override: []", "id: abc\n    override:\n      - own");
+        const string local = "items:\n  - id: own\n    ext: yaml\n";
+        File.WriteAllText(profiles, existing);
+        File.WriteAllText(registry, local);
+        File.WriteAllText(gate, "rules:\n  - " + ClashProfile.Rule(Site.Relay) + "\n  - MATCH,other\n");
+        Check(Plan() is { SwitchMode: false, Sites: [Site.Service] });
+        Check(await Change(Plan()) == DirectOutcome.Applied);
+        Check(await Change(Plan()) == DirectOutcome.Restored);
+        Check(File.ReadAllText(profiles) == existing && File.ReadAllText(registry) == local);
+        Console.WriteLine("PASS: Sparkle without physical samples, global mode, profile switch, rollback and restore.");
+    }
+    finally { test.Delete(true); }
 }

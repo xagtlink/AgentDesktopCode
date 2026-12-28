@@ -66,7 +66,7 @@ internal partial class VpnRulesWindow : Window
         var copyDomains = client.Managed || hiddify;
         Action.IsEnabled = sites.Length != 0 && (!client.Managed || CanReview);
         Action.Content = client.Managed
-            ? (CanReview && plan!.Restore ? T("预览恢复…", "Review undo…") : T("预览优化…", "Review…"))
+            ? (CanReview && plan!.Restore ? T("预览恢复…", "Review undo…") : T("保存并应用", "Save and apply"))
             : hiddify ? T("合并导出…", "Merge export…") : T("保存规则…", "Save rules…");
         Copy.Content = copyDomains ? T("复制域名", "Copy domains") : T("复制规则", "Copy rules");
         Copy.IsEnabled = sites.Length != 0;
@@ -95,7 +95,10 @@ internal partial class VpnRulesWindow : Window
                   "Export current routing rules as JSON and keep the original. Merge that file here, save a new copy and import it in Hiddify. Import replaces the whole list."),
                 T("合并文件包含你的原规则，请勿分享。撤销时重新导入原件。", "The merged file contains private rules. Keep it local. Reimport the original to undo.")),
             _ => (client.Name + T(" · 本机规则", " · Local rules"),
-                CanReview ? T("确认弹窗中的域名后，Link 会备份并重载当前规则。可能需要重新连接。",
+                CanReview && client.Kind == VpnKind.Sparkle && !plan!.Restore
+                    ? (plan.SwitchMode ? T("当前为全局模式。确认后临时切换到规则模式，影响所有应用。", "Global mode. Confirm to temporarily use rules for all apps.") : "")
+                      + T("可直接保存所选域名，无需直连测速结果。新连接未确认直连时自动撤销。", "Save selected domains without a baseline. Unverified connections trigger rollback.")
+                    : CanReview ? T("确认弹窗中的域名后，Link 会备份并重载当前规则。可能需要重新连接。",
                     "Review the domains before confirming. Link backs up changes and reloads the profile. Connections may restart.") :
                     plan == null ? T("无法核对当前订阅和运行规则。请确认仅运行此客户端、已开启规则模式，然后返回重测。",
                         "Could not verify the profile and active rules. Run only this client in Rule mode, then retest.") :

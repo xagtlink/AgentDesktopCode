@@ -138,7 +138,7 @@ internal partial class ConnectionTestWindow : Window
             if (refresh) currentVersion = plan?.Version;
             else comparisonVersion = plan?.Version;
             // Never offer a write based on samples from different profiles.
-            if (plan is { Restore: false } && currentVersion != comparisonVersion)
+            if (plan is { Restore: false, Client.Kind: not ClashKind.Sparkle } && currentVersion != comparisonVersion)
                 plan = plan with { Sites = [] };
             suggested = currentVersion == comparisonVersion ? VpnRules.Suggest(results) : [];
             ClientTitle.Text = detected?.Name ?? "VPN";
@@ -343,6 +343,13 @@ internal partial class ConnectionTestWindow : Window
             : T("备份当前订阅的规则扩展，再将以下规则加到最前面。验证失败时会尝试恢复。", "Back up the profile rules and prepend these entries. A failed check triggers a rollback attempt.");
         var scope = T("匹配所有应用对上述域名的访问。服务节点也用于 Beta 登录。将重载 Clash 配置，现有连接可能需要重连。不会更换代理节点或写入 Windows 路由。",
             "Applies to these domains in all apps. The service node also handles Beta sign-in. Clash will reload. Existing connections may need to reconnect. Proxy selection and Windows routes are left alone.");
+        if (selected.Client.Kind == ClashKind.Sparkle && !selected.Restore)
+            action = T("为当前订阅保存独立覆写，重载并验证直连。验证失败时会尝试恢复。",
+                "Save a separate override for this profile, reload and verify DIRECT. Failed checks trigger rollback.");
+        if (selected.SwitchMode)
+            scope += selected.Restore
+                ? T(" 将恢复 Sparkle 全局模式。", " Sparkle will return to global mode.")
+                : T(" 将临时从全局切到规则模式，所有应用都将按现有规则分流。重启 Sparkle 后请确认规则模式。", " Switching from global to rule mode affects all apps. Check the mode after restarting Sparkle.");
         if (!selected.Tun) scope += T(" TUN 已关闭，此操作只影响经过该代理的流量。",
             " TUN is off. Only traffic sent through this proxy is affected.");
         if (MessageBox.Show(this, action + "\n\n" + selected.Preview + "\n\n" + scope, title,
