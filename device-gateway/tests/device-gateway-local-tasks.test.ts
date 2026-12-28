@@ -178,6 +178,12 @@ class Fixture {
       record(undefined);
       const params = new URL(url, 'http://127.0.0.1').searchParams;
       const project = params.get('projectId');
+      if (params.get('limit') === '19' && !project) {
+        send(200,{schemaVersion:'worker-local-history/2',items:[
+          {id:'pc',engine:'claude',cwd:'C:/work'}, {id:'private',cwd:'C:/XAGT/Sessions-0123456789abcdef0123/sub'},
+          {id:'phone',source:'phone'}]});
+        return;
+      }
       send(200, { schemaVersion: 'worker-local-history/2', items: params.get('memberHistory') === '1' ?
         [{engine:'claude',id:'s2',source:'phone',originDeviceLabel:'spoof',taskId:'foreign',
           historyOrigin:{store:'original',project:'old',task:'one'}}] : params.get('q') === 'pointerTest' ?
@@ -920,6 +926,30 @@ describe('LocalTaskAccess session history', () => {
       .toMatchObject({ code: 'LOCAL_BINDING_MISMATCH', status: 409 });
     device.launchScopes = [];
     expect(await codeOf(remote(access, 'GET', history))).toMatchObject({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  });
+
+  it('separates Windows owner PC history from the default phone workspace', async () => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { access, devices, auth } = harness(undefined, 'managed-claude-test');
+    const d = devices.get('dev1')!;
+    d.ownerPhone = true;
+    d.actions = ['OBSERVE', 'LAUNCH'];
+    d.launchScopes = [{backendStoreId:STORE, projectId:'p1', engineId:'claude'}];
+    workspaceOwner(auth,{catalogs:{
+      dev1:[{group:'system-default',targets:[{engineId:'claude',projectId:'p1'}]}],
+    }});
+    const read = (query:string) => remote(access,'GET',ROOT+'/'+STORE+'/history',null,null,query);
+    expect((await read('limit=19')).body).toMatchObject({items:[{id:'pc'}]});
+    expect(fx.gets('/local/v1/history?limit=19&engine=claude')).toHaveLength(1);
+    expect((await read('projectId=p1&engine=claude&q=originTest')).body).toMatchObject({projectId:'p1'});
+    expect(await codeOf(read('projectId=p2&engine=claude'))).toMatchObject({status:403});
+    expect(access.recentHostHistory('dev1')).toEqual({claude:1});
+    expect(access.recentHostHistory('dev2')).toBeUndefined();
+    d.ownerPhone = false;
+    expect((await read('q=originTest')).body).toMatchObject({projectId:'p1'});
+    d.launchScopes = [];
+    expect(await codeOf(read('limit=19'))).toMatchObject({status:403});
   });
 
   it('GET history forwards the bridge session list', async () => {

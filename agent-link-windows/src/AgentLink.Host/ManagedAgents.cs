@@ -587,6 +587,8 @@ internal sealed class ManagedAgents : IDisposable
             launch.Environment["ComSpec"] = Environment.GetEnvironmentVariable("ComSpec") ?? "";
             launch.Environment["XAGT_ACP_REGISTERED_ENGINES"] = string.Join(",", registered);
             launch.ArgumentList.Add(bridge);
+            // Node emits UTF-8 even on hosts with a legacy console code page.
+            launch.StandardOutputEncoding = System.Text.Encoding.UTF8;
             launch.ArgumentList.Add("detect");
             using var process = WindowsSession.StartChild(launch);
             if (process is null) return;
@@ -1236,6 +1238,7 @@ internal sealed class ManagedAgents : IDisposable
         var launch = LinkHost.ProcessInfo(nodeExe,
             Directory.Exists(root) ? root : LinkProtocol.Root);
         launch.ArgumentList.Add(bridge);
+        launch.StandardOutputEncoding = System.Text.Encoding.UTF8;
         launch.ArgumentList.Add("history");
         launch.ArgumentList.Add("--engine"); launch.ArgumentList.Add(engine);
         launch.ArgumentList.Add("--root"); launch.ArgumentList.Add(root);
