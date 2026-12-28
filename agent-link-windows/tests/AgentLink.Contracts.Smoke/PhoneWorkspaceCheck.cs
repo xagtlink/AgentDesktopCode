@@ -192,6 +192,21 @@ internal static class PhoneWorkspaceCheck
             if (!PhoneWorkspaceGroups.RemoteEngines(phone, restricted).SetEquals(["claude"]))
                 throw new InvalidOperationException("Manually entered paths inherited a private registration.");
 
+            var controlled = phone.DeepClone().AsObject();
+            controlled["controlDisabledEngines"] = new JsonArray("codex", "claude");
+            controlled["launchScopes"]![1]!["backendStoreId"] = "store-a";
+            var ownRoot = Path.Combine(root, "XAGT", a);
+            var worker = new ManagedAgent("one", "codex", ownRoot, null, null, false, true, true, null,
+                null, null, null, null, BackendStoreId: "store-a");
+            string[] WithControlOff(ManagedAgent agent) =>
+                PhoneWorkspaceGroups.DefaultEngines(controlled, ownRoot, [agent], true, _ => true, _ => true);
+            if (!WithControlOff(worker).SequenceEqual(["codex"]) ||
+                WithControlOff(worker with { BackendStoreId = "other" }).Length != 0 ||
+                WithControlOff(worker with { Project = Path.Combine(root, "XAGT", b) }).Length != 0 ||
+                WithControlOff(worker with { Enabled = false }).Length != 0 ||
+                PhoneWorkspaceGroups.RemoteEngines(controlled, restricted, true, a).Count != 0)
+                throw new InvalidOperationException("Control off must preserve only the existing default binding.");
+
             var store = new PhoneWorkspaceGroups(root);
             var group = new PhoneWorkspaceGroups.Group("a", "dir:test", "Demo", [work], [], [], [],
                 Delegated: true, Operation: "organize", Prepared: new() { [work] = ["codex"] });

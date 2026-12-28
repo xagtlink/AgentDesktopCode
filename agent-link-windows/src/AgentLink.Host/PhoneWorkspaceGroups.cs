@@ -244,7 +244,20 @@ internal sealed class PhoneWorkspaceGroups(string root)
             active = active.Concat(new[] { "codex", "claude" }.Where(canSeed));
         var disabled = agents.Where(a => !a.Enabled && string.Equals(Path.TrimEndingDirectorySeparator(a.Project),
             path, StringComparison.OrdinalIgnoreCase)).Select(a => a.Engine);
-        return active.Except(disabled).Except(OptionalStrings(phone["controlDisabledEngines"]))
+        // The gateway enforces control blocks. Do not drop the phone's existing
+        // default binding on sync: it carries read access and the switch to re-enable.
+        var blocked = OptionalStrings(phone["controlDisabledEngines"]).ToHashSet(StringComparer.Ordinal);
+        if (blocked.Count > 0 && phone["launchScopes"] is JsonArray scopes)
+        {
+            var project = ManagedAgents.ProjectId(path);
+            foreach (var agent in agents.Where(a => a.Enabled && blocked.Contains(a.Engine) &&
+                a.BackendStoreId is { Length: > 0 } && string.Equals(Path.TrimEndingDirectorySeparator(a.Project),
+                    path, StringComparison.OrdinalIgnoreCase)))
+                if (scopes.OfType<JsonObject>().Any(s => ItemText(s["engineId"]) == agent.Engine &&
+                    ItemText(s["projectId"]) == project && ItemText(s["backendStoreId"]) == agent.BackendStoreId))
+                    blocked.Remove(agent.Engine);
+        }
+        return active.Except(disabled).Except(blocked)
             .Where(available).Order(StringComparer.Ordinal).ToArray();
     }
 
