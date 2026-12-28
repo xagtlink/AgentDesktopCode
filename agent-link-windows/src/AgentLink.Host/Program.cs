@@ -1190,7 +1190,9 @@ internal sealed partial class LinkHost : IDisposable
                 case "devices":
                     return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
                 case "agentAccess":
-                    return new(true, Data: await OwnerAsync(HttpMethod.Get, "agent-access", null, cancellation));
+                    return await AgentAccessAsync(cancellation);
+                case "setPcWorkspace":
+                    return await SetPcWorkspaceAsync(request, cancellation);
                 case "setAgentControl" when request.Id is { Length: > 0 and < 129 } phoneId &&
                     phoneId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') && request.Args is { } control:
                     return new(true, Data: await OwnerAsync(HttpMethod.Put, $"devices/{phoneId}/agent-control", control, cancellation));

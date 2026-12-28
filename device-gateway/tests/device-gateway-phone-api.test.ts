@@ -1900,6 +1900,26 @@ it('uses launch access for a listed workspace without granting task control or m
   }
 });
 
+it('limits a PC workspace choice to its published phone, path and Agent',async()=>{
+  const ctx=fakeCtx();
+  const {workspaceOwner}=await import('../src/workspace-groups.js');
+  const group={group:'pc-agent-test',name:'App',operation:'organize',paths:['/repos/App'],engines:[],
+    delegated:false,availableByPath:{'/repos/App':['codex']}};
+  const request=(engine='codex',path='/repos/App')=>handlePhoneRoute(ctx,jsonReq('POST','/personal/v1/workspace-groups',
+    {...group,operation:'prepare',requestId:'run',engines:[engine],paths:[path]},authed()));
+  ctx.device.actions=['LAUNCH','INTERACT'];
+  ctx.device.launchScopes=['codex','claude'].map(engineId=>({backendStoreId:'local-1',projectId:'base',engineId}));
+  workspaceOwner(ctx.auth,{catalogs:{'dev-2':[group]},onDemand:true});
+  expect((await request()).status).toBe(403);
+  workspaceOwner(ctx.auth,{catalogs:{'dev-1':[group]},onDemand:true});
+  expect((await request('claude')).status).toBe(403);
+  expect((await request('codex','/repos/Other')).status).toBe(403);
+  ctx.device.engineControlBlocks=[{engineId:'codex',backendStoreIds:['local-1']}];
+  expect((await request()).status).toBe(403);
+  ctx.device.engineControlBlocks=[];
+  expect((await request()).status).toBe(200);
+});
+
 it('keeps the existing Agent grant requirement outside listed folders',async()=>{
   const ctx=fakeCtx();
   const {workspaceOwner}=await import('../src/workspace-groups.js');

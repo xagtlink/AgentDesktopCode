@@ -16,7 +16,8 @@ public partial class MainWindow
     private sealed record AccessSource(string Path, string Kind);
     private sealed record SourceInspection(Dictionary<string, AccessSource> Sources, string[] Unreadable);
     private sealed record EngineGrant(string EngineId, bool CanControl, bool Enabled);
-    private sealed record AccessPhone(string DeviceGrantId, string? Label, string GrantRevision, EngineGrant[] Engines, bool UnclassifiedTasks);
+    private sealed record PcWorkspace(string Engine, string Path, string Name);
+    private sealed record AccessPhone(string DeviceGrantId, string? Label, string GrantRevision, EngineGrant[] Engines, bool UnclassifiedTasks, List<PcWorkspace>? PcWorkspaces = null);
     private static AccessClient[] AccessClients(IReadOnlySet<string> engines)
     {
         // Keep an enrolled legacy CLI's real ID for phone controls. Two distinct
@@ -34,7 +35,7 @@ public partial class MainWindow
         ];
     }
 
-    private string? accessPhoneId, accessMcpEngine, accessMcpPath, accessWorkspaceKey;
+    private string? accessPhoneId, accessMcpEngine, accessMcpPath;
     private bool savingAgentControl;
 
     private static async Task<SourceInspection?> InspectAccessAsync()
@@ -63,6 +64,7 @@ public partial class MainWindow
         var loading = Text("正在读取本机 Agent 和配对授权…", 13, "LinkSecondary");
         body.Children.Add(loading);
         var sources = InspectAccessAsync();
+        var localCatalog = catalog.RefreshAsync(force: true);
         // The host serves one pipe request at a time. Avoid competing with discovery
         // and retry only the read, never a control change.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -85,6 +87,10 @@ public partial class MainWindow
             }
         }
         var probe = await sources;
+        var native = await localCatalog;
+        var choicesForPhone = await Task.Run(() => native.Workspaces.Where(w =>
+            w.PhoneCandidate && Path.IsPathFullyQualified(w.Directory) &&
+            !w.Directory.StartsWith(@"\\", StringComparison.Ordinal) && Directory.Exists(w.Directory)).ToArray());
         if (version != pageVersion) return;
         var paired = devices ?? [];
         var registrations = managed;
@@ -130,6 +136,7 @@ public partial class MainWindow
             notice.Visibility = Visibility.Visible;
         }
         body.Children.Add(notice);
+        var workspaceWrites = new SemaphoreSlim(1, 1);
         var phonePicker = LibraryPicker("当前手机", [.. choices], selected?.DeviceGrantId, 186,
             LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"), (id, _) =>
             {
@@ -176,6 +183,30 @@ public partial class MainWindow
                 savingAgentControl = false;
                 grid.IsEnabled = actions.IsEnabled = true;
             }
+        }
+
+        // Keep the submenu open while saving several independent choices in order.
+        async Task<bool> ChangeWorkspaceAsync(AccessPhone owner, PcWorkspace workspace, bool visible)
+        {
+            if (version != pageVersion || owner != selected || owner.PcWorkspaces == null) return false;
+            await workspaceWrites.WaitAsync();
+            try
+            {
+                var reply = await LinkProtocol.CallAsync(new("setPcWorkspace", owner.DeviceGrantId, new JsonObject {
+                    ["engine"] = workspace.Engine, ["path"] = workspace.Path,
+                    ["name"] = workspace.Name, ["visible"] = visible }));
+                if (!reply.Ok) throw new IOException("Workspace not confirmed");
+                if (visible) owner.PcWorkspaces.Add(workspace);
+                else owner.PcWorkspaces.Remove(workspace);
+                return true;
+            }
+            catch (Exception error) when (IsUnavailable(error))
+            {
+                notice.Text = "未能确认工作区设置，请刷新后重试。";
+                notice.Visibility = Visibility.Visible;
+                return false;
+            }
+            finally { workspaceWrites.Release(); }
         }
 
         void Draw()
@@ -266,7 +297,8 @@ public partial class MainWindow
                     };
                     Cell(row, 3, toggle);
                 }
-                var menu = AccessMenu(client, app, file, owner, owner is null ? null : phoneNames[owner.DeviceGrantId]);
+                var menu = AccessMenu(client, app, file, owner, owner is null ? null : phoneNames[owner.DeviceGrantId],
+                    choicesForPhone, ChangeWorkspaceAsync);
                 var more = LibraryButton("⋯", () => ShowLibraryMenu(row, menu), new Thickness(6, 2, 6, 2));
                 more.FontSize = 18;
                 AutomationProperties.SetName(more, client.Brand + " " + client.Client + " 设置");
@@ -350,7 +382,8 @@ public partial class MainWindow
     }
 
     private ContextMenu AccessMenu(AccessClient client, AgentInstallation? app, AccessSource? file,
-        AccessPhone? phone, string? phoneName)
+        AccessPhone? phone, string? phoneName, NativeWorkspace[] choicesForPhone,
+        Func<AccessPhone, PcWorkspace, bool, Task<bool>> changeWorkspace)
     {
         var menu = new ContextMenu();
         menu.Items.Add(new MenuItem { Header = client.Brand + " · " + client.Client, IsEnabled = false });
@@ -380,13 +413,43 @@ public partial class MainWindow
             };
             settings.Items.Add(mcp);
         }
-        foreach (var agent in managed.Where(a => a.Engine == client.Id))
+        if (settings.Items.Count > 0) settings.Items.Add(new Separator());
+        settings.Items.Add(new MenuItem { Header = phoneName == null ? "请先选择手机" : "手机可选工作区 · " + phoneName,
+            IsEnabled = false });
+        var saved = (phone?.PcWorkspaces ?? []).Where(w => w.Engine == client.Id).ToArray();
+        var choices = choicesForPhone.Where(w => w.Engine == client.Id)
+            .Select(w => new PcWorkspace(client.Id, w.Directory, w.Name));
+        if (!client.Native)
+            choices = choices.Concat(managed.Where(a => a.Engine == client.Id)
+                .Select(a => new PcWorkspace(client.Id, a.Project, TrayMenuModel.WorkspaceName(a))));
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var items = saved.Concat(choices)
+            .Where(w => Path.IsPathFullyQualified(w.Path) && !w.Path.Equals(home, StringComparison.OrdinalIgnoreCase)
+                && !System.Text.RegularExpressions.Regex.IsMatch(w.Path,
+                    @"(?:^|[\\/])Sessions?(?:-[0-9a-f]+)?(?:[\\/]|$)",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .DistinctBy(w => w.Path, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var supported = client.Id is "codex" or "codex-desktop" or "claude" or "claude-desktop" or "grok" || EngineCatalog.IsAcp(client.Id);
+        var duplicates = items.GroupBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+        foreach (var workspace in items)
         {
-            var item = new MenuItem { Header = TrayMenuModel.WorkspaceName(agent), ToolTip = agent.Project };
-            item.Click += (_, _) => { accessWorkspaceKey = agent.Key; Open("高级配置"); };
+            var active = saved.Contains(workspace);
+            var item = new MenuItem { Header = duplicates.Contains(workspace.Name) ? workspace.Path : workspace.Name,
+                ToolTip = workspace.Path, IsCheckable = true, IsChecked = active,
+                StaysOpenOnClick = true, IsEnabled = supported && phone?.PcWorkspaces != null };
+            item.Click += async (_, _) =>
+            {
+                item.IsEnabled = false;
+                if (phone != null && await changeWorkspace(phone, workspace, !active)) active = !active;
+                item.IsChecked = active;
+                item.IsEnabled = true;
+            };
             settings.Items.Add(item);
         }
-        settings.IsEnabled = settings.Items.Count > 0;
+        if (items.Length == 0 || !supported)
+            settings.Items.Add(new MenuItem { Header = supported ? "暂无工作区" : "暂不支持手机新建会话", IsEnabled = false });
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem { Header = phoneName is null ? "未选择手机" : "当前手机 · " + phoneName, IsEnabled = false });
         var phoneSettings = new MenuItem { Header = "手机接入设置", IsEnabled = phone is not null };

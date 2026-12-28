@@ -790,7 +790,15 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
           fail('DEVICE_SCOPE_DENIED',403);
         // Selecting a listed folder uses the same Agent as a normal launch.
         // A manually entered path outside discovery keeps the existing policy.
-        const listed=selectableDirectory(roots,path);
+        // Only an owner-published, read-only choice for this exact phone,
+        // engine and path counts as listed. Never trust flags in the request.
+        const catalog=workspacePhone(ctx.auth,device.id);
+        const pcChoice=typeof path==='string' && 'groups' in catalog && Array.isArray(catalog.groups) &&
+          catalog.groups.some(g=>isRecord(g) && g.group===body.group && g.operation==='organize' &&
+            g.delegated===false && Array.isArray(g.paths) && g.paths.length===1 && g.paths[0]===path &&
+            isRecord(g.availableByPath) && Array.isArray(g.availableByPath[path]) &&
+            g.availableByPath[path].includes(engine));
+        const listed=pcChoice || selectableDirectory(roots,path);
         const restricted=listed ? undefined : privateWorkspaceIds();
         if ((!listed && (!actions.has('CONTROL') || !actions.has('INTERACT'))) ||
             !device.launchScopes?.some(s=>s.engineId===engine && !restricted?.has(s.projectId)))
