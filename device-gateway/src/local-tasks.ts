@@ -246,7 +246,23 @@ export class LocalTaskAccess {
   // Only list snapshots, never messages or continuation handles. A hit still
   // requires a live worker identity and the same authenticated grant revision.
   private readonly finishedSignals = new Map<string, { until: number; read: SourceRead }>();
-  private readonly historyPages = new Map<string,{until:number, page:Json}>();
+  private readonly historyPages = new Map<string,{until:number, page:Json, hostReader?:string}>();
+  // Local owner diagnostics only. Reuse the bounded page cache, retaining
+  // neither additional session data nor a separate activity log.
+  recentHostHistory(device: string): Record<string, number> | undefined {
+    if (process.env.DEVICE_GATEWAY_WINDOWS_LINK !== '1') return;
+    const counts: Record<string, number> = {};
+    const cutoff = Date.now() - 60_000;
+    for (const snapshot of this.historyPages.values()) {
+      if (snapshot.until < cutoff || snapshot.hostReader !== device) continue;
+      for (const row of snapshot.page.items as Json[]) {
+        if (typeof row.engine === 'string' && ['codex','claude','codex-desktop','claude-desktop'].includes(row.engine))
+          counts[row.engine] = (counts[row.engine] ?? 0) + 1;
+      }
+    }
+    return Object.keys(counts).length ? counts : undefined;
+  }
+
   private readonly flights = new Set<string>();
   private namespaceCache: string | undefined;
   /** Resolved storeId → connectionId routing table; rebuilt opportunistically. */
@@ -1385,6 +1401,7 @@ export class LocalTaskAccess {
       }
       const binding = await this.connectionForStore(backend);
       let managedProject: string | undefined;
+      let windowsHostPage = false;
       if (binding.connectionId.startsWith('managed-') &&
           grants.some(scope => scope.engineId === 'codex' || scope.engineId === 'claude')) {
         const matches = grants.filter(scope => (engine === null || scope.engineId === engine) &&
@@ -1392,7 +1409,16 @@ export class LocalTaskAccess {
         if (matches.length !== 1) fail('DEVICE_SCOPE_DENIED', 403);
         engine = matches[0]!.engineId;
         params.set('engine', engine);
-        managedProject = matches[0]!.projectId;
+        const scope = matches[0]!;
+        // A default transport serves both the PC list and the phone workspace.
+        // Explicit project reads always remain scoped.
+        if (params.has('projectId') && params.get('projectId') !== scope.projectId)
+          fail('DEVICE_SCOPE_DENIED', 403);
+        windowsHostPage = process.env.DEVICE_GATEWAY_WINDOWS_LINK === '1' && historyPage &&
+          !params.has('projectId') && !!d.ownerPhone && !!d.actions?.includes('OBSERVE') &&
+          this.historyGroup(d.id, engine, scope.projectId)?.group.group === 'system-default' &&
+          workspaceAllowed(d.id, backend, scope.projectId, engine);
+        if (!windowsHostPage) managedProject = scope.projectId;
       }
       if (!desktop && historyTranscript && params.get('continuation') === '1' && engine) {
         params.delete('continuation');
@@ -1407,7 +1433,8 @@ export class LocalTaskAccess {
       // restricting ordinary CLI history reads to the registered project.
       if (managedProject) {
         params.set('projectId', managedProject);
-        if (historyPage && !params.has('limit')) params.set('limit', '100');
+        // Link workers default to 40 and reject limits above 50.
+        if (!desktop && historyPage && !params.has('limit')) params.set('limit', '100');
       }
       const project = params.get('projectId');
       const sessionRoute = params.get('sessionRoute');
@@ -1485,6 +1512,9 @@ export class LocalTaskAccess {
       if (Array.isArray(history.items)) {
         const visible = history.items.filter(row => {
           if (!isRecord(row)) return false;
+          // Keep phone-only rows and reserved directories out of the PC list.
+          if (windowsHostPage && (row.source === 'phone' ||
+              typeof row.cwd === 'string' && /(?:^|[\\/])XAGT[\\/]Sessions-[a-f0-9]{20}(?:[\\/]|$)/i.test(row.cwd))) return false;
           const origin = row.historyOrigin;
           delete row.historyOrigin;
           delete row.historyTurn;
@@ -1547,7 +1577,8 @@ export class LocalTaskAccess {
       const page = { ...history, backendStoreId: backend };
       if (pageKey && Array.isArray(history.items) && Buffer.byteLength(JSON.stringify(page)) <= 256_000) {
         if (this.historyPages.size >= 64) this.historyPages.delete(this.historyPages.keys().next().value!);
-        this.historyPages.set(pageKey,{until:Date.now()+1500,page:structuredClone(page)});
+        const hostReader = !project && !params.has('q') && !params.has('cursor') ? d.id : undefined;
+        this.historyPages.set(pageKey,{until:Date.now()+1500,page:structuredClone(page),hostReader});
       }
       return { status: 200, body: page };
     }

@@ -731,8 +731,12 @@ export async function handleOwnerRoute(
     }
     if (method === 'GET' && path === `${ROOT}/devices`) {
       const rows = await ctx.auth.devices();
-      return { status: 200, body: rows.map(row => typeof row.deviceGrantId === 'string' && ctx.botTasks?.selectsWorkspaces(row.deviceGrantId)
-        ? { ...row, botWorkspaceSelection: true } : row) };
+      return { status: 200, body: rows.map(row => {
+        if (typeof row.deviceGrantId !== 'string') return row;
+        const recentHostHistory = ctx.localTasks?.recentHostHistory?.(row.deviceGrantId);
+        return { ...row, ...(recentHostHistory && { recentHostHistory }),
+          ...(ctx.botTasks?.selectsWorkspaces(row.deviceGrantId) && { botWorkspaceSelection: true }) };
+      }) };
     }
 
     if (parts.length === 7 && parts[4] === 'pairing-requests' && parts[6] === 'decisions' && method === 'POST') {
