@@ -1108,8 +1108,8 @@ describe('LocalTaskAccess session history', () => {
     expect((out.body as Record<string, unknown>).backendStoreId).toBe(STORE);
   });
 
-  it('uses only a live same-Agent grant when a Windows source was retired', async () => {
-    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+  it.each(['DEVICE_GATEWAY_WINDOWS_LINK', 'DEVICE_GATEWAY_LINK_HOST'])('uses only a live same-Agent grant after source retirement (%s)', async flag => {
+    vi.stubEnv(flag, '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const { access, devices } = harness(undefined, 'managed-claude-test');
     const device = devices.get('dev1')!;
@@ -1125,7 +1125,7 @@ describe('LocalTaskAccess session history', () => {
   });
 
   it.each(['phone', 'bot'])('rechecks %s permissions after the final Worker identity probe', async actor => {
-    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    vi.stubEnv('DEVICE_GATEWAY_LINK_HOST', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const {access, devices, transport} = harness();
     const device = devices.get('dev1')!;

@@ -1,3 +1,4 @@
+import { linkHost } from './link-host.js';
 import { taskFileBinding } from './sage-link-files.js';
 /**
  * Standalone entry: `node dist/device-gateway.mjs`.
@@ -1542,10 +1543,10 @@ export async function main(): Promise<void> {
   // view, and the mDNS alternates honest so late Tailscale setups still
   // reach already-paired phones.
   let currentAlternates = [...(opts.alternateOrigins ?? [])];
-  const refreshAlternates = setInterval(() => {
+  const refreshNetwork = (force = false): void => {
     try {
       const origins = alternateOriginList(boundPort);
-      if (origins.join('|') === currentAlternates.join('|')) return;
+      if (!force && origins.join('|') === currentAlternates.join('|')) return;
       currentAlternates = origins;
       built.devices.setAlternateOrigins(origins);
       built.memberRelay?.originsChanged();
@@ -1557,7 +1558,12 @@ export async function main(): Promise<void> {
         txt: { alts: altsTxt(origins) ?? '' },
       });
     } catch { /* interface flap mid-scan — retry next round */ }
-  }, process.env.DEVICE_GATEWAY_WINDOWS_LINK === '1' ? 5_000 : 30_000);
+  };
+  const networkEvent = (message: unknown): void => {
+    if (message === 'link-network-changed') refreshNetwork(true);
+  };
+  if (linkHost() && process.connected) process.on('message', networkEvent);
+  const refreshAlternates = setInterval(() => refreshNetwork(), linkHost() ? 5_000 : 30_000);
   refreshAlternates.unref();
 
   let shuttingDown = false;
@@ -1567,6 +1573,7 @@ export async function main(): Promise<void> {
     console.log(JSON.stringify({ listener: 'device-gateway', signal, action: 'shutdown' }));
     if (scanTimer !== undefined) clearTimeout(scanTimer);
     clearInterval(refreshAlternates);
+    process.off('message', networkEvent);
     if (handoffProgress) clearInterval(handoffProgress);
     built.cloudLaunch?.stop();
     built.ctx.localSchedules?.stop();

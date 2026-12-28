@@ -3,9 +3,9 @@ import dgram from 'node:dgram';
 import os from 'node:os';
 import { startMdns } from '../src/mdns';
 
-it('discovers the first LAN after an offline Windows start and drops stale memberships', () => {
+it.each(['DEVICE_GATEWAY_WINDOWS_LINK', 'DEVICE_GATEWAY_LINK_HOST'])('discovers the first LAN after offline start and drops stale memberships (%s)', flag => {
   vi.useFakeTimers();
-  vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+  vi.stubEnv(flag, '1');
   try {
     let ip = '';
     const socket = {
