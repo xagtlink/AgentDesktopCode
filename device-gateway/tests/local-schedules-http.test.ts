@@ -243,6 +243,13 @@ it('enforces explicit per-phone schedule grants through native dispatch and rece
     const secondGrant = (access.body as unknown as Json[]).find(row => row.deviceGrantId === second.id)!;
     const control = { expectedGrantRevision: secondGrant.grantRevision, engineId: target.engineId, enabled: false };
     expect((await ownerCall('PUT', `/devices/${second.id}/agent-control`, control)).status).toBe(200);
+    const state = '/host?controlEngine=' + target.engineId;
+    expect((await phoneCall('GET', state, second.token)).body).toEqual({
+      schemaVersion: 'personal-engine-control/1', deviceGrantId: second.id, engineId: target.engineId, blocked: true,
+    });
+    expect((await phoneCall('GET', state, first.token)).body.blocked).toBe(false);
+    expect((await phoneCall('GET', '/host?controlEngine=unknown', second.token)).status).toBe(403);
+    expect((await phoneCall('GET', state + '&controlEngine=x', second.token)).status).toBe(400);
     const preflightPath = '/local-tasks/' + target.backendStoreId + '/task-preflights';
     const choice = { projectId: target.projectId, engineId: target.engineId };
     expect((await phoneCall('POST', preflightPath, second.token, choice)).status).toBe(403);
@@ -251,6 +258,7 @@ it('enforces explicit per-phone schedule grants through native dispatch and rece
     expect((await ownerCall('GET', grantPath(second))).body).toMatchObject({ followWorkspaces: true, launchScopes: [] });
     const reenable = { ...control, enabled: true, expectedGrantRevision: String(Number(control.expectedGrantRevision) + 1) };
     expect((await ownerCall('PUT', `/devices/${second.id}/agent-control`, reenable)).status).toBe(200);
+    expect((await phoneCall('GET', state, second.token)).body.blocked).toBe(false);
     expect((await phoneCall('GET', '/host', second.token)).body.localScheduleTargets).toEqual([target]);
     expect((await putGrant(second, 2, [])).status).toBe(200);
     expect((await phoneCall('GET', '/host', second.token)).body.localScheduleTargets).toEqual([]);
