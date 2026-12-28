@@ -268,6 +268,30 @@ for (const [name, read] of [['Codex', codex], ['Claude', claude]]) {
     errors.push(name + ' 的本地会话索引暂不可读');
   }
 }
+// Windows Grok Build stores a small metadata file per desktop session.
+// The desktop's local index is independent of phone registration and ACP.
+if (!transcript) {
+  const root = join(homedir(), '.grok', 'agent-host-daemon', 'sessions');
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !uuid.test(entry.name)) continue;
+      const file = join(root, entry.name, 'meta.json');
+      try {
+        if (statSync(file).size > 1024 * 1024) continue;
+        const row = readJson(file);
+        if (row.schemaVersion !== 1 || row.sessionId !== entry.name || row.isArchived) continue;
+        source('grok', file);
+        if (inspectingAccess) break;
+        const paths = strings(row.workspacePaths);
+        const keys = paths.map(path => workspace('grok', path));
+        add('grok', row.sessionId, keys[0] ?? null, row.title, row.updatedAtMs ?? row.createdAtMs, paths[0]);
+      } catch { unreadable.add('grok'); }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') unreadable.add('grok');
+  }
+  if (unreadable.has('grok')) errors.push('Grok Build 部分本地会话索引暂不可读');
+}
 for (const engine of ['opencode', 'devin']) {
   if (transcript && transcript.engine !== engine) continue;
   // Use the same vendor store reader as the packaged Worker.

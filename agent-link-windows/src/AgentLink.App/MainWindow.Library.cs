@@ -58,12 +58,14 @@ public partial class MainWindow
 
     private void RenderSessions(string? focusFilter = null)
     {
-        var workspaces = catalog.Current.Workspaces.ToDictionary(workspace => workspace.Key, StringComparer.Ordinal);
+        var workspaces = catalog.Current.WorkspacesFor(engine).ToDictionary(workspace => workspace.Key, StringComparer.Ordinal);
         NativeWorkspace? Workspace(NativeSession session) => workspaces.GetValueOrDefault(session.WorkspaceKey ?? "");
         var terms = SearchText.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var searching = terms.Length > 0;
         var selectedWorkspace = workspaceFilter is null ? null
             : workspaces.Values.FirstOrDefault(space => SameWorkspace(space.Directory, workspaceFilter));
+        if (selectedWorkspace == null && workspaceFilter is not (null or IndependentWorkspace or PinnedWorkspace))
+            workspaceFilter = null;
         var pins = workspaceFilter == PinnedWorkspace ? library.Pins.ToHashSet(StringComparer.Ordinal) : null;
         var sessions = catalog.Current.Sessions.Where(row =>
         {
@@ -436,7 +438,7 @@ public partial class MainWindow
         var pins = library.Pins.ToHashSet(StringComparer.Ordinal);
         var pinned = catalog.Current.Sessions.Where(session => pins.Contains(Identity(session))).ToArray();
         var favorites = library.Favorites.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var favorite = catalog.Current.Workspaces.Where(space => favorites.Contains(space.Directory))
+        var favorite = catalog.Current.WorkspacesFor(engine).Where(space => favorites.Contains(space.Directory))
             .DistinctBy(space => space.Directory, StringComparer.OrdinalIgnoreCase).ToArray();
         if (pinned.Length == 0 && favorite.Length == 0) return;
         menu.Items.Add(new Separator());
@@ -456,7 +458,7 @@ public partial class MainWindow
                 var item = AddMenuItem(entries, workspace.Name, () =>
                 {
                     SearchText.Clear();
-                    ApplyLibraryFilter(null, workspace.Directory);
+                    ApplyLibraryFilter(engine, workspace.Directory);
                 }, icon: FolderIcon());
                 item.ToolTip = workspace.Directory;
             }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,7 +20,7 @@ test('Agent access reports the first readable client configuration and keeps its
     const read = () => {
       const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
       const result = spawnSync(process.execPath, [script, '--agent-access'], { encoding: 'utf8',
-        env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root } });
+        env: { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root } });
       assert.equal(result.status, 0, result.stderr);
       assert.ok(!result.stdout.includes('private-test-value'));
       return JSON.parse(result.stdout).sources;
@@ -73,7 +73,7 @@ test('Claude CLI file timestamps serialize as integral milliseconds across a mix
     const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
     const child = spawnSync(process.execPath, [script], {
       encoding: 'utf8',
-      env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root },
+      env: { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root },
     });
     assert.equal(child.status, 0, child.stderr);
     const catalog = JSON.parse(child.stdout);
@@ -126,7 +126,7 @@ test('catalog keeps project paths and Agent sources distinct and hides generated
     const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
     const child = spawnSync(process.execPath, [script], {
       encoding: 'utf8',
-      env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root },
+      env: { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, APPDATA: root, LOCALAPPDATA: root },
     });
     assert.equal(child.status, 0, child.stderr);
     const catalog = JSON.parse(child.stdout);
@@ -148,4 +148,30 @@ test('catalog keeps project paths and Agent sources distinct and hides generated
     unlinkSync(databasePath);
     rmdirSync(root);
   }
+});
+
+test('Grok desktop metadata keeps local and independent sessions separate and skips archived entries', () => {
+  const root = mkdtempSync(join(tmpdir(), 'link-grok-library-'));
+  try {
+    const ids = [1, 2, 3, 4].map(i => '12345678-1234-1234-1234-123456789ab' + i);
+    for (const [i, id] of ids.entries()) {
+      const folder = join(root, '.grok', 'agent-host-daemon', 'sessions', id);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'meta.json'), JSON.stringify({
+        schemaVersion: 1, sessionId: i === 3 ? ids[0] : id, updatedAtMs: 100 - i,
+        title: 'Local project', workspacePaths: i === 1 ? undefined : [root], isArchived: i === 2,
+      }));
+    }
+    const script = fileURLToPath(new URL('../src/AgentLink.App/NativeSessions.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [script], { encoding: 'utf8',
+      env: { ...process.env, USERPROFILE: root, HOME: root, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root,
+        APPDATA: root, LOCALAPPDATA: root } });
+    assert.equal(result.status, 0, result.stderr);
+    const catalog = JSON.parse(result.stdout);
+    assert.deepEqual(catalog.sessions.map(row => row.id), ids.slice(0, 2));
+    assert.equal(catalog.workspaces.length, 1);
+    assert.equal(catalog.workspaces[0].engine, 'grok');
+    assert.equal(catalog.sessions[0].workspaceKey, catalog.workspaces[0].key);
+    assert.equal(catalog.sessions[1].workspaceKey, null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
