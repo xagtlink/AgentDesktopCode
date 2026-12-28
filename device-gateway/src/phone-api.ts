@@ -690,6 +690,16 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   }
 
   if (path === '/personal/v1/host' && method === 'GET') {
+    // A foreground session only needs its own engine switch. Unblocked
+    // does not authorize a launch or replace a fresh continuation route.
+    if (req.rawQuery?.startsWith('controlEngine=')) {
+      const engineId = boundedQuery(req, ['controlEngine']).get('controlEngine') ?? '';
+      if (!/^[a-zA-Z0-9._-]{1,128}$/.test(engineId)) fail('INVALID_REQUEST', 400);
+      if (!actions.has('OBSERVE') || !device.launchScopes?.some(s => s.engineId === engineId))
+        fail('DEVICE_SCOPE_DENIED', 403);
+      return { status: 200, body: { schemaVersion: 'personal-engine-control/1',
+        deviceGrantId: device.id, engineId, blocked: !allowsEngineControl(device, engineId) } };
+    }
     const view = await ctx.auth.host(device, ctx.config.bootId);
     view.platform = process.platform;
     if (req.relayIngress && ctx.memberRelay && req.rawQuery?.startsWith('measureRelay=')) {
