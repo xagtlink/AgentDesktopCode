@@ -169,6 +169,9 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
 
   const joined = new Set<string>();
   let bound = false;
+  let stopped = false;
+  let generation = 0;
+  const bursts: NodeJS.Timeout[] = [];
   function reconcile(): void {
     if (!bound) return;
     const active = new Set(lanInterfaces());
@@ -181,9 +184,9 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
     }
   }
   socket.bind(MDNS_PORT, () => {
+    if (stopped) return;
     bound = true;
     try {
-      reconcile();
       // Pin multicast egress to the LAN IP: the route table can send
       // 224.0.0.251 into a proxy TUN under covering routes.
       socket.setMulticastTTL(255);
@@ -192,8 +195,7 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
     }
     // Initial burst so already-listening phones see us immediately.
     burst();
-    setTimeout(burst, 1_000).unref();
-    setTimeout(burst, 2_500).unref();
+    for (const delay of [1_000, 2_500]) bursts.push(setTimeout(burst, delay).unref());
     log('mdns.advertising', { instance, port: advert.port, address: pinned ?? 'per-interface' });
   });
 
@@ -207,9 +209,13 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
   // synchronous setsockopt, but Node defers sendto to the libuv queue — a
   // tight loop would race every datagram out on the LAST-set interface.
   const sendAll = (): void => {
+    if (!bound) return;
+    const network = generation;
     const ifaces = lanInterfaces();
     let i = 0;
     const step = (): void => {
+      // A pending send may finish after a network change or shutdown.
+      if (!bound || generation !== network) return;
       const addr = ifaces[i++];
       if (addr === undefined) return;
       try {
@@ -219,21 +225,27 @@ export const startMdns = (advert: MdnsAdvert): MdnsHandle => {
     };
     step();
   };
-  const burst = (): void => sendAll();
+  const burst = (): void => {
+    if (!bound) return;
+    try { reconcile(); sendAll(); } catch { /* retry after an interface change */ }
+  };
 
-  const announce = setInterval(() => {
-    try { reconcile(); sendAll(); } catch { /* socket closed */ }
-  }, ANNOUNCE_EVERY_MS);
+  const announce = setInterval(burst, ANNOUNCE_EVERY_MS);
   announce.unref();
 
   return {
     update: (fields) => {
-      if (fields.address !== undefined) pinned = fields.address;
+      if (stopped) return;
+      generation++;
+      if (fields.address !== undefined) pinned = pickAddress(fields.address);
       if (fields.txt !== undefined) txtFields = { ...txtFields, ...fields.txt };
-      try { reconcile(); burst(); } catch { /* socket closed */ }
+      burst();
     },
     stop: () => {
+      if (stopped) return;
+      stopped = true;
       bound = false;
+      for (const timer of bursts) clearTimeout(timer);
       clearInterval(announce);
       try { socket.close(); } catch { /* already closed */ }
     },

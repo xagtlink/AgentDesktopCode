@@ -387,8 +387,10 @@ export class LocalTaskAccess {
     key?: string,
     deadlineMillis?: number,
     recheckDeadline?: () => number,
+    beforeDispatch?: () => Promise<void>,
   ): Promise<RawResult> {
     const conn: ConnectionRowLite = await this.connectionForStore(expectedStore, deadlineMillis);
+    if (beforeDispatch) await beforeDispatch();
     deadlineMillis = recheckDeadline?.() ?? deadlineMillis;
     const result = await this.transport.raw(conn.connectionId, method, tail, body, key, expectedStore, deadlineMillis);
     if (await this.transport.identity(conn.connectionId, deadlineMillis) !== expectedStore) {
@@ -1360,6 +1362,26 @@ export class LocalTaskAccess {
       }
       const params = new URLSearchParams(query ?? '');
       let engine = params.get('engine');
+      // Resolve a PC transcript on the phone's live transports before probing
+      // a possibly retired store. A read-only client pages without a route.
+      const windows = windowsPhoneChat();
+      if (windows && historyTranscript && engine) {
+        const resolve = params.get('continuation') === '1';
+        const plain = !allowsEngineControl(d, engine) &&
+          [...params.keys()].every(name => ['engine', 'projectId', 'before', 'limit'].includes(name));
+        if (resolve || plain) {
+          if (!d.actions?.includes('OBSERVE') || !grants.some(s => s.engineId === engine &&
+              (!params.has('projectId') || params.get('projectId') === s.projectId))) fail('DEVICE_SCOPE_DENIED', 403);
+          params.delete('continuation');
+          const found = await this.sessionTranscript(d, backend, engine, p[3]!,
+            params.has('projectId') ? grants : d.launchScopes ?? [], params);
+          if (found) {
+            const current = await this.auth.authenticate(token);
+            if (current.id !== d.id || current.revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+            return { status: 200, body: found };
+          }
+        }
+      }
       const binding = await this.connectionForStore(backend);
       let managedProject: string | undefined;
       if (binding.connectionId.startsWith('managed-') &&
@@ -1371,7 +1393,7 @@ export class LocalTaskAccess {
         params.set('engine', engine);
         managedProject = matches[0]!.projectId;
       }
-      if (historyTranscript && params.get('continuation') === '1' && engine) {
+      if (!windows && historyTranscript && params.get('continuation') === '1' && engine) {
         params.delete('continuation');
         const candidates = params.has('projectId') ? grants : d.launchScopes ?? [];
         const found = await this.sessionTranscript(d, backend, engine, p[3]!, candidates, params);
@@ -1392,7 +1414,7 @@ export class LocalTaskAccess {
         const scope = grants.find(s => s.engineId === engine && s.projectId === project);
         if (!scope || this.sessionRoute(d, scope, p[3]!) !== sessionRoute) fail('DEVICE_SCOPE_DENIED', 403);
         params.delete('sessionRoute');
-        if (this.canResumeHost(d, scope, binding.connectionId)) params.set('hostSession', '1');
+        if (this.canResumeHost(d, scope, binding.connectionId) || this.readOnlyHost(d, scope)) params.set('hostSession', '1');
       }
       if (historyTranscript && engine === null) fail('INVALID_REQUEST', 400);
       if (project !== null && !(d.launchScopes ?? []).some(scope =>
@@ -2415,6 +2437,12 @@ export class LocalTaskAccess {
       workspaceAllowed(device.id, backendStoreId, projectId, engineId);
   }
 
+  private readOnlyHost(device: Device, scope: LaunchScope): boolean {
+    return windowsPhoneChat() && !!device.actions?.includes('OBSERVE') &&
+      !allowsEngineControl(device, scope.engineId) &&
+      workspaceAllowed(device.id, scope.backendStoreId, scope.projectId, scope.engineId);
+  }
+
   private async sessionTranscript(device: Device, origin: string, engine: string, session: string,
                                   scopes: LaunchScope[], params: URLSearchParams): Promise<Json | undefined> {
     if (!['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok'].includes(engine) && !engine.startsWith('acp-')) return;
@@ -2432,35 +2460,40 @@ export class LocalTaskAccess {
       try {
         binding = await this.connectionForStore(backendStoreId);
       } catch (error) {
-        if (unavailable(error)) continue;
+        // A missing registration is only skippable before selecting a
+        // worker. A changed identity after a read is a binding failure.
+        if (unavailable(error) || windowsPhoneChat() && error instanceof GatewayError &&
+            error.code === 'LOCAL_SOURCE_IDENTITY_CHANGED') continue;
         throw error;
       }
       const resume = this.canResumeHost(device, scope, binding.connectionId);
       // A disabled phone may still read its scoped transcript. Never mint
       // a continuation for it or modify shared Bot or task permissions.
-      if (!resume && !(windowsPhoneChat() && device.actions?.includes('OBSERVE') &&
-          !allowsEngineControl(device, engine) && workspaceAllowed(device.id, backendStoreId, projectId, engine))) continue;
+      if (!resume && !this.readOnlyHost(device, scope)) continue;
       query.set('hostSession', '1');
       if (engine === 'codex-desktop') query.set('display', 'control');
       const read = () => this.source(backendStoreId, 'GET', '/history/sessions/' + session + '?' + query);
       let reply: RawResult;
-      try { reply = await read(); }
-      catch (error) {
+      try {
+        reply = await read();
+        if (query.has('display') && isRecord(reply.data) &&
+            (reply.data.code === 'DESKTOP_TIMELINE_TOO_LARGE' || reply.data.code === 'INVALID_REQUEST')) {
+          query.delete('display');
+          reply = await read();
+        }
+      } catch (error) {
         if (unavailable(error)) continue;
         throw error;
       }
-      if (query.has('display') && isRecord(reply.data) &&
-          (reply.data.code === 'DESKTOP_TIMELINE_TOO_LARGE' || reply.data.code === 'INVALID_REQUEST')) {
-        query.delete('display');
-        reply = await read();
-      }
+      if (windowsPhoneChat() && reply.status === 503) continue;
       if (reply.status === 404 || reply.status === 403 || reply.status === 400) continue;
       const page = this.ok(reply);
       if (page.schemaVersion !== 'worker-vendor-transcript/1' || page.engine !== engine ||
           page.sessionId !== session || page.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
+      // Only the gateway can bind a phone turn or mint a continuation.
+      const { continuation: _route, sessionTurn: _turn, historyTurn: _history, ...transcript } = page;
       if (windowsPhoneChat()) {
-        readable ??= {...page, backendStoreId: origin};
-        delete readable.continuation;
+        readable ??= {...transcript, backendStoreId: origin};
         if (!resume) return readable;
       }
       let preflight: RawResult;
@@ -2477,7 +2510,7 @@ export class LocalTaskAccess {
       }
       const info = this.ok(preflight);
       if (info.engineId !== engine || info.projectId !== projectId) fail('LOCAL_BINDING_MISMATCH', 409);
-      return {...page, backendStoreId: origin, continuation: {
+      return {...transcript, backendStoreId: origin, continuation: {
         backendStoreId, projectId, profileId: info.profileId, engineVersion: text(info, 'engineVersion'),
         optionsRevision: text(info, 'optionsRevision'), route: this.sessionRoute(device, scope, session),
       }};
@@ -2640,8 +2673,16 @@ export class LocalTaskAccess {
     if (typeof instruction !== 'string'
         || Buffer.byteLength(instruction, 'utf8') > 16384) fail('INVALID_INSTRUCTION', 400);
     text(parsed, 'optionsRevision');
-    let device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
-    if (parsed.accessMode === 'phone' && !(device.actions ?? []).includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+    const authorize = async () => {
+      const live = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+      if (botMcp && (!live.actions?.includes('OBSERVE') || !live.actions.includes('INTERACT')))
+        fail('DEVICE_SCOPE_DENIED', 403);
+      if (parsed.accessMode === 'phone' && !live.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(live, parsed.adoptEngine))
+        fail('DEVICE_SCOPE_DENIED', 403);
+      return live;
+    };
+    let device = await authorize();
     if (parsed.additionalWorkspaces!==undefined) {
       if (hostSession) fail('INVALID_REQUEST',400);
       parsed.additionalWorkspaces=await this.validateDirectories(token,{backendStoreId:backend,projectId:project,engineId:engine},parsed.additionalWorkspaces,parsed.cwd);
@@ -2651,7 +2692,6 @@ export class LocalTaskAccess {
       if (info.projectId!==project || info.engineId!==engine || parsed.cwd!==info.workspaceRoot)
         fail('DEVICE_SCOPE_DENIED',403);
     }
-    if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(device, parsed.adoptEngine)) fail('DEVICE_SCOPE_DENIED', 403);
     if (hostSession) parsed.hostSession = true;
     const fingerprint = LocalTaskAccess.digest({ ...parsed, ...(attachment ? { linkFile: attachment } : {}),
       ...(botMcp ? { bot: hash(String(botMcp.token)) } : {}) });
@@ -2698,7 +2738,7 @@ export class LocalTaskAccess {
 
     // Java synchronized(auth): re-authorize + find-or-create + DISPATCHED + flight.
     // Awaits happen before the transaction; the section below is synchronous.
-    device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+    device = await authorize();
     const sourceKey = await this.sourceKey(device.id, key!);
     const previous = this.find(LAUNCH, device.id, key!);
     let branchContext: string | undefined;
@@ -2715,7 +2755,7 @@ export class LocalTaskAccess {
       } catch (error) {
         if (!(error instanceof GatewayError) || error.code !== 'LINK_FILE_ATTACHMENT_UNAVAILABLE') throw error;
       }
-      device = await authorizeBotLaunch(this.auth, token, backend, project, engine);
+      device = await authorize();
     }
     const [request, recover] = this.store.transaction((): [DeviceRequest, boolean] => {
       let record = this.find(LAUNCH, device.id, key!);
@@ -2765,13 +2805,29 @@ export class LocalTaskAccess {
       return [record, recovering];
     });
     if (recover) return this.recoverLaunch(token, backend, key!);
+    // The identity probe below can overlap a switch or Bot permission
+    // change. A locally denied request was never sent to the Worker.
+    let denied = false;
+    const guard = async () => {
+      denied = true;
+      const current = await authorize();
+      if (current.id !== request.deviceId || current.revision !== request.grantRevision)
+        fail('GRANT_REVISION_CONFLICT', 409);
+      denied = false;
+    };
     try {
       const deadline = this.launchDeadline?.();
       const reply = await this.source(backend, 'POST', branchContext ? '/branch-tasks' : '/tasks',
         branchContext ? { ...request.wire, branchContext } : request.wire, request.sourceKey,
-        deadline, this.launchDeadline);
+        deadline, this.launchDeadline, windowsPhoneChat() || botMcp ? guard : undefined);
       await this.acceptLaunch(request, reply);
     } catch (error) {
+      if (denied) {
+        request.state = 'REJECTED';
+        request.code = error instanceof GatewayError ? error.code : 'DEVICE_SCOPE_DENIED';
+        this.save(LAUNCH, request);
+        throw error;
+      }
       if (isIo(error)) {
         request.state = 'UNKNOWN';
         request.code = 'LOCAL_REPLY_UNCONFIRMED';
@@ -3243,6 +3299,13 @@ export class LocalTaskAccess {
     });
     if (recover) return this.recoverInput(token, backend, task, key!, peer);
 
+    let denied = false;
+    const guard = async () => {
+      denied = true;
+      const current = await this.authorizeTurn(token, peer, backend, task, action);
+      if (current.id !== r.deviceId || current.revision !== r.grantRevision) fail('GRANT_REVISION_CONFLICT', 409);
+      denied = false;
+    };
     const tail = `/tasks/${task}${stop ? '/commands' : auxiliary ? '/auxiliary-sessions' : question ? '/questions' : response ? `/input-requests/${p[4]}/responses` : '/messages'}`;
     try {
       const deadline = this.launchDeadline?.();
@@ -3250,7 +3313,7 @@ export class LocalTaskAccess {
         if (this.controllerHandlesInput!(backend, task, p[4]!)) fail('REVIEW_OWNER_CHANGED', 409);
         return this.launchDeadline?.() ?? Date.now() + 15_000;
       } : this.launchDeadline;
-      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, recheck);
+      const reply = await this.source(backend, 'POST', tail, r.wire, r.sourceKey, deadline, recheck, windowsPhoneChat() ? guard : undefined);
       r.result = reply.data;
       r.state = reply.status >= 200 && reply.status < 300 ? 'OBSERVED'
         : REJECTED.has(reply.status) ? 'REJECTED' : 'UNKNOWN';
@@ -3259,6 +3322,11 @@ export class LocalTaskAccess {
           ? reply.data.code : 'LOCAL_REPLY_UNCONFIRMED';
       }
     } catch (error) {
+      if (denied) {
+        r.state = 'REJECTED';
+        r.code = error instanceof GatewayError ? error.code : 'DEVICE_SCOPE_DENIED';
+        throw error;
+      }
       if (isIo(error)) {
         r.state = 'UNKNOWN';
         r.code = 'LOCAL_REPLY_UNCONFIRMED';

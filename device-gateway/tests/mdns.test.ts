@@ -27,6 +27,11 @@ it('discovers the first LAN after an offline Windows start and drops stale membe
     service.update({});
     expect(socket.dropMembership).toHaveBeenCalledWith('224.0.0.251', '192.168.1.5');
     expect(socket.setMulticastInterface).toHaveBeenLastCalledWith(ip);
+    const sends = socket.send.mock.calls.length;
+    service.stop();
+    service.update({});
+    vi.advanceTimersByTime(65_000);
+    expect(socket.send).toHaveBeenCalledTimes(sends);
     service.stop();
     expect(socket.close).toHaveBeenCalledOnce();
   } finally {

@@ -230,6 +230,13 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     const duplicate = await bots.create('phone', { ...first });
     expect(duplicate.state).toBe('CREATING');
     expect((await bots.list('phone')).items).toEqual([duplicate]);
+    try {
+      owner.actions = ['OBSERVE', 'LAUNCH'];
+      expect(() => bots.rename('phone', duplicate.botId, { title: 'changed' })).toThrow();
+      await expect(bots.setReviewer('phone', duplicate.botId, {owner: 'controller', expectedRevision: 0}))
+        .rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+      expect((await bots.list('phone')).items).toEqual([duplicate]);
+    } finally { owner.actions = saved; }
     unblockLaunch!();
     pauseLaunch = undefined;
     const a = await creating;
@@ -244,6 +251,13 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
     expect(count).toBe(2);
     expect((await bots.list('phone')).items).toHaveLength(2);
     expect((await bots.list('other')).items).toEqual([]);
+    owner.engineControlBlocks = [{engineId: 'claude', backendStoreIds: ['claude-store']}];
+    try {
+      const visible = await bots.references('phone', a.botId);
+      expect(visible.items).toEqual([]);
+      expect(visible.agents.some(item => item.engineId === 'claude')).toBe(false);
+      expect((await rpc('sessions', {})).items).toEqual([]);
+    } finally { owner.engineControlBlocks = []; }
     const controller = () => bots.sessionInfo('phone', 'codex-store', a.taskId!, facts.get(a.taskId!)!);
     expect(controller()).toEqual({ name: identity.name, title: a.title, role: 'controller',
       controllerEngine: 'codex', reviewOwner: 'phone', referenceCount: 1, delegationCount: 0,

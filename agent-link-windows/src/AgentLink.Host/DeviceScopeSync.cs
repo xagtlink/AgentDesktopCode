@@ -15,7 +15,9 @@ internal static class DeviceScopeSync
 
         foreach (var device in devices.OfType<JsonObject>())
         {
-            if (Text(device, "state") != "ACTIVE" || Text(device, "deviceGrantId") is not { } id ||
+            // Bot workspace grants have their own owner decision and must
+            // never be replaced by the automatic phone catalog.
+            if (!IsPhone(device) || Text(device, "deviceGrantId") is not { } id ||
                 Text(device, "grantRevision") is not { } revision || device["resources"] is not JsonArray resources ||
                 device["actions"] is not JsonArray currentActions) continue;
             var existing = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
@@ -36,6 +38,10 @@ internal static class DeviceScopeSync
             });
         }
     }
+
+    internal static bool IsPhone(JsonObject device) =>
+        Text(device, "state") == "ACTIVE" && (bool?)device["grantActive"] != false &&
+        (bool?)device["botWorkspaceSelection"] != true;
 
     private static string? Text(JsonObject row, string key) =>
         row[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
