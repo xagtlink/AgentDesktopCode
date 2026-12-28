@@ -110,6 +110,25 @@ try
             if (!child.HasExited) child.Kill();
         }
     }
+    if (OperatingSystem.IsWindows())
+    {
+        // The process handle can signal before Windows releases the last file handle.
+        var releaseDeadline = Stopwatch.StartNew();
+        for (;;)
+        {
+            try
+            {
+                using var probe = File.Open(Path.Combine(state, "activation.lock"), FileMode.Open,
+                    FileAccess.ReadWrite, FileShare.None);
+                break;
+            }
+            catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020) &&
+                releaseDeadline.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                await Task.Delay(30);
+            }
+        }
+    }
     Check(store.Recover()?.Release == next.Target, "fresh recovery resumes the last committed version");
     Check(store.Inspect().Runnable?.Release == next.Target &&
         !Directory.Exists(Path.Combine(state, "versions", "44")), "recovery prunes the interrupted candidate slot");

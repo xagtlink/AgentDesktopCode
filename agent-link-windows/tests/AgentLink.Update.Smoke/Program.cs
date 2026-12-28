@@ -153,7 +153,13 @@ try
         start.ArgumentList.Add(Path.GetFullPath(gateway));
         var env = start.Environment;
         env.Clear();
-        env["PATH"] = "/usr/bin:/bin";
+        if (OperatingSystem.IsWindows())
+        {
+            // Node needs the system directory to initialize its Windows crypto provider.
+            env["SystemRoot"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            env["PATH"] = Environment.SystemDirectory;
+        }
+        else env["PATH"] = "/usr/bin:/bin";
         env["HOME"] = data;
         env["DEVICE_GATEWAY_PROFILE"] = "LOCAL_CLI";
         env["DEVICE_GATEWAY_DATA_DIR"] = data;
