@@ -102,6 +102,37 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+            <Style x:Key="AccessPhoneRow" TargetType="ComboBoxItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Foreground" Value="{DynamicResource LinkText}"/>
+                <Setter Property="Padding" Value="9,6"/>
+                <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                <Setter Property="AutomationProperties.HelpText" Value="{Binding Hint}"/>
+            </Style>
+            <DataTemplate x:Key="AccessPhoneChoice">
+                <DockPanel ToolTip="{Binding Hint}">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" FontSize="12"
+                               VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding ShortId}" FontSize="12" MinWidth="54"
+                                       TextAlignment="Right" Foreground="{DynamicResource LinkSecondary}"
+                                       VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                        <TextBlock x:Name="Model" Text="{Binding Detail}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource LinkSecondary}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+                <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}, FallbackValue={x:Null}}" Value="{x:Null}">
+                        <Setter TargetName="Model" Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Key}" Value="{x:Null}">
+                        <Setter TargetName="Model" Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                </DataTemplate.Triggers>
+            </DataTemplate>
             <Style x:Key="OutlinedLibraryButton" TargetType="Button" BasedOn="{StaticResource PageButton}">
                 <Setter Property="BorderBrush" Value="{DynamicResource LinkLine}"/>
                 <Setter Property="Background" Value="{DynamicResource LinkCard}"/>

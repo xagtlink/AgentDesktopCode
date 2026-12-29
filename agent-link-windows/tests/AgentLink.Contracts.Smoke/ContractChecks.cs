@@ -179,6 +179,19 @@ internal static class ContractChecks
             PhoneCaption.For(null, "iOS · Example i1") != new PhoneCaption("Example i1", "iOS") ||
             PhoneCaption.For(phones[0], "原生 iPhone").Detail == PhoneCaption.For(phones[1], "原生 iPhone").Detail)
             throw new InvalidOperationException("Phone alias, hardware model or fallback mismatch.");
+
+        var duplicate = generic with { DuplicateName = true };
+        var paired = PhoneChoice.For("grant", duplicate, "已配对", android);
+        var other = PhoneChoice.For("member:" + phones[0].Key, phones[0] with { DirectoryName = "iOS · Example i1" }, "未配对");
+        var legacy = PhoneChoice.For("legacy-12345678", null, "已配对", android);
+        if (paired.Key != "grant" || paired.Name != "Test Phone · #" + generic.Key[..6] ||
+            paired.Detail != "Android · Example M42" || paired.Status != "已配对" ||
+            other.Key != "member:" + phones[0].Key || other.Title != "Example i1" || other.Status != "未配对" ||
+            legacy.Title != paired.Title || legacy.ShortId != "#12345678" ||
+            PhoneChoice.For("grant", null, "已配对", android, generic.Key).ShortId != paired.ShortId ||
+            PhoneChoice.For("grant", generic, "已配对", "Control").Detail != "暂无型号" ||
+            PhoneChoice.For("other", phones[1], "待确认").ShortId == other.ShortId)
+            throw new InvalidOperationException("Phone picker lost the model, short ID or selection key.");
     }
 
     private static void MemberLogoutCheck()
