@@ -167,6 +167,18 @@ internal static class ContractChecks
         if (phones.Length != 2 || phones[0].Name == phones[1].Name || phones[0].Key != MemberPhone.KeyFor("a") ||
             phones[0].Key == phones[1].Key || phones[1].Presence != "离线" || phones[1].Platform != "iOS")
             throw new InvalidOperationException("Member phone identity or visibility changed.");
+
+        const string android = "Android · Test Phone · Example M42";
+        var generic = new MemberPhone(MemberPhone.KeyFor("test"), "Android phone", "Android", "在线");
+        if (PhoneCaption.For(generic, android) != new PhoneCaption("Test Phone", "Android · Example M42") ||
+            PhoneCaption.For(generic with { DirectoryName = "工作手机" }, android) != new PhoneCaption("工作手机", "Android · Example M42") ||
+            PhoneCaption.For(generic with { DirectoryName = "Android · New · Example M43" }, android) != new PhoneCaption("New", "Android · Example M43") ||
+            PhoneCaption.For(null, android) != new PhoneCaption("Test Phone", "Android · Example M42") ||
+            PhoneCaption.For(generic, "Control") != new PhoneCaption("Android 手机", "暂无型号") ||
+            PhoneCaption.For(generic, "iOS · Example i1").Detail.Contains("Example") ||
+            PhoneCaption.For(null, "iOS · Example i1") != new PhoneCaption("Example i1", "iOS") ||
+            PhoneCaption.For(phones[0], "原生 iPhone").Detail == PhoneCaption.For(phones[1], "原生 iPhone").Detail)
+            throw new InvalidOperationException("Phone alias, hardware model or fallback mismatch.");
     }
 
     private static void MemberLogoutCheck()

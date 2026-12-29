@@ -242,6 +242,26 @@ public partial class LinkWindow : UserControl
     private static IEnumerable<JsonObject> PairedDevices(JsonArray devices) =>
         devices.OfType<JsonObject>().Where(device => Text(device, "state") != "REVOKED");
 
+    private StackPanel PhoneName(PhoneCaption caption)
+    {
+        var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, ToolTip = caption.Title };
+        panel.Children.Add(new TextBlock
+        {
+            Text = caption.Title, Foreground = (Brush)Resources["LinkText"],
+            FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        if (caption.Detail.Length > 0)
+        {
+            panel.ToolTip += "\n" + caption.Detail;
+            panel.Children.Add(new TextBlock
+            {
+                Text = caption.Detail, Style = (Style)Resources["SecondaryText"],
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0),
+            });
+        }
+        return panel;
+    }
+
     private void ShowDevices(JsonArray devices, bool localSchedules)
     {
         var list = PairedDevices(devices).ToArray();
@@ -331,14 +351,13 @@ public partial class LinkWindow : UserControl
                     StrokeEndLineCap = PenLineCap.Round,
                 },
             };
-            var name = new TextBlock
-            {
-                Text = system ? label : active && directory.Items.FirstOrDefault(p => p.Key == Text(device, "memberPhoneKey")) is { } match
-                    ? $"{match.Name} · {match.Platform} · 已配对" : label + " · " + PhoneDescription(device, null),
-                ToolTip = DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired)
-                    ? $"{label} · 配对于 {paired.ToLocalTime():yyyy-MM-dd HH:mm}" : label, TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+            var match = active && !system
+                ? directory.Items.FirstOrDefault(p => p.Key == Text(device, "memberPhoneKey")) : null;
+            var caption = system ? new PhoneCaption(label, "") : PhoneCaption.For(match, label, PhoneDescription(device, null));
+            var name = PhoneName(caption);
+            var accessibleName = caption.Detail.Length == 0 ? caption.Title : $"{caption.Title} · {caption.Detail}";
+            if (DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired))
+                name.ToolTip += $"\n配对于 {paired.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nameCell = new DockPanel { Margin = new Thickness(0, 0, 8, 0) };
             if (system)
             {
@@ -385,7 +404,7 @@ public partial class LinkWindow : UserControl
                         Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(8, 0, 0, 0),
                         VerticalAlignment = VerticalAlignment.Center,
                     };
-                    AutomationProperties.SetName(workspace, $"{Ui.PhoneDirectories} {label}");
+                    AutomationProperties.SetName(workspace, $"{Ui.PhoneDirectories} {accessibleName}");
                     workspace.Click += (_, _) =>
                     {
                         if (Window.GetWindow(this) is MainWindow main)
@@ -402,7 +421,7 @@ public partial class LinkWindow : UserControl
                         Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(8, 0, 0, 0),
                         VerticalAlignment = VerticalAlignment.Center,
                     };
-                    AutomationProperties.SetName(schedule, $"定时授权 {label}");
+                    AutomationProperties.SetName(schedule, $"定时授权 {accessibleName}");
                     schedule.Click += (_, _) => OpenScheduleGrant(grant, label);
                     Grid.SetColumn(schedule, 4);
                     grid.Children.Add(schedule);
@@ -414,7 +433,7 @@ public partial class LinkWindow : UserControl
                     Background = Brushes.Transparent,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
-                AutomationProperties.SetName(unpair, $"解除配对 {label}");
+                AutomationProperties.SetName(unpair, $"解除配对 {accessibleName}");
                 var confirming = false;
                 var reset = new System.Windows.Threading.DispatcherTimer
                 {
@@ -501,8 +520,7 @@ public partial class LinkWindow : UserControl
                 Style = (Style)Resources["SecondaryText"] };
             DockPanel.SetDock(presence, Dock.Right);
             row.Children.Add(presence);
-            row.Children.Add(new TextBlock { Text = phone.Name + "  ·  " + phone.Platform,
-                TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = phone.Name });
+            row.Children.Add(PhoneName(PhoneCaption.For(phone)));
             DeviceList.Children.Add(new Border { Child = row, BorderThickness = new Thickness(0, 0, 0, 1),
                 BorderBrush = (Brush)Resources["LinkLine"] });
         }
