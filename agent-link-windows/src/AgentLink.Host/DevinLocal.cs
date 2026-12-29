@@ -115,7 +115,7 @@ internal sealed class DevinLocal(string workDir, CancellationToken shutdown, Fun
         }
     }
 
-    private static string? FindExecutable()
+    internal static string? FindExecutable()
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);

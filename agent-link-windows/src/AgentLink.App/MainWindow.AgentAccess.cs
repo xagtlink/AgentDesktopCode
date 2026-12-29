@@ -482,7 +482,7 @@ public partial class MainWindow
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             .DistinctBy(w => w.Path, StringComparer.OrdinalIgnoreCase)
             .OrderBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var supported = client.Id is "codex" or "codex-desktop" or "claude" or "claude-desktop" or "grok" || EngineCatalog.IsAcp(client.Id);
+        var supported = EngineCatalog.IsDelegated(client.Id);
         var duplicates = items.GroupBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
             .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
         foreach (var workspace in items)

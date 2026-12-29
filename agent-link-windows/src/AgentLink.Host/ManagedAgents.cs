@@ -31,7 +31,7 @@ internal sealed class ManagedAgents : IDisposable
     internal static bool IsAcpEngine(string engine) => AcpShape.IsMatch(engine);
 
     internal static bool IsDelegatedEngine(string engine) =>
-        engine is "codex" or "claude" or "codex-desktop" or "claude-desktop" or "grok" || IsAcpEngine(engine);
+        engine is "codex" or "claude" or "codex-desktop" or "claude-desktop" or "grok" or "devin" || IsAcpEngine(engine);
 
     internal sealed record AcpCandidate(string Id, string DisplayName, string ProviderCommand,
         string? ProductId, string? ProviderFingerprint, string? Workspace, JsonObject Raw);
@@ -162,6 +162,7 @@ internal sealed class ManagedAgents : IDisposable
     internal bool IsEngineAvailable(string engine)
     {
         if (!IsDelegatedEngine(engine)) return false;
+        if (engine == "devin" && DevinLocal.FindExecutable() is null) return false;
         if (IsAcpEngine(engine)) return AcpAvailable(engine);
         if (entries.Any(e => e.Enabled && string.Equals(e.Engine, engine, StringComparison.OrdinalIgnoreCase)
             && (e.Executable is not null || e.Engine == "devin" || detectedStores.Contains(e.Engine))))
@@ -712,6 +713,8 @@ internal sealed class ManagedAgents : IDisposable
         launch.Environment["PATHEXT"] = Environment.GetEnvironmentVariable("PATHEXT") ?? "";
         launch.Environment["ComSpec"] = Environment.GetEnvironmentVariable("ComSpec") ?? "";
         launch.Environment["WORKER_LOCAL_TOKEN"] = child.Token;
+        if (entry.Engine == "devin" && DevinLocal.FindExecutable() is { } devin)
+            launch.Environment["XAGT_DEVIN_DESKTOP_BIN"] = devin;
         if (acp is not null)
         {
             launch.Environment["XAGT_ACP_APPROVED_PROJECT"] = entry.Project;

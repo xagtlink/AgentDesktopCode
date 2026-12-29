@@ -68,12 +68,12 @@ describe('per-phone directory delegation',()=>{
     expect(approved('phone',{paths:[path],engines:['codex']})).toBe(true);
     expect(approved('phone',{paths:[path],engines:['claude']})).toBe(false);
   });
-  it('accepts configured ACP engines only under their owner-granted directory',()=>{
-    writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],engines:['acp-example']}]}));
-    expect(approved('phone',{paths:[path],engines:['acp-example']})).toBe(true);
+  it.each(['acp-example','devin'])('accepts %s only under its owner-granted directory',engine=>{
+    writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],engines:[engine]}]}));
+    expect(approved('phone',{paths:[path],engines:[engine]})).toBe(true);
     expect(approved('phone',{paths:[path],engines:['acp-other']})).toBe(false);
-    expect(approved('other',{paths:[path],engines:['acp-example']})).toBe(false);
-    expect(approved('phone',{paths:[join(path,'private')],engines:['acp-example']})).toBe(false);
+    expect(approved('other',{paths:[path],engines:[engine]})).toBe(false);
+    expect(approved('phone',{paths:[join(path,'private')],engines:[engine]})).toBe(false);
   });
   it('resumes only the same directory query under the same policy',async()=>{
     for(let i=0;i<205;i++) mkdirSync(join(path,'unit-'+i));

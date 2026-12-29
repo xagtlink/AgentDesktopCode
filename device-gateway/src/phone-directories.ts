@@ -9,7 +9,7 @@ type Root = {path:string; engines:string[]; exclude:string[]; create:boolean; sy
 const blocked = new Set(['node_modules','build','target','dist','deriveddata','vendor','__pycache__','pods']);
 const deny = ():never => fail('DEVICE_SCOPE_DENIED',403);
 export const delegatedEngine = (engine:unknown):engine is string => typeof engine === 'string' &&
-  (['codex','claude','codex-desktop','claude-desktop','grok'].includes(engine) || /^acp-[a-z0-9][a-z0-9-]{0,60}$/.test(engine));
+  (['codex','claude','codex-desktop','claude-desktop','grok','devin'].includes(engine) || /^acp-[a-z0-9][a-z0-9-]{0,60}$/.test(engine));
 function safeSegment(name:string) {
   return !!name && !name.startsWith('.') && !blocked.has(name.toLowerCase())
     && !/[\\/:*?"<>|\p{Cc}\p{Cf}]/u.test(name) && !/[. ]$/.test(name);

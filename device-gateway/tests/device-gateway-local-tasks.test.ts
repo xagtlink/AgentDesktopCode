@@ -1220,7 +1220,7 @@ describe('LocalTaskAccess session history', () => {
     expect(fx.posts('/local/v1/tasks')[0]?.body).toMatchObject({hostSession: true, adoptSessionId: 'native-2'});
   });
 
-  it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok', 'acp-example'])(
+  it.each(['codex', 'claude', 'codex-desktop', 'claude-desktop', 'grok', 'devin', 'acp-example'])(
     '%s routes messages to the original session, preserves the model and honors revocation', async engineId => {
     const options = engineId.startsWith('codex')
       ? {model: 'gpt-5.6-luna', effort: 'medium'} : {model: engineId === 'grok' ? 'grok-4.7' : 'deepseek-v4.1-flash'};

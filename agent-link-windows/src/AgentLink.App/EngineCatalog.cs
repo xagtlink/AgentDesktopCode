@@ -26,7 +26,7 @@ internal static class EngineCatalog
         engine.StartsWith("acp-", StringComparison.Ordinal) && engine.Length > 4;
 
     internal static bool IsDelegated(string engine) =>
-        engine is "codex" or "claude" or "codex-desktop" or "claude-desktop" or "grok" || IsAcp(engine);
+        engine is "codex" or "claude" or "codex-desktop" or "claude-desktop" or "grok" or "devin" || IsAcp(engine);
 
     internal static bool Shows(string engine) => engine is not ("pi" or "sage-pi");
 
