@@ -1194,12 +1194,31 @@ export class Devices {
     });
   }
 
+  private missingPhoneLabel(d: Device): boolean {
+    return d.memberPaired === true && ['Control', '原生 iPhone', 'Android phone', 'Control Android', 'iPhone', 'Android'].includes(d.label ?? '');
+  }
+
+  // Only backfill a legacy placeholder. The grant, its revision and the
+  // original pairing fingerprint stay unchanged, including on retries.
+  reportPhoneLabel(deviceId: string, label: string): void {
+    if (!/^(Android|iOS) · \S/u.test(label) || label.length > 80 || /[\p{Cc}\p{Cf}]/u.test(label))
+      fail('INVALID_REQUEST', 400);
+    this.store.transaction(() => {
+      const current = this.store.get<Device>('device', deviceId);
+      this.active(current);
+      if (!this.missingPhoneLabel(current)) return;
+      current.label = label;
+      this.putScope('device', deviceId, current);
+    });
+  }
+
   host(d: Device, bootId: string): Json {
     return this.store.transaction(() => {
       const h = this.requireHost();
       const actions = d.actions ?? [];
       return {
         ...this.deviceView(d),
+        ...(this.missingPhoneLabel(d) ? { needsPhoneLabel: true } : {}),
         schemaVersion: 'personal-agent-access/1',
         personalHostId: h.id,
         storeId: this.storeId,

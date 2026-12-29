@@ -1210,3 +1210,18 @@ describe('verified owner phone defaults', () => {
     expect(devices.authenticate(restricted.accessToken as string).actions).toEqual(['OBSERVE']);
   });
 });
+
+it('backfills the member phone label without changing its grant or overwriting an existing name', () => {
+  const poll = secret();
+  devices.memberRequest({ pairingRequestId: 'pr-old', installationId: 'install-1',
+    label: 'Control', pollingSecretHash: hash(poll) }, { actions: ['OBSERVE'], resources: [], launchScopes: [] });
+  const token = String(devices.redeem('pr-old', poll, 'red-old').accessToken);
+  const phone = devices.authenticate(token);
+  expect(devices.host(phone, 'boot').needsPhoneLabel).toBe(true);
+  devices.reportPhoneLabel(phone.id, 'Android · Test phone');
+  devices.reportPhoneLabel(phone.id, 'iOS · Other phone');
+  const updated = devices.authenticate(token);
+  expect(updated.label).toBe('Android · Test phone');
+  expect(updated.revision).toBe(phone.revision);
+  expect(devices.host(updated, 'boot').needsPhoneLabel).toBeUndefined();
+});

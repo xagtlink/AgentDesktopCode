@@ -589,6 +589,13 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // Previously delegated interactive devices retain their existing access.
   // Owner phones do not need an agent, project or task grant for screen use.
   const canUseScreen = actions.has('OBSERVE') && (device.ownerPhone === true || actions.has('INTERACT'));
+  if (path === '/personal/v1/access-sessions/phone-label' && method === 'POST') {
+    if (!ctx.auth.reportPhoneLabel) fail('OPERATION_NOT_ALLOWED', 403);
+    rate(ctx, req);
+    const input = exact(jsonBody(req), 'label');
+    await ctx.auth.reportPhoneLabel(device.id, text(input, 'label'));
+    return { status: 200, body: { deviceGrantId: device.id } };
+  }
   if (path === '/personal/v1/access-sessions/history' && method === 'POST') {
     if (!principal || !ctx.member) fail('OPERATION_NOT_ALLOWED',403);
     rate(ctx,req);
