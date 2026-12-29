@@ -266,6 +266,11 @@ internal static class PhoneWorkspaceCheck
             var ownRoot = Path.Combine(root, "XAGT", a);
             var worker = new ManagedAgent("one", "codex", ownRoot, null, null, false, true, true, null,
                 null, null, null, null, BackendStoreId: "store-a");
+            var devin = worker with { Engine = "devin" };
+            if (!PhoneWorkspaceGroups.DefaultEngines(phone, ownRoot, [devin], true, _ => false, _ => true).SequenceEqual(["devin"]) ||
+                PhoneWorkspaceGroups.DefaultEngines(phone, ownRoot, [devin], true, _ => false, _ => false).Length != 0 ||
+                PhoneWorkspaceGroups.DefaultEngines(phone, ownRoot, [devin with { Enabled = false }], true, _ => false, _ => true).Length != 0)
+                throw new InvalidOperationException("Only an enabled, available Devin desktop should join phone defaults.");
             string[] WithControlOff(ManagedAgent agent) =>
                 PhoneWorkspaceGroups.DefaultEngines(controlled, ownRoot, [agent], true, _ => true, _ => true);
             if (!WithControlOff(worker).SequenceEqual(["codex"]) ||
