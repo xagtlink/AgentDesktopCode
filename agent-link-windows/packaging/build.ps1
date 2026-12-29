@@ -164,7 +164,7 @@ if (Test-Path -LiteralPath (Join-Path $terminalRuntime 'package-lock.json')) {
     }
     Get-ChildItem -LiteralPath $ptyPrebuilds -Directory | Where-Object Name -ne 'win32-x64' |
         Remove-Item -Recurse -Force
-    & $runtimeNode (Join-Path $product 'tests/terminal-payload.mjs') (Join-Path $terminalRuntime 'session.mjs')
+    & $runtimeNode (Join-Path $product 'tests/terminal-payload.mjs') (Join-Path $gatewayOutput 'device-gateway.mjs')
     if ($LASTEXITCODE) { throw 'Packaged Windows terminal smoke failed.' }
     & $runtimeNode (Join-Path $product 'tests/terminal-transcript.mjs') (Join-Path $payload 'AgentLink.Tui.exe')
     if ($LASTEXITCODE) { throw 'Packaged Windows transcript smoke failed.' }

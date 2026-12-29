@@ -1267,6 +1267,22 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     xagtOfflineOrigin: ctx.xagtOfflineOrigin, xagtOfflineTarget: ctx.xagtOfflineTarget };
 }
 
+export async function loadHostTerminal(localCliOnly: boolean, cwd = homedir()): Promise<GatewayContext['hostTerminal']> {
+  if (!localCliOnly || env('DEVICE_GATEWAY_HOST_TERMINAL') !== '1') return;
+  try {
+    // Windows ships the PTY driver and its native dependencies in cli-bridge.
+    const path = env('DEVICE_GATEWAY_WINDOWS_LINK') === '1'
+      ? '../cli-bridge/adapters/terminal/session.mjs'
+      : './adapters/terminal/session.mjs';
+    const driver = await import(new URL(path, import.meta.url).href);
+    const runtime: NonNullable<GatewayContext['hostTerminal']> = driver.terminalSessions(cwd, fail);
+    runtime.start();
+    return runtime;
+  } catch {
+    console.warn('Host terminal runtime unavailable');
+  }
+}
+
 // ---------------------------------------------------------------------------
 // main() — never log secrets (tokens, keys, secrets stay out of stdout).
 // ---------------------------------------------------------------------------
@@ -1294,17 +1310,8 @@ export async function main(): Promise<void> {
   const opts = readEnvConfig();
   mkdirSync(opts.dataDir, { recursive: true });
   const built = buildContext(opts);
-  if (opts.localCliOnly && env('DEVICE_GATEWAY_HOST_TERMINAL') === '1') {
-    try {
-      // The local distribution provides a standalone PTY library beside the gateway.
-      const driver = await import(new URL('./adapters/terminal/session.mjs', import.meta.url).href);
-      const runtime: NonNullable<GatewayContext['hostTerminal']> = driver.terminalSessions(homedir(), fail);
-      runtime.start();
-      built.ctx.hostTerminal = runtime;
-    } catch {
-      console.warn('Host terminal runtime unavailable');
-    }
-  }
+  const terminal = await loadHostTerminal(opts.localCliOnly === true);
+  if (terminal) built.ctx.hostTerminal = terminal;
   const startup = operationId === undefined ? undefined : { operationId, ready: false };
   if (startup) {
     if (!built.ctx.updatePreparation) configError('CONFIG_INVALID', 'installation check requires a local gateway');
