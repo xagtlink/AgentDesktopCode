@@ -226,6 +226,11 @@ internal static class ContractChecks
         if (PhoneActivity.Connected(testPhone, true, now)) throw new InvalidOperationException("Expired grant online.");
         testPhone["lastSeenAt"] = long.MaxValue;
         if (PhoneActivity.LastSeen(testPhone) != null) throw new InvalidOperationException("Invalid timestamp accepted.");
+
+        var repeats = PhoneActivity.PairingSuffixes([("phone", "b"), ("other", "c"), ("phone", "a"),
+            ("phone", "a"), (null, "d"), (null, "e")]);
+        if (repeats.Count != 2 || repeats["a"] != "-1" || repeats["b"] != "-2")
+            throw new InvalidOperationException("Repeated phone grants must remain distinguishable in any order.");
     }
 
     private static void MemberLogoutCheck()

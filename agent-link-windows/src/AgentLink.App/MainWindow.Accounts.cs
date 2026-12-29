@@ -112,9 +112,10 @@ public partial class MainWindow
                 if (!pc && ToText(device["deviceId"]) is { } phoneId)
                 {
                     var phone = phones[MemberPhone.KeyFor(phoneId)];
-                    var grant = paired?.OfType<JsonObject>().FirstOrDefault(g =>
-                        ToText(g["memberPhoneKey"]) == phone.Key && ToText(g["state"]) == "ACTIVE" &&
-                        (bool?)g["grantActive"] != false);
+                    var grant = paired?.OfType<JsonObject>().Where(g =>
+                            ToText(g["memberPhoneKey"]) == phone.Key && ToText(g["state"]) == "ACTIVE" &&
+                            (bool?)g["grantActive"] != false)
+                        .OrderByDescending(PhoneActivity.LastSeen).FirstOrDefault();
                     var caption = PhoneCaption.For(phone, ToText(grant?["label"]), showShortId: true);
                     title = caption.Title;
                     kind = caption.Detail + " · 登记尾号 " + phoneId[^Math.Min(8, phoneId.Length)..];

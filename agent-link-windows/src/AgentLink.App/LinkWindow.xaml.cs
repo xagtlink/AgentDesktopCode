@@ -374,6 +374,9 @@ public partial class LinkWindow : UserControl
             });
             return;
         }
+        var suffixes = PhoneActivity.PairingSuffixes(list
+            .Where(d => Text(d, "state") == "ACTIVE" && GrantActive(d) && !IsSystemGrant(d))
+            .Select(d => (Text(d, "memberPhoneKey"), Text(d, "deviceGrantId"))));
         foreach (var device in list)
         {
             var system = IsSystemGrant(device);
@@ -409,6 +412,13 @@ public partial class LinkWindow : UserControl
                 ? directory.Items.FirstOrDefault(p => p.Key == Text(device, "memberPhoneKey")) : null;
             var caption = system ? new PhoneCaption(label, "") :
                 PhoneCaption.For(match, label, PhoneDescription(device, null), showShortId: true);
+            var suffix = grant == null ? null : suffixes.GetValueOrDefault(grant);
+            if (suffix != null)
+            {
+                var key = Text(device, "memberPhoneKey");
+                var code = match == null && key is { Length: >= 6 } ? " · #" + key[..6] : "";
+                caption = caption with { Detail = caption.Detail + code + suffix };
+            }
             var name = PhoneName(caption);
             var accessibleName = caption.Detail.Length == 0 ? caption.Title : $"{caption.Title} · {caption.Detail}";
             if (DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired))
@@ -522,8 +532,9 @@ public partial class LinkWindow : UserControl
             var times = new List<string>();
             if (PhoneActivity.LastSeen(device) is { } last)
                 times.Add($"上次连接 {last.ToLocalTime():MM-dd HH:mm}");
-            if (DateTimeOffset.TryParse(Text(device, "pairedAt"), out var pairedAt))
-                times.Add($"配对时间 {pairedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+            var pairedTime = DateTimeOffset.TryParse(Text(device, "pairedAt"), out var pairedAt)
+                ? $"配对时间 {pairedAt.ToLocalTime():yyyy-MM-dd HH:mm}" : null;
+            if (pairedTime != null && suffix == null) times.Add(pairedTime);
             if (times.Count != 0)
                 details.Children.Add(new TextBlock { Text = string.Join("　", times), Style = (Style)Resources["SecondaryText"] });
             var engines = scopes.Select(s => s.EngineId).Distinct(StringComparer.Ordinal)
@@ -537,6 +548,9 @@ public partial class LinkWindow : UserControl
             });
             var row = new StackPanel();
             row.Children.Add(grid);
+            if (suffix != null)
+                row.Children.Add(new TextBlock { Text = pairedTime == null ? "同一手机有多条配对" : $"{pairedTime} · 同一手机有多条配对",
+                    Style = (Style)Resources["SecondaryText"], Margin = new Thickness(26, 3, 0, 0) });
             var focus = focusGrant is not null && focusGrant == grant;
             var expandKey = "phone:" + grant;
             if (focus) expanded.Add(expandKey);
