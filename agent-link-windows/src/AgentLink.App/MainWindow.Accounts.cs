@@ -110,7 +110,10 @@ public partial class MainWindow
                     button.Margin = new Thickness(12, 0, 0, 0);
                     trailing.Children.Add(button);
                 }
-                body.Children.Add(SettingsRow(ToText(device["name"]) ?? kind, kind,
+                var title = ToText(device["name"]) ?? kind;
+                if (ToText(device["kind"]) == "phone" && ToText(device["deviceId"]) is { Length: > 0 } phoneId)
+                    kind += " · #" + phoneId[^Math.Min(8, phoneId.Length)..];
+                body.Children.Add(SettingsRow(title, kind,
                     LibraryGlyph(pc ? deviceIcon : "M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary", 19), trailing));
             }
         }

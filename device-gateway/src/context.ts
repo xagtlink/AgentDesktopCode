@@ -144,6 +144,7 @@ export interface GatewayAuth {
   /** {enabled, personalHostId, storeId, origin}. */
   ownerStatus(): MaybePromise<JsonObject>;
   /** GET /personal/v1/host base view (deviceView + schema/capabilities block). */
+  reportPhoneLabel?(deviceId: string, label: string): void;
   host(device: Device, bootId: string): MaybePromise<JsonObject>;
   /** Host bootstrap + key check (startup path only). */
   ensureHost(): MaybePromise<void>;
