@@ -132,10 +132,13 @@ public partial class MainWindow
         body.Children.Remove(loading);
         var choices = new List<PhoneChoice>();
         var phoneNames = new Dictionary<string, string>();
+        var suffixes = PhoneActivity.PairingSuffixes(paired.Select(d => (d.MemberPhoneKey, (string?)d.DeviceGrantId)));
         foreach (var phone in paired)
         {
             var record = directory.Items.FirstOrDefault(p => p.Key == phone.MemberPhoneKey);
             var choice = PhoneChoice.For(phone.DeviceGrantId, record, "已配对", phone.Label, phone.MemberPhoneKey);
+            if (suffixes.TryGetValue(phone.DeviceGrantId, out var suffix))
+                choice = choice with { ShortId = choice.ShortId + suffix };
             phoneNames.Add(phone.DeviceGrantId, choice.Name);
             choices.Add(choice);
         }

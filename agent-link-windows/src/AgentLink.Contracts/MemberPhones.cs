@@ -50,6 +50,21 @@ public static class MemberDeviceRows
 
 public static class PhoneActivity
 {
+    // The same registered phone can hold several independent grants. Number
+    // only those grants, in the same order on both screens regardless of recency.
+    public static Dictionary<string, string> PairingSuffixes(IEnumerable<(string? MemberKey, string? GrantId)> grants)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in grants.Where(g => !string.IsNullOrWhiteSpace(g.MemberKey) && !string.IsNullOrWhiteSpace(g.GrantId))
+                     .GroupBy(g => g.MemberKey, StringComparer.Ordinal))
+        {
+            var ids = group.Select(g => g.GrantId!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (ids.Length < 2) continue;
+            for (var i = 0; i < ids.Length; i++) result[ids[i]] = $"-{i + 1}";
+        }
+        return result;
+    }
+
     public static DateTimeOffset? LastSeen(JsonObject device) =>
         device["lastSeenAt"] is JsonValue value && value.TryGetValue<long>(out var ms) &&
         ms is > 0 and < 253402300800000L ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
