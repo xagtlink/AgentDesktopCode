@@ -1,6 +1,26 @@
 using System.Runtime.CompilerServices;
 using AgentLink;
 
+if (args is ["terminal-payload", var payload, var script])
+{
+    var launch = LinkHost.ProcessInfo(Path.Combine(payload, "runtime", "gateway-node.exe"), Path.GetTempPath());
+    LinkHost.ConfigureLocalGateway(launch);
+    launch.Environment["DEVICE_GATEWAY_WINDOWS_LINK"] = "1";
+    launch.ArgumentList.Add("--import");
+    launch.ArgumentList.Add(new Uri(Path.Combine(payload, "runtime", "await-parent.mjs")).AbsoluteUri);
+    launch.ArgumentList.Add(script);
+    launch.ArgumentList.Add(Path.Combine(payload, "components", "gateway", "device-gateway.mjs"));
+    using var gateway = new OwnedProcess(launch);
+    var process = gateway.Process;
+    var output = process.StandardOutput.ReadToEndAsync();
+    var errors = process.StandardError.ReadToEndAsync();
+    if (!process.WaitForExit(90000)) throw new TimeoutException("Terminal smoke timed out.");
+    Console.Write(output.GetAwaiter().GetResult());
+    Console.Error.Write(errors.GetAwaiter().GetResult());
+    Environment.ExitCode = process.ExitCode;
+    return;
+}
+
 var mode = args.Single();
 if (mode.StartsWith("contract-", StringComparison.Ordinal))
 {

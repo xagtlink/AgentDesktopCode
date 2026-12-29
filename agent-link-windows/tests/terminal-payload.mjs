@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 
 const { loadHostTerminal } = await import(pathToFileURL(resolve(process.argv[2])));
 const cwd = mkdtempSync(join(tmpdir(), 'link 终端 '));
-process.env.DEVICE_GATEWAY_WINDOWS_LINK = '1';
+assert.equal(process.env.DEVICE_GATEWAY_WINDOWS_LINK, '1');
+assert.equal(process.env.DEVICE_GATEWAY_HOST_TERMINAL, '1');
 delete process.env.DEVICE_GATEWAY_HOST_TERMINAL;
 assert.equal(await loadHostTerminal(true, cwd), undefined);
 process.env.DEVICE_GATEWAY_HOST_TERMINAL = '1';
