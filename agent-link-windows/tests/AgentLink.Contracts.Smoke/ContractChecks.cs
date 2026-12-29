@@ -82,6 +82,7 @@ internal static class ContractChecks
         {
             if (!value) throw new Exception("Screen input contract failed.");
         }
+        ScreenDpiCheck.Run();
         Assert(new ScreenClick(0, 1, false).Valid && !new ScreenClick(1.1, 0, false).Valid &&
             !new ScreenClick(double.NaN, 0, true).Valid);
         for (uint count = 0; count <= 3; count++)

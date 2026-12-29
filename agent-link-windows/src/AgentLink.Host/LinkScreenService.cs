@@ -171,6 +171,7 @@ internal sealed class LinkScreenService : IDisposable
         {
             case ("GET", "/status"):
             {
+                var size = PrimarySize();
                 var doc = new JsonObject
                 {
                     ["screenCapture"] = "GRANTED",
@@ -178,8 +179,8 @@ internal sealed class LinkScreenService : IDisposable
                     ["locked"] = DesktopLocked(),
                     ["display"] = new JsonObject
                     {
-                        ["width"] = GetSystemMetrics(SmCxScreen),
-                        ["height"] = GetSystemMetrics(SmCyScreen),
+                        ["width"] = size.Width,
+                        ["height"] = size.Height,
                     },
                 };
                 if (Awake.State.Until is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
@@ -285,14 +286,44 @@ internal sealed class LinkScreenService : IDisposable
 
     // -- capture --------------------------------------------------------------
 
+    // The background host can be DPI-unaware even when the WPF tray is aware.
+    // Match BitBlt and cursor coordinates without changing other threads. Never
+    // cross an await with a thread-local DPI override.
+    internal readonly ref struct PhysicalDisplay
+    {
+        private readonly nint previous;
+
+        public PhysicalDisplay()
+        {
+            previous = SetThreadDpiAwarenessContext(-4); // PER_MONITOR_AWARE_V2
+            if (previous == 0) throw new System.ComponentModel.Win32Exception();
+        }
+
+        internal Size Size => new(GetSystemMetrics(SmCxScreen), GetSystemMetrics(SmCyScreen));
+        public void Dispose() => SetThreadDpiAwarenessContext(previous);
+    }
+
+    private static Size PrimarySize()
+    {
+        using var display = new PhysicalDisplay();
+        return display.Size;
+    }
+
+    internal static Bitmap ScaleFrame(Bitmap raw)
+    {
+        if (raw.Width <= MaxFrameWidth) return (Bitmap)raw.Clone();
+        var height = Math.Max(1, (int)Math.Round((double)raw.Height * MaxFrameWidth / raw.Width));
+        return new Bitmap(raw, MaxFrameWidth, height);
+    }
+
     /// Single JPEG of the primary display, capped at 1600px wide, cursor
     /// composited. BitBlt CAPTUREBLT keeps layered windows in the frame —
     /// the same surface ScreenCaptureKit returns on the Mac build.
     private static byte[] CaptureFrame()
     {
-        var width = GetSystemMetrics(SmCxScreen);
-        var height = GetSystemMetrics(SmCyScreen);
-        var scale = Math.Min(1.0, (double)MaxFrameWidth / width);
+        using var display = new PhysicalDisplay();
+        var size = display.Size;
+        int width = size.Width, height = size.Height;
         var screenDc = GetDC(IntPtr.Zero);
         if (screenDc == IntPtr.Zero) throw new InvalidOperationException("no display DC");
         var memoryDc = CreateCompatibleDC(screenDc);
@@ -310,10 +341,9 @@ internal sealed class LinkScreenService : IDisposable
             using var g = Graphics.FromImage(raw);
             g.DrawIcon(Icon.FromHandle(cursor.hCursor), cursor.ptScreenPos.x, cursor.ptScreenPos.y);
         }
-        using var frame = scale < 1.0
-            ? new Bitmap(raw, (int)(width * scale), (int)(height * scale)) : (Bitmap)raw.Clone();
+        using var frame = ScaleFrame(raw);
         using var jpeg = new MemoryStream();
-        var quality = new EncoderParameters(1);
+        using var quality = new EncoderParameters(1);
         quality.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, JpegQuality);
         frame.Save(jpeg, JpegCodec, quality);
         return jpeg.ToArray();
@@ -444,6 +474,7 @@ internal sealed class LinkScreenService : IDisposable
     internal static void Click(ScreenClick click)
     {
         if (!click.Valid || DesktopLocked()) throw new InputRejected();
+        // Absolute input already spans the full primary display. Do not apply DPI twice.
         int x = (int)(click.X * 65535), y = (int)(click.Y * 65535);
         var up = Mouse(0, 0, click.Right ? MouseRightUp : MouseLeftUp);
         // One batch keeps other input from interleaving between move, down and up.
@@ -547,6 +578,7 @@ internal sealed class LinkScreenService : IDisposable
     }
 
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll", SetLastError = true)] private static extern nint SetThreadDpiAwarenessContext(nint context);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool GetCursorInfo(ref CURSORINFO pci);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
