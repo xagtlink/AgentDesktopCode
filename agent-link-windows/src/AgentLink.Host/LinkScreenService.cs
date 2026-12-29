@@ -30,7 +30,12 @@ internal sealed class LinkScreenService : IDisposable
     private TcpListener? listener;
     private CancellationTokenSource? stop;
     private Task? accept;
-    private readonly LinkAwakeLease awake = new();
+    internal readonly LinkAwakeLease Awake;
+
+    internal LinkScreenService(string? awakePath = null)
+    {
+        Awake = new LinkAwakeLease(awakePath, DesktopLocked);
+    }
     /// Wheel accumulators: the phone streams small pixel deltas but Windows
     /// only accepts detents of 120 — carry the remainder between requests.
     private double pendingWheelV, pendingWheelH;
@@ -177,14 +182,15 @@ internal sealed class LinkScreenService : IDisposable
                         ["height"] = GetSystemMetrics(SmCyScreen),
                     },
                 };
-                if (awake.Deadline is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
+                if (Awake.State.Until is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
                 await Json(stream, 200, doc);
                 return;
             }
             case ("GET", "/awake"):
             {
-                var doc = new JsonObject { ["active"] = awake.Deadline is not null };
-                if (awake.Deadline is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
+                var end = Awake.State.Until;
+                var doc = new JsonObject { ["active"] = end is not null };
+                if (end is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
                 await Json(stream, 200, doc);
                 return;
             }
@@ -208,7 +214,7 @@ internal sealed class LinkScreenService : IDisposable
                     await Json(stream, 400, Error("INVALID_REQUEST"));
                     return;
                 }
-                var deadline = awake.Start(minutes);
+                var deadline = Awake.Set(minutes).Until;
                 var doc = new JsonObject { ["active"] = deadline is not null };
                 if (deadline is { } until) doc["awakeUntil"] = ToEpoch(until);
                 await Json(stream, 200, doc);
@@ -269,9 +275,9 @@ internal sealed class LinkScreenService : IDisposable
 
     /// Locked or secure desktop: opening the input desktop fails under the
     /// lock screen, Ctrl-Alt-Del and UAC consent surfaces.
-    private static bool DesktopLocked()
+    internal static bool DesktopLocked()
     {
-        var desktop = OpenInputDesktop(0, false, 0);
+        var desktop = OpenInputDesktop(0, false, 0x0100);
         if (desktop == IntPtr.Zero) return true;
         CloseDesktop(desktop);
         return false;
@@ -584,54 +590,8 @@ internal sealed class LinkScreenService : IDisposable
         stop?.Cancel();
         listener?.Stop();
         try { accept?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
-        awake.Dispose();
+        Awake.Dispose();
         stop?.Dispose();
     }
 
-    /// Display-awake lease — ES_DISPLAY_REQUIRED holds the panel on while a
-    /// loop nudges the HID idle timer under the lock threshold, matching the
-    /// Mac IOPMAssertion + mouse-nudge behavior. Lock or expiry ends the
-    /// lease; both are honestly reported through /status and /awake.
-    private sealed class LinkAwakeLease : IDisposable
-    {
-        internal DateTimeOffset? Deadline { get; private set; }
-        private CancellationTokenSource? timer;
-        private const uint EsContinuous = 0x80000000, EsDisplayRequired = 0x00000002;
-
-        internal DateTimeOffset? Start(int minutes)
-        {
-            if (minutes is < 1 or > 720 || DesktopLocked()) { Stop(); return null; }
-            if (Deadline is null)
-            {
-                if (SetThreadExecutionState(EsContinuous | EsDisplayRequired) == 0) return null;
-                timer = new CancellationTokenSource();
-                _ = Watch(timer.Token);
-            }
-            Deadline = DateTimeOffset.UtcNow.AddMinutes(minutes);
-            return Deadline;
-        }
-
-        private async Task Watch(CancellationToken cancellation)
-        {
-            while (!cancellation.IsCancellationRequested && Deadline is { } end)
-            {
-                var remaining = (end - DateTimeOffset.UtcNow).TotalSeconds;
-                if (remaining <= 0 || DesktopLocked()) { Stop(); return; }
-                if (IdleMillis() >= 25_000) NudgeIdle();
-                try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(15, remaining)), cancellation); }
-                catch (OperationCanceledException) { return; }
-            }
-        }
-
-        internal void Stop()
-        {
-            timer?.Cancel();
-            timer?.Dispose();
-            timer = null;
-            if (Deadline is not null) SetThreadExecutionState(EsContinuous);
-            Deadline = null;
-        }
-
-        public void Dispose() => Stop();
-    }
 }

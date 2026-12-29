@@ -9,6 +9,7 @@ internal static class ContractChecks
         {
             case "contract-member-phones": MemberPhonesCheck(); break;
             case "contract-pipe-contention": PipeContentionCheck.RunAsync().GetAwaiter().GetResult(); break;
+            case "contract-awake": AwakeCheck(); break;
             case "contract-screen-input": ScreenInputAsync().GetAwaiter().GetResult(); break;
             case "contract-relay-lines": RelayLines(); break;
             case "contract-relay-invite": RelayInvite(); break;
@@ -27,6 +28,52 @@ internal static class ContractChecks
             default: throw new ArgumentException("Unknown contract case.");
         }
         Console.WriteLine($"PASS: {mode}.");
+    }
+
+    private static void AwakeCheck()
+    {
+        static void Check(bool value)
+        {
+            if (!value) throw new InvalidOperationException("Awake lease mismatch");
+        }
+        var root = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(root.FullName, "awake.json");
+        var calls = new List<(int Thread, uint Flags)>();
+        uint Power(uint flags) { calls.Add((Environment.CurrentManagedThreadId, flags)); return 1; }
+        try
+        {
+            DateTimeOffset? end;
+            using (var first = new LinkAwakeLease(path, () => false, Power, () => { }))
+            {
+                Check(first.Set(30).Until != null);
+                end = first.Set(1440).Until;
+                Check(end > DateTimeOffset.UtcNow.AddHours(23));
+            }
+            Check(calls.Count == 2 && calls[0].Thread == calls[1].Thread &&
+                calls[0].Flags == 0x80000003 && calls[1].Flags == 0x80000000);
+            var locked = false;
+            using (var second = new LinkAwakeLease(path, () => Volatile.Read(ref locked), Power, () => { }))
+            {
+                Check(SpinWait.SpinUntil(() => second.State.Until == end, 2000));
+                Check(second.Set(0).Until == null);
+                Check(second.Set(15).Until != null);
+                Volatile.Write(ref locked, true);
+                Check(SpinWait.SpinUntil(() => second.State.Until == null, 7000));
+                Check(second.Set(15).Until == null);
+            }
+            Check(calls.Count == 6);
+            File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                new AwakeState(15, DateTimeOffset.UtcNow.AddSeconds(1))));
+            using (var last = new LinkAwakeLease(path, () => false, Power, () => { }))
+            {
+                Check(SpinWait.SpinUntil(() => last.State.Until != null, 800));
+                Check(SpinWait.SpinUntil(() => last.State.Until == null, 2500));
+            }
+            Check(calls.Count == 8);
+            using var denied = new LinkAwakeLease(null, () => false, _ => 0, () => { });
+            Check(denied.Set(30).Until == null);
+        }
+        finally { File.Delete(path); root.Delete(); }
     }
 
     private static async Task ScreenInputAsync()

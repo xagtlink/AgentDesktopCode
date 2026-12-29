@@ -11,13 +11,14 @@ public sealed record LinkRequest(string Operation, string? Id = null, JsonNode? 
 public sealed record LinkReply(bool Ok, string? Error = null, JsonNode? Data = null);
 public sealed record PhoneDirectory(string Path, bool System, string? Remark, string[] Exclude, bool Legacy);
 public sealed record PhoneDirectoryList(string Device, string Label, PhoneDirectory[] Roots);
+public sealed record AwakeState(int Minutes = 30, DateTimeOffset? Until = null);
 public sealed record LinkStatus(bool Ready, string Message, string Computer, string? Origin, int DeviceCount,
     int PendingCount, string? PersonalHostId, string? StoreId, int? GatewayPid, bool Enabled,
     string? MemberState = null, string? MemberInfo = null, string? DailyOrigin = null,
     bool PairingApprovalRequired = false, bool AcsSessionCreate = false, bool LocalSchedules = false,
     string? MemberQr = null, bool MemberSignedIn = false, int? PairingSlotsUsed = null,
     bool MemberEmailPending = false, bool? MemberAvailable = null, bool MemberWorking = false,
-    string? MemberId = null, DateTimeOffset? MemberResendAt = null, string[]? DirectoryRequests = null, string? MemberServiceOrigin = null);
+    string? MemberId = null, DateTimeOffset? MemberResendAt = null, string[]? DirectoryRequests = null, string? MemberServiceOrigin = null, AwakeState? Awake = null);
 
 public static class LinkProtocol
 {

@@ -96,7 +96,7 @@ internal sealed partial class LinkHost : IDisposable
     private readonly ConnectorSupervisor connector;
     private readonly WindowsLinkFiles fileService;
     private readonly WindowsTaskFiles taskFiles;
-    private readonly LinkScreenService screen = new();
+    private readonly LinkScreenService screen = new(Path.Combine(LinkProtocol.Root, "awake.json"));
     internal LinkHost()
     {
         managed = new ManagedAgents(InstallRoot, OwnerAsync);
@@ -821,6 +821,7 @@ internal sealed partial class LinkHost : IDisposable
                 MemberResendAt = account.ResendAt,
             }, LinkProtocol.Json)!;
             summary["adminClicks"] = screen.Admin.State;
+            summary["awake"] = JsonSerializer.SerializeToNode(screen.Awake.State, LinkProtocol.Json);
             return new(true, Data: summary);
         }
         if (request.Operation == "memberAccount")
@@ -845,6 +846,13 @@ internal sealed partial class LinkHost : IDisposable
             return new(true, Data: JsonSerializer.SerializeToNode(CcSwitch.ReadUsage(DateTimeOffset.UtcNow, days), LinkProtocol.Json));
         }
         if (request.Operation == "exit") return new(true);
+        if (request.Operation == "setAwake")
+        {
+            if (!int.TryParse(request.Id, out var minutes) || minutes is < 0 or > 1440)
+                return new(false, "INVALID_REQUEST");
+            var result = screen.Awake.Set(minutes);
+            return new(minutes == 0 || result.Until != null, Data: JsonSerializer.SerializeToNode(result, LinkProtocol.Json));
+        }
         if (request.Operation == "adminClicks")
         {
             if (request.Id == "enable" && screen.GatewayPid > 0) screen.Admin.Enable();
