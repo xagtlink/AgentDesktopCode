@@ -38,6 +38,24 @@ public partial class MainWindow
     private string? accessPhoneId;
     private bool savingAgentControl;
 
+    private ComboBox AccessPhonePicker(List<PhoneChoice> choices)
+    {
+        var picker = new ComboBox
+        {
+            Width = 310, Height = 34, MaxDropDownHeight = 500,
+            Style = (Style)Resources["LibraryPicker"],
+            Tag = LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"),
+            ItemContainerStyle = (Style)Resources["AccessPhoneRow"],
+            ItemTemplate = (DataTemplate)Resources["AccessPhoneChoice"],
+            ItemsSource = choices, SelectedValuePath = nameof(PhoneChoice.Key),
+            SelectedIndex = Math.Max(0, choices.FindIndex(choice => choice.Key == accessPhoneId)),
+        };
+        AutomationProperties.SetName(picker, "当前手机");
+        TextSearch.SetTextPath(picker, nameof(PhoneChoice.Title));
+        picker.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Hint") { Source = picker });
+        return picker;
+    }
+
     private static async Task<SourceInspection?> InspectAccessAsync()
     {
         try
@@ -112,16 +130,14 @@ public partial class MainWindow
         }));
         if (version != pageVersion) return;
         body.Children.Remove(loading);
-        var choices = new List<LibraryChoice>();
+        var choices = new List<PhoneChoice>();
         var phoneNames = new Dictionary<string, string>();
         foreach (var phone in paired)
         {
             var record = directory.Items.FirstOrDefault(p => p.Key == phone.MemberPhoneKey);
-            var name = record?.Name ?? phone.Label ?? "手机";
-            if (record is null && paired.Count(d => d.Label == phone.Label) > 1)
-                name += " · " + phone.DeviceGrantId[^Math.Min(8, phone.DeviceGrantId.Length)..];
-            phoneNames.Add(phone.DeviceGrantId, name);
-            choices.Add(new(phone.DeviceGrantId, name + " · 已配对", record == null ? name : record.Platform + " · " + record.Presence));
+            var choice = PhoneChoice.For(phone.DeviceGrantId, record, "已配对", phone.Label, phone.MemberPhoneKey);
+            phoneNames.Add(phone.DeviceGrantId, choice.Name);
+            choices.Add(choice);
         }
         if (accessPhoneId is { } prior && paired.FirstOrDefault(d => d.MemberPhoneKey != null &&
             "member:" + d.MemberPhoneKey == prior) is { } connected) accessPhoneId = connected.DeviceGrantId;
@@ -130,7 +146,7 @@ public partial class MainWindow
         var remaining = directory.Items.Where(p => !paired.Any(d => d.MemberPhoneKey == p.Key))
             .ToDictionary(p => "member:" + p.Key);
         foreach (var (key, phone) in remaining)
-            choices.Add(new(key, phone.Name + (devices is null ? " · 待确认" : " · 未配对"), phone.Platform + " · " + phone.Presence));
+            choices.Add(PhoneChoice.For(key, phone, devices is null ? "待确认" : "未配对"));
         if (selected is null && (accessPhoneId is null || !remaining.ContainsKey(accessPhoneId)))
             accessPhoneId = choices.Count > 0 && paired.Length == 0 ? choices[0].Key : null;
         if (accessPhoneId is null) choices.Insert(0, new(null, devices is null ? "授权暂不可读" : choices.Count == 0 ? "暂无手机" : "选择手机"));
@@ -149,13 +165,14 @@ public partial class MainWindow
         body.Children.Add(notice);
         var workspaceWrites = new SemaphoreSlim(1, 1);
         var pairing = Text("", 13, "LinkSecondary");
-        var phonePicker = LibraryPicker("当前手机", [.. choices], accessPhoneId, 252,
-            LibraryGlyph("M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary"), (id, _) =>
-            {
-                accessPhoneId = id;
-                selected = paired.FirstOrDefault(d => d.DeviceGrantId == id);
-                Draw();
-            });
+        var phonePicker = AccessPhonePicker(choices);
+        phonePicker.SelectionChanged += (_, _) =>
+        {
+            if (phonePicker.SelectedItem is not PhoneChoice choice) return;
+            accessPhoneId = choice.Key;
+            selected = paired.FirstOrDefault(d => d.DeviceGrantId == choice.Key);
+            Draw();
+        };
         phonePicker.IsEnabled = paired.Length + remaining.Count > 0;
         actions.Children.Add(phonePicker);
         actions.Children.Add(LibraryButton("刷新", () => _ = RenderAsync()));
@@ -168,8 +185,8 @@ public partial class MainWindow
 
         async Task WatchPhonesAsync()
         {
-            // Refresh only on a membership/grant change. Phone-initiated pairing remains automatic.
-            var baseline = paired.Select(d => d.DeviceGrantId).ToHashSet();
+            // A paired phone may report its model later without changing its grant.
+            var baseline = paired.Select(d => (d.DeviceGrantId, d.MemberPhoneKey, d.Label)).ToHashSet();
             var nextRead = DateTimeOffset.UtcNow.AddSeconds(30);
             while (version == pageVersion)
             {
@@ -183,7 +200,8 @@ public partial class MainWindow
                     var status = await MemberPhones.StatusAsync(limit.Token);
                     if (status is not { Ready: true }) continue;
                     var latest = await ReadAccessPhonesAsync(limit.Token);
-                    var changed = latest != null && (devices == null || !baseline.SetEquals(latest.Select(d => d.DeviceGrantId)));
+                    var changed = latest != null && (devices == null ||
+                        !baseline.SetEquals(latest.Select(d => (d.DeviceGrantId, d.MemberPhoneKey, d.Label))));
                     if (directory.Error == null && directory.Owner != (status.MemberSignedIn ? status.MemberId : null))
                         changed = true;
                     if (!changed && status.MemberSignedIn && DateTimeOffset.UtcNow >= nextRead)

@@ -84,6 +84,24 @@ public sealed record PhoneCaption(string Title, string Detail)
     }
 }
 
+public sealed record PhoneChoice(string? Key, string Title, string ShortId = "", string Detail = "",
+    string Status = "", string? Presence = null)
+{
+    public string Name => ShortId.Length == 0 ? Title : $"{Title} · {ShortId}";
+    public string? Hint => Key == null ? null : $"{Name} · {Status}\n{Detail}" +
+        (Presence == null ? "" : " · " + Presence);
+
+    public static PhoneChoice For(string key, MemberPhone? member, string status,
+        string? label = null, string? memberKey = null)
+    {
+        // The picker reserves a separate column for the short ID, even for unique names.
+        var caption = PhoneCaption.For(member is null ? null : member with { DuplicateName = false }, label);
+        var id = member?.Key ?? memberKey;
+        var code = id is { Length: >= 6 } ? id[..6] : key[^Math.Min(8, key.Length)..];
+        return new(key, caption.Title, "#" + code, caption.Detail, status, member?.Presence);
+    }
+}
+
 public sealed record MemberPhones(string? Owner, MemberPhone[] Items, string? Error = null)
 {
     public static async Task<LinkStatus?> StatusAsync(CancellationToken token)
