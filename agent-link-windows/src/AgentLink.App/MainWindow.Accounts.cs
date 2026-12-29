@@ -45,7 +45,6 @@ public partial class MainWindow
             }
             hint.Text = "正在读取会员设备…";
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var seen = new HashSet<string>();
             string? cursor = "0";
             string? instance = null;
             var devices = new List<JsonObject>();
@@ -69,17 +68,30 @@ public partial class MainWindow
                 if (version != pageVersion) return;
                 if (!reply.Ok || reply.Data?["items"] is not JsonArray items) { hint.Text = reply.Error ?? "暂时无法读取会员设备。"; return; }
                 computersOnly = reply.Data["computersOnly"]?.GetValue<bool>() == true;
-                instance = ToText(reply.Data["instance"]);
+                if (ToText(reply.Data["instance"]) is not { Length: > 0 } currentInstance ||
+                    instance != null && instance != currentInstance) throw new IOException("会员账号已切换。");
+                instance = currentInstance;
                 centerUrl = ToText(reply.Data["memberDevicesUrl"]);
-                foreach (var item in items.OfType<JsonObject>())
-                    if (ToText(item["deviceId"]) is { } id && seen.Add(id)) devices.Add(item);
+                devices.AddRange(items.OfType<JsonObject>());
                 var next = ToText(reply.Data["nextCursor"]);
                 if (next is not null && (!int.TryParse(next, out var offset) || offset <= int.Parse(cursor ?? "0")))
                     throw new IOException("设备分页无效。");
                 cursor = next;
             } while (cursor is not null);
+            var visible = MemberDeviceRows.Visible(devices, instance).ToArray();
+            var phones = MemberPhone.FromRows(visible).ToDictionary(p => p.Key);
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            probe.CancelAfter(TimeSpan.FromSeconds(3));
+            var paired = phones.Count == 0 ? null : await LinkWindow.ReadListAsync("devices", probe.Token);
+            var current = await MemberPhones.StatusAsync(deadline.Token);
+            if (version != pageVersion) return;
+            if (current is not { MemberSignedIn: true } || current.MemberId != member)
+            {
+                hint.Text = "会员账号已切换，请刷新设备列表。";
+                return;
+            }
             hint.Text = computersOnly ? "已同步会员电脑。完整设备列表可在会员中心查看。" :
-                devices.Count == 0 ? "账号暂无设备。" : $"已接入设备 · {devices.Count}";
+                visible.Length == 0 ? "账号暂无设备。" : $"电脑 · {visible.Length - phones.Count}　手机 · {phones.Count}";
             if (computersOnly && Uri.TryCreate(centerUrl, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps)
             {
                 var all = LibraryButton("在会员中心查看全部设备 ↗", () =>
@@ -90,29 +102,33 @@ public partial class MainWindow
                 all.HorizontalAlignment = HorizontalAlignment.Left;
                 body.Children.Add(all);
             }
-            foreach (var device in devices.OrderByDescending(d => (bool?)d["thisDevice"] == true))
+            foreach (var device in visible.OrderByDescending(d => ToText(d["kind"]) == "pc"))
             {
                 var pc = ToText(device["kind"]) == "pc";
-                var self = (bool?)device["thisDevice"] == true;
-                var os = ToText(device["platform"]);
-                var kind = self ? "Windows · 本机" : pc ? os ?? "电脑" :
-                    (LinkWindow.PlatformName(os) ?? os ?? "系统未知") + (ToText(device["kind"]) == "phone" ? " · 手机" : " · 设备");
-                var presence = ToText(device["presence"]) switch
+                var self = MemberDeviceRows.Current(device, instance);
+                var kind = self ? "Windows · 本机" : ToText(device["platform"]) ?? "电脑";
+                var title = ToText(device["name"]) ?? kind;
+                var presence = MemberDeviceRows.Presence(ToText(device["presence"]));
+                if (!pc && ToText(device["deviceId"]) is { } phoneId)
                 {
-                    "online" => "在线", "offline" => "离线", "recently_active" => "最近活跃", "last_active" => "曾经活跃",
-                    "local_only" => "本地配对", "legacy" => "文件设备", _ => "",
-                };
+                    var phone = phones[MemberPhone.KeyFor(phoneId)];
+                    var grant = paired?.OfType<JsonObject>().FirstOrDefault(g =>
+                        ToText(g["memberPhoneKey"]) == phone.Key && ToText(g["state"]) == "ACTIVE" &&
+                        (bool?)g["grantActive"] != false);
+                    var caption = PhoneCaption.For(phone, ToText(grant?["label"]), showShortId: true);
+                    title = caption.Title;
+                    kind = caption.Detail + " · 登记尾号 " + phoneId[^Math.Min(8, phoneId.Length)..];
+                    if (grant != null && PhoneActivity.Connected(grant, current.Ready && current.Enabled, DateTimeOffset.UtcNow))
+                        presence = "已连接本机";
+                }
                 var trailing = new StackPanel { Orientation = Orientation.Horizontal };
-                trailing.Children.Add(Text(presence, 12, presence == "在线" ? "LinkReady" : "LinkSecondary"));
+                trailing.Children.Add(Text(presence, 12, presence is "在线" or "已连接本机" ? "LinkReady" : "LinkSecondary"));
                 if (!self && !computersOnly && member is { Length: > 0 } && service != null)
                 {
                     var button = LibraryButton("详情与删除…", () => Manage(ToText(device["deviceId"])));
                     button.Margin = new Thickness(12, 0, 0, 0);
                     trailing.Children.Add(button);
                 }
-                var title = ToText(device["name"]) ?? kind;
-                if (ToText(device["kind"]) == "phone" && ToText(device["deviceId"]) is { Length: > 0 } phoneId)
-                    kind += " · #" + phoneId[^Math.Min(8, phoneId.Length)..];
                 body.Children.Add(SettingsRow(title, kind,
                     LibraryGlyph(pc ? deviceIcon : "M4,1 H12 V15 H4 Z M7,12 H9", "LinkSecondary", 19), trailing));
             }

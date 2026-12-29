@@ -35,7 +35,11 @@ public partial class LinkWindow : UserControl
         InitializeMembership();
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) refresh.Start();
+            if (IsVisible)
+            {
+                nextPhoneRead = default;
+                refresh.Start();
+            }
             else refresh.Stop();
         };
         refresh.Tick += async (_, _) => await RefreshAsync();
@@ -161,7 +165,14 @@ public partial class LinkWindow : UserControl
             }
             statusMisses = 0;
             Summary.Text = state.Message == "后台已就绪" ? "手机连接已开启" : state.Message;
-            Computer.Text = state.Computer;
+            if (directory.Owner != null && (!state.MemberSignedIn || directory.Owner != state.MemberId))
+            {
+                directory = new(null, []);
+                nextPhoneRead = default;
+                DeviceList.Children.Clear();
+                deviceListSig = null;
+            }
+            ShowComputers(state);
             MachineAddress.Text = state.Ready ? AddressText(state.Origin) : "未连接";
             StatusDot.SetResourceReference(ShapeFill, state.Ready && state.Enabled ? "LinkReady" : "LinkSecondary");
             Address.Text = state.Ready ? "局域网连接" : "";
@@ -185,6 +196,7 @@ public partial class LinkWindow : UserControl
                 if (await ReadListAsync("devices") is { } devices)
                 {
                     await ReadMemberPhonesAsync(state);
+                    ShowComputers(state);
                     Invite.Visibility = state.MemberSignedIn ? Visibility.Collapsed : Visibility.Visible;
                     ShowDevices(devices, state.LocalSchedules);
                 }
@@ -203,6 +215,8 @@ public partial class LinkWindow : UserControl
         if (statusMisses < 3) statusMisses++;
         if (statusMisses < 3) return;
         Summary.Text = "正在重连后台";
+        LocalPresence.Text = "本机 · 状态未知";
+        LocalPresence.SetResourceReference(ForegroundProperty, "LinkSecondary");
         StatusDot.SetResourceReference(ShapeFill, "LinkSecondary");
         PhoneEnabled.IsEnabled = false;
         PairingApproval.IsEnabled = false;
@@ -214,11 +228,11 @@ public partial class LinkWindow : UserControl
         SessionApprovalsButton.IsEnabled = false;
     }
 
-    private static async Task<JsonArray?> ReadListAsync(string operation)
+    internal static async Task<JsonArray?> ReadListAsync(string operation, CancellationToken token = default)
     {
         try
         {
-            var reply = await LinkProtocol.CallAsync(new(operation));
+            var reply = await LinkProtocol.CallAsync(new(operation), token);
             return reply.Ok ? reply.Data as JsonArray : null;
         }
         catch (Exception error) when (IsUnavailable(error)) { return null; }
@@ -226,6 +240,42 @@ public partial class LinkWindow : UserControl
 
     private static string AddressText(string? origin) =>
         Uri.TryCreate(origin, UriKind.Absolute, out var uri) ? $"{uri.Host}:{uri.Port}" : "局域网连接";
+
+    private MemberComputer[]? renderedComputers;
+
+    private void ShowComputers(LinkStatus state)
+    {
+        var local = directory.Computers.FirstOrDefault(pc => pc.Local);
+        Computer.Text = local?.Name is { Length: > 0 } alias ? alias : state.Computer;
+        Computer.ToolTip = state.Computer;
+        LocalPresence.Text = state.Ready ? "本机 · 在线" : "本机 · 暂不可用";
+        LocalPresence.SetResourceReference(ForegroundProperty, state.Ready ? "LinkReady" : "LinkSecondary");
+        if (renderedComputers == directory.Computers) return;
+        renderedComputers = directory.Computers;
+        OtherComputers.Children.Clear();
+        ComputerHeading.Text = $"我的电脑 · {1 + renderedComputers.Count(pc => !pc.Local)}";
+        foreach (var pc in renderedComputers.Where(pc => !pc.Local))
+        {
+            var row = new DockPanel { Margin = new Thickness(12, 9, 12, 2) };
+            var presence = new TextBlock { Text = pc.Presence, FontSize = 12,
+                Foreground = (Brush)Resources[pc.Presence == "在线" ? "LinkReady" : "LinkSecondary"] };
+            DockPanel.SetDock(presence, Dock.Right);
+            row.Children.Add(presence);
+            row.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M1,2 H17 V12 H1 Z M9,12 V16 M5,16 H13"),
+                Stroke = (Brush)Resources["LinkSecondary"], StrokeThickness = 1.3,
+                Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center,
+            });
+            var name = pc.Name.Length == 0 ? "电脑" : pc.Name;
+            row.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(pc.Platform) ? name : $"{name} · {pc.Platform}",
+                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 10, 0), ToolTip = name,
+            });
+            OtherComputers.Children.Add(row);
+        }
+    }
 
     private string? deviceListSig;
     private string? agentListSig;
@@ -268,13 +318,16 @@ public partial class LinkWindow : UserControl
         var occupiedCount = list.Count(LinkProtocol.OccupiesPairingSlot);
         var slotsFull = occupiedCount >= LinkProtocol.DeviceSlotCap;
         RevokeAllDevices.Visibility = list.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var now = DateTimeOffset.UtcNow;
+        bool Connected(JsonObject d) => PhoneActivity.Connected(d, PhoneEnabled.IsChecked == true, now);
         var sig = JsonSerializer.Serialize(new
         {
-            localSchedules, directory,
+            localSchedules, directory.Owner, directory.Items, directory.Error,
             devices = list.Select(d =>
                 new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), Platform = PhoneDescription(d, null), Key = Text(d, "memberPhoneKey"), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
-                    Seen = d["lastSeenAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
+                    Online = Connected(d), Seen = PhoneActivity.LastSeen(d)?.ToUnixTimeSeconds() / 60,
+                    Paired = d["pairedAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
                     BotSelection = d["botWorkspaceSelection"],
                     Requested = DirectoryAccessRequests.Contains(Text(d, "deviceGrantId") ?? "") }),
         }, LinkProtocol.Json);
@@ -286,10 +339,11 @@ public partial class LinkWindow : UserControl
             Height = 1, Margin = new Thickness(0, 12, 0, 0),
             Background = (Brush)Resources["LinkLine"],
         });
-        var header = new DockPanel { Margin = new Thickness(2, 8, 0, 0) };
+        var hasDirectory = directory.Owner != null && directory.Error == null;
+        var header = new DockPanel { Margin = new Thickness(2, 12, 0, 0) };
         var counter = new TextBlock
         {
-            Text = $"{occupiedCount}/{LinkProtocol.DeviceSlotCap}", FontSize = 11,
+            Text = $"本机配对名额 · {occupiedCount}/{LinkProtocol.DeviceSlotCap}", FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = (Brush)Resources[slotsFull ? "LinkWarn" : "LinkSecondary"],
             ToolTip = "配对名额占用",
@@ -298,7 +352,8 @@ public partial class LinkWindow : UserControl
         header.Children.Add(counter);
         header.Children.Add(new TextBlock
         {
-            Text = "本机配对的设备", FontWeight = FontWeights.SemiBold, FontSize = 12,
+            Text = hasDirectory ? $"账号中的手机 · {directory.Items.Length}" : "本机配对的设备",
+            FontWeight = FontWeights.SemiBold,
         });
         DeviceList.Children.Add(header);
         if (slotsFull)
@@ -319,7 +374,6 @@ public partial class LinkWindow : UserControl
             });
             return;
         }
-        if (list.Length == 0) header.Visibility = Visibility.Collapsed;
         foreach (var device in list)
         {
             var system = IsSystemGrant(device);
@@ -353,7 +407,8 @@ public partial class LinkWindow : UserControl
             };
             var match = active && !system
                 ? directory.Items.FirstOrDefault(p => p.Key == Text(device, "memberPhoneKey")) : null;
-            var caption = system ? new PhoneCaption(label, "") : PhoneCaption.For(match, label, PhoneDescription(device, null));
+            var caption = system ? new PhoneCaption(label, "") :
+                PhoneCaption.For(match, label, PhoneDescription(device, null), showShortId: true);
             var name = PhoneName(caption);
             var accessibleName = caption.Detail.Length == 0 ? caption.Title : $"{caption.Title} · {caption.Detail}";
             if (DateTimeOffset.TryParse(Text(device, "pairedAt"), out var paired))
@@ -385,12 +440,13 @@ public partial class LinkWindow : UserControl
             }
             foreach (UIElement badge in nameCell.Children) DockPanel.SetDock(badge, Dock.Right);
             nameCell.Children.Add(name);
+            var connected = !system && active && Connected(device);
             var state = new TextBlock
             {
-                Text = active ? (system ? "占用名额" : "已配对")
-                    : occupied ? "已过期 · 占用名额" : "已过期", FontSize = 11,
+                Text = active ? (system ? "占用名额" : connected ? "已连接" : "离线")
+                    : occupied ? "已过期 · 占用名额" : "已过期", FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)Resources[system || !active ? "LinkSecondary" : "LinkAccent"],
+                Foreground = (Brush)Resources[connected ? "LinkReady" : "LinkSecondary"],
             };
             Grid.SetColumn(icon, 0); Grid.SetColumn(nameCell, 1); Grid.SetColumn(state, 2);
             grid.Children.Add(icon); grid.Children.Add(nameCell); grid.Children.Add(state);
@@ -463,15 +519,13 @@ public partial class LinkWindow : UserControl
                 grid.Children.Add(unpair);
             }
             var details = new StackPanel { Margin = new Thickness(21, 4, 0, 0) };
-            if (device["lastSeenAt"] is JsonValue seen && seen.TryGetValue<long>(out var milliseconds) &&
-                milliseconds is > 0 and < 253402300800000L)
-            {
-                details.Children.Add(new TextBlock
-                {
-                    Text = "最近连接 " + DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).ToLocalTime().ToString("MM-dd HH:mm"),
-                    Style = (Style)Resources["SecondaryText"],
-                });
-            }
+            var times = new List<string>();
+            if (PhoneActivity.LastSeen(device) is { } last)
+                times.Add($"上次连接 {last.ToLocalTime():MM-dd HH:mm}");
+            if (DateTimeOffset.TryParse(Text(device, "pairedAt"), out var pairedAt))
+                times.Add($"配对时间 {pairedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+            if (times.Count != 0)
+                details.Children.Add(new TextBlock { Text = string.Join("　", times), Style = (Style)Resources["SecondaryText"] });
             var engines = scopes.Select(s => s.EngineId).Distinct(StringComparer.Ordinal)
                 .OrderByDescending(id => grant == focusGrant && id == focusPhoneEngine)
                 .ThenBy(id => id, StringComparer.Ordinal).ToArray();
@@ -484,8 +538,14 @@ public partial class LinkWindow : UserControl
             var row = new StackPanel();
             row.Children.Add(grid);
             var focus = focusGrant is not null && focusGrant == grant;
-            row.Children.Add(new Expander { Header = $"可用 Agent · {engines.Count(id => !disabled.Contains(id))} 个", Content = details, IsExpanded = focus,
-                Foreground = (Brush)Resources["LinkText"], Margin = new Thickness(0, 4, 0, 0) });
+            var expandKey = "phone:" + grant;
+            if (focus) expanded.Add(expandKey);
+            var expander = new Expander { Header = $"连接详情 · 可用 Agent {engines.Count(id => !disabled.Contains(id))} 个",
+                Content = details, IsExpanded = expanded.Contains(expandKey),
+                Foreground = (Brush)Resources["LinkText"], Margin = new Thickness(0, 4, 0, 0) };
+            expander.Expanded += (_, _) => expanded.Add(expandKey);
+            expander.Collapsed += (_, _) => expanded.Remove(expandKey);
+            row.Children.Add(expander);
             DeviceList.Children.Add(new Border
             {
                 Padding = new Thickness(11, 8, 11, 8), Margin = new Thickness(0, 6, 0, 0),
@@ -503,7 +563,7 @@ public partial class LinkWindow : UserControl
         if (others.Length == 0 && directory.Error == null) return;
         DeviceList.Children.Add(new TextBlock
         {
-            Text = directory.Error ?? $"会员手机 · {others.Length} 台未配对",
+            Text = directory.Error ?? $"未与本机配对 · {others.Length} 台",
             FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 14, 0, 5)
         });
         if (others.Length == 0) return;
@@ -520,7 +580,7 @@ public partial class LinkWindow : UserControl
                 Style = (Style)Resources["SecondaryText"] };
             DockPanel.SetDock(presence, Dock.Right);
             row.Children.Add(presence);
-            row.Children.Add(PhoneName(PhoneCaption.For(phone)));
+            row.Children.Add(PhoneName(PhoneCaption.For(phone, showShortId: true)));
             DeviceList.Children.Add(new Border { Child = row, BorderThickness = new Thickness(0, 0, 0, 1),
                 BorderBrush = (Brush)Resources["LinkLine"] });
         }
