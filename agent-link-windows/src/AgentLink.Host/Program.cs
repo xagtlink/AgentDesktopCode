@@ -227,8 +227,7 @@ internal sealed partial class LinkHost : IDisposable
         var acsUrl = Environment.GetEnvironmentVariable("DEVICE_GATEWAY_ACS_URL");
         if (string.IsNullOrWhiteSpace(acsUrl))
         {
-            variables["DEVICE_GATEWAY_PROFILE"] = "LOCAL_CLI";
-            variables["DEVICE_GATEWAY_HOST_TERMINAL"] = "1";
+            ConfigureLocalGateway(launch);
         }
         else
         {
@@ -367,6 +366,23 @@ internal sealed partial class LinkHost : IDisposable
     {
         var buffer = new char[4096];
         while (await reader.ReadAsync(buffer) != 0) { }
+    }
+
+    internal static void ConfigureLocalGateway(ProcessStartInfo launch)
+    {
+        var variables = launch.Environment;
+        variables["DEVICE_GATEWAY_PROFILE"] = "LOCAL_CLI";
+        variables["DEVICE_GATEWAY_HOST_TERMINAL"] = "1";
+        // ProcessInfo strips the parent environment. ConPTY must resolve powershell.exe
+        // and the shell needs normal command lookup without inheriting other variables.
+        var system = Environment.SystemDirectory;
+        var path = Environment.GetEnvironmentVariable("PATH");
+        variables["PATH"] = string.Join(Path.PathSeparator, new[]
+        {
+            Path.Combine(system, "WindowsPowerShell", "v1.0"), system, path
+        }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        variables["PATHEXT"] = Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD";
+        variables["ComSpec"] = Path.Combine(system, "cmd.exe");
     }
 
     internal static ProcessStartInfo ProcessInfo(string file, string work)
