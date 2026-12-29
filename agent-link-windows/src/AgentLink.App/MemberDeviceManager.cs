@@ -147,6 +147,8 @@ internal sealed class MemberDeviceManager : Window
             var os = (string?)d["platform"];
             var description = string.Join(" · ", new[] { LinkWindow.PlatformName(os) ?? os ?? (string?)d["kind"],
                 (string?)d["osVersion"], (string?)d["clientLabel"], (string?)d["appVersion"] }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            if ((string?)d["kind"] == "phone" && (string?)d["deviceId"] is { Length: > 0 } phoneId)
+                description += " · 登记尾号 " + phoneId[^Math.Min(8, phoneId.Length)..];
             var time = DateTimeOffset.TryParse((string?)d["registeredAt"], out var date)
                 ? date.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "未记录";
             var self = (string?)d["agentInstanceId"] == instance;

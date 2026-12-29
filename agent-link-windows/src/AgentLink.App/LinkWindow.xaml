@@ -157,7 +157,8 @@
                 </TabControl.Template>
                 <TabItem Header="连接" Style="{StaticResource Segment}">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
+                        <StackPanel x:Name="ConnectionDevices">
+                            <TextBlock x:Name="ComputerHeading" Text="我的电脑" FontWeight="SemiBold" Margin="2,0,0,6"/>
                             <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8">
                                 <DockPanel LastChildFill="True">
                                     <Viewbox DockPanel.Dock="Left" Width="20" Height="20" Margin="0,0,11,0"
@@ -166,12 +167,15 @@
                                               StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Stroke="{DynamicResource LinkSecondary}"/>
                                     </Viewbox>
+                                    <TextBlock x:Name="LocalPresence" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                               Margin="10,0,0,0" FontSize="12" Foreground="{DynamicResource LinkSecondary}"/>
                                     <StackPanel>
-                                        <TextBlock x:Name="Computer" Text="这台电脑" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="Computer" Text="这台电脑" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock x:Name="MachineAddress" Text="未连接" Style="{StaticResource SecondaryText}"/>
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
+                            <StackPanel x:Name="OtherComputers"/>
                             <StackPanel x:Name="DeviceList"/>
                             <Button x:Name="RevokeAllDevices" Content="一键解除全部配对…" Click="RevokeAllDevices_Click"
                                     AutomationProperties.Name="一键解除全部配对" HorizontalAlignment="Right"

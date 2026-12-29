@@ -192,6 +192,40 @@ internal static class ContractChecks
             PhoneChoice.For("grant", generic, "已配对", "Control").Detail != "暂无型号" ||
             PhoneChoice.For("other", phones[1], "待确认").ShortId == other.ShortId)
             throw new InvalidOperationException("Phone picker lost the model, short ID or selection key.");
+
+        var local = Row("registered", "pc");
+        local["thisDevice"] = true;
+        local["name"] = "Home";
+        var same = Row("agent:here", "pc");
+        var remote = Row("remote", "pc");
+        remote["agentInstanceId"] = "there";
+        remote["name"] = "Home";
+        var repeated = Row("another-record", "pc");
+        repeated["agentInstanceId"] = "there";
+        var revoked = Row("revoked");
+        revoked["authorization"] = "revoked";
+        var inactive = Row("old", "pc");
+        inactive["presence"] = "revoked";
+        var directory = MemberPhones.FromRows("account", "here",
+            [local, same, remote, repeated, revoked, inactive, Row("file:entry"), Row("a"), Row("a")]);
+        if (directory.Computers.Length != 2 || !directory.Computers[0].Local || directory.Computers[1].Local ||
+            directory.Computers.Any(pc => pc.Name != "Home") || directory.Items.Length != 1 ||
+            PhoneCaption.For(directory.Items[0], "iOS · Example i1", showShortId: true).Detail != "iOS · #" + phones[0].Key[..6])
+            throw new InvalidOperationException("Directory identity, filtering or display ID mismatch.");
+        var fallback = MemberPhones.FromRows("account", "here", [remote], computersOnly: true);
+        if (fallback.Computers.Length != 1 || fallback.Items.Length != 0 || fallback.Error == null)
+            throw new InvalidOperationException("Lost computer-only directory fallback.");
+
+        var now = DateTimeOffset.UtcNow;
+        var testPhone = new JsonObject { ["state"] = "ACTIVE", ["lastSeenAt"] = now.ToUnixTimeMilliseconds() };
+        if (!PhoneActivity.Connected(testPhone, true, now.AddSeconds(119)) ||
+            PhoneActivity.Connected(testPhone, false, now) || PhoneActivity.Connected(testPhone, true, now.AddMinutes(2)) ||
+            PhoneActivity.Connected(testPhone, true, now.AddMinutes(-1)))
+            throw new InvalidOperationException("Phone activity is inconsistent with local connection freshness.");
+        testPhone["grantActive"] = false;
+        if (PhoneActivity.Connected(testPhone, true, now)) throw new InvalidOperationException("Expired grant online.");
+        testPhone["lastSeenAt"] = long.MaxValue;
+        if (PhoneActivity.LastSeen(testPhone) != null) throw new InvalidOperationException("Invalid timestamp accepted.");
     }
 
     private static void MemberLogoutCheck()

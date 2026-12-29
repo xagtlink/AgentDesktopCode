@@ -5,6 +5,60 @@ using System.Text.Json.Nodes;
 
 namespace AgentLink;
 
+public sealed record MemberComputer(string Name, string? Platform, string Presence, bool Local);
+
+public static class MemberDeviceRows
+{
+    public static bool Current(JsonObject row, string? instance) =>
+        (string?)row["kind"] == "pc" && ((bool?)row["thisDevice"] == true ||
+            !string.IsNullOrWhiteSpace(instance) && ((string?)row["agentInstanceId"] == instance ||
+                (string?)row["deviceId"] == "agent:" + instance));
+
+    public static bool Active(JsonObject row) =>
+        (string?)row["deviceId"] is { Length: > 0 } id && !string.IsNullOrWhiteSpace(id) &&
+        !id.StartsWith("file:", StringComparison.Ordinal) &&
+        (string?)row["presence"] != "revoked" && (string?)row["authorization"] != "revoked";
+
+    // Names are editable and several computers can have the same name.
+    public static IEnumerable<JsonObject> Visible(IEnumerable<JsonObject> rows, string? instance)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var instances = new HashSet<string>(StringComparer.Ordinal);
+        var localSeen = false;
+        foreach (var row in rows.Where(Active).OrderByDescending(d => Current(d, instance)))
+        {
+            if ((string?)row["kind"] is not ("pc" or "phone") || !ids.Add((string)row["deviceId"]!)) continue;
+            if ((string?)row["kind"] == "pc")
+            {
+                if ((string?)row["agentInstanceId"] is { Length: > 0 } key && !instances.Add(key)) continue;
+                if (Current(row, instance))
+                {
+                    if (localSeen) continue;
+                    localSeen = true;
+                }
+            }
+            yield return row;
+        }
+    }
+
+    public static string Presence(string? state) => state switch
+    {
+        "online" => "在线", "offline" => "离线", "recently_active" => "最近活跃",
+        "last_active" => "曾经活跃", "local_only" => "本地配对", "legacy" => "文件设备", _ => "状态未知"
+    };
+}
+
+public static class PhoneActivity
+{
+    public static DateTimeOffset? LastSeen(JsonObject device) =>
+        device["lastSeenAt"] is JsonValue value && value.TryGetValue<long>(out var ms) &&
+        ms is > 0 and < 253402300800000L ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
+
+    public static bool Connected(JsonObject device, bool enabled, DateTimeOffset now) =>
+        enabled && (string?)device["state"] == "ACTIVE" && (bool?)device["grantActive"] != false &&
+        LastSeen(device) is { } seen && now >= seen && now - seen < TimeSpan.FromMinutes(2);
+}
+
 public sealed record MemberPhone(string Key, string DirectoryName, string Platform, string Presence)
 {
     public bool DuplicateName { get; init; }
@@ -15,8 +69,7 @@ public sealed record MemberPhone(string Key, string DirectoryName, string Platfo
 
     public static MemberPhone[] FromRows(IEnumerable<JsonObject> rows)
     {
-        var phones = rows.Where(row => (string?)row["kind"] == "phone" &&
-                !string.IsNullOrWhiteSpace((string?)row["deviceId"]))
+        var phones = rows.Where(row => (string?)row["kind"] == "phone" && MemberDeviceRows.Active(row))
             .DistinctBy(row => (string)row["deviceId"]!)
             .Select(row => new MemberPhone(KeyFor((string)row["deviceId"]!),
                 ((string?)row["name"])?.Trim() is { Length: > 0 } title ? title : "手机",
@@ -24,11 +77,7 @@ public sealed record MemberPhone(string Key, string DirectoryName, string Platfo
                 {
                     "android" => "Android", "ios" or "iphone" or "ipad" or "ipados" => "iOS", _ => "手机"
                 },
-                (string?)row["presence"] switch
-                {
-                    "online" => "在线", "offline" => "离线", "recently_active" => "最近活跃",
-                    "last_active" => "曾经活跃", "legacy" => "文件设备", _ => "状态未知"
-                })).ToArray();
+                MemberDeviceRows.Presence((string?)row["presence"]))).ToArray();
         var names = phones.CountBy(p => p.DirectoryName, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
         return phones.Select(p => names[p.DirectoryName] > 1 ? p with { DuplicateName = true } : p).ToArray();
@@ -44,7 +93,8 @@ public sealed record PhoneCaption(string Title, string Detail)
 
     // Current clients send "platform · [device name · ]hardware". A directory
     // alias takes precedence, but legacy directory defaults must not hide a model.
-    public static PhoneCaption For(MemberPhone? phone, string? label = null, string? platformHint = null)
+    public static PhoneCaption For(MemberPhone? phone, string? label = null, string? platformHint = null,
+        bool showShortId = false)
     {
         var directory = phone?.DirectoryName;
         var platform = phone?.Platform ?? platformHint ?? "手机";
@@ -79,7 +129,7 @@ public sealed record PhoneCaption(string Title, string Detail)
             };
             detail = platform == "iOS" ? "iOS · 暂无型号" : "暂无型号";
         }
-        if (phone is { DuplicateName: true }) detail += Separator + "#" + phone.Key[..6];
+        if (phone != null && (showShortId || phone.DuplicateName)) detail += Separator + "#" + phone.Key[..6];
         return new(title, detail);
     }
 }
@@ -104,6 +154,18 @@ public sealed record PhoneChoice(string? Key, string Title, string ShortId = "",
 
 public sealed record MemberPhones(string? Owner, MemberPhone[] Items, string? Error = null)
 {
+    public MemberComputer[] Computers { get; init; } = [];
+
+    public static MemberPhones FromRows(string owner, string instance, IEnumerable<JsonObject> rows, bool computersOnly = false)
+    {
+        var active = MemberDeviceRows.Visible(rows, instance).ToArray();
+        var computers = active.Where(d => (string?)d["kind"] == "pc")
+            .Select(d => new MemberComputer(((string?)d["name"])?.Trim() ?? "", (string?)d["platform"],
+                MemberDeviceRows.Presence((string?)d["presence"]), MemberDeviceRows.Current(d, instance))).ToArray();
+        return new(owner, computersOnly ? [] : MemberPhone.FromRows(active),
+            computersOnly ? "当前服务仅提供电脑目录，暂时无法读取会员手机。" : null) { Computers = computers };
+    }
+
     public static async Task<LinkStatus?> StatusAsync(CancellationToken token)
     {
         var reply = await LinkProtocol.CallAsync(new("status"), token);
@@ -120,14 +182,17 @@ public sealed record MemberPhones(string? Owner, MemberPhone[] Items, string? Er
             if (current is { MemberSignedIn: false }) return new(null, []);
             if (current?.MemberId is not { Length: > 0 } owner) throw new IOException();
             var rows = new List<JsonObject>();
+            var computersOnly = false;
             string? cursor = "0", instance = null;
             do
             {
                 var page = await LinkProtocol.CallFilesAsync(new("memberDeviceDirectory", cursor,
                     new JsonObject { ["instance"] = instance }), token);
                 if (!page.Ok || page.Data?["items"] is not JsonArray items ||
-                    (bool?)page.Data["computersOnly"] == true) throw new IOException();
-                instance = (string?)page.Data["instance"] ?? throw new IOException();
+                    (string?)page.Data["instance"] is not { Length: > 0 } currentInstance ||
+                    instance != null && currentInstance != instance) throw new IOException();
+                instance = currentInstance;
+                computersOnly |= (bool?)page.Data["computersOnly"] == true;
                 rows.AddRange(items.OfType<JsonObject>());
                 var next = (string?)page.Data["nextCursor"];
                 if (next != null && (!int.TryParse(next, out var offset) || offset <= int.Parse(cursor)))
@@ -136,12 +201,12 @@ public sealed record MemberPhones(string? Owner, MemberPhone[] Items, string? Er
             } while (cursor != null);
             var latest = await StatusAsync(token);
             if (latest?.MemberId != owner || !latest.MemberSignedIn) throw new IOException();
-            return new(owner, MemberPhone.FromRows(rows));
+            return FromRows(owner, instance, rows, computersOnly);
         }
         catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException
             or JsonException or InvalidOperationException)
         {
-            return new(null, [], "暂时无法读取会员手机，请刷新重试。");
+            return new(null, [], "暂时无法读取会员设备，请刷新重试。");
         }
     }
 }
