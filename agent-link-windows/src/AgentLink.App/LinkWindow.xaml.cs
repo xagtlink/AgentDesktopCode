@@ -48,6 +48,8 @@ public partial class LinkWindow : UserControl
         SessionApprovalEnabled.IsChecked = true;
         SessionApprovalsButton.Content = Ui.SessionApprovalsButton;
         AutoUpdate.Content = Ui.AutoUpdateLabel;
+        foreach (var minutes in new[] { 15, 30, 60, 120, 180, 300, 480, 720, 1440 })
+            AwakeDuration.Items.Add(new ComboBoxItem { Tag = minutes, Content = minutes < 60 ? $"{minutes} 分钟" : $"{minutes / 60} 小时" });
         PauseMetered.Content = Ui.PauseMeteredLabel;
         UpdateAutostart();
     }
@@ -149,6 +151,7 @@ public partial class LinkWindow : UserControl
         working = true;
         try
         {
+            var readingAwake = awakeVersion;
             var reply = await LinkProtocol.CallAsync(new("status"));
             var state = reply.Ok ? reply.Data?.Deserialize<LinkStatus>(LinkProtocol.Json) : null;
             if (state is null)
@@ -170,6 +173,7 @@ public partial class LinkWindow : UserControl
             Invite.IsEnabled = state.Ready && state.Enabled;
             DirectoryAccessRequests.Set(state.DirectoryRequests ?? []);
             UpdateMembership(state);
+            if (readingAwake == awakeVersion && !savingAwake && !AwakeDuration.IsDropDownOpen) ShowAwake(state.Awake);
             AgentList.IsEnabled = state.Ready;
             DeviceList.IsEnabled = RevokeAllDevices.IsEnabled = state.Ready;
             if (Tabs.SelectedItem == Settings) await RefreshSessionApprovalAsync();
@@ -1450,6 +1454,61 @@ public partial class LinkWindow : UserControl
         }
         catch (Exception error) when (IsUnavailable(error)) { WorkerNotice.Text = "后台暂不可用。"; }
         await RefreshAsync();
+    }
+
+    private bool changingAwake, savingAwake;
+    private int awakeVersion;
+    private AwakeState? lastAwake;
+
+    private void ShowAwake(AwakeState? state)
+    {
+        changingAwake = true;
+        lastAwake = state;
+        KeepAwake.IsEnabled = AwakeDuration.IsEnabled = state != null;
+        KeepAwake.IsChecked = state?.Until != null;
+        if (AwakeDuration.SelectedItem == null || state?.Until != null)
+        {
+            var minutes = state?.Minutes ?? 30;
+            var item = AwakeDuration.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (int)i.Tag == minutes);
+            if (item == null)
+            {
+                item = new ComboBoxItem { Tag = minutes, Content = $"{minutes} 分钟" };
+                AwakeDuration.Items.Add(item);
+            }
+            AwakeDuration.SelectedItem = item;
+        }
+        AwakeNotice.Text = state == null ? "请更新或重启 Link 后台。" : state.Until is { } until
+            ? $"防休眠至 {until.ToLocalTime():MM月dd日 HH:mm}，锁屏后自动结束。"
+            : "重启 Link 后保留剩余时间。锁屏或到期后自动结束。";
+        changingAwake = false;
+    }
+
+    private async void KeepAwake_Click(object sender, RoutedEventArgs e) => await SaveAwakeAsync();
+
+    private async void AwakeDuration_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!changingAwake && KeepAwake.IsChecked == true) await SaveAwakeAsync();
+    }
+
+    private async Task SaveAwakeAsync()
+    {
+        if (savingAwake || AwakeDuration.SelectedItem is not ComboBoxItem { Tag: int minutes }) return;
+        savingAwake = true;
+        awakeVersion++;
+        KeepAwake.IsEnabled = AwakeDuration.IsEnabled = false;
+        try
+        {
+            var id = KeepAwake.IsChecked == true ? minutes.ToString(CultureInfo.InvariantCulture) : "0";
+            var reply = await LinkProtocol.CallAsync(new("setAwake", id));
+            ShowAwake(reply.Data?.Deserialize<AwakeState>(LinkProtocol.Json) ?? lastAwake);
+            if (!reply.Ok) AwakeNotice.Text = "未能更改防休眠，请确认桌面已解锁。";
+        }
+        catch (Exception error) when (IsUnavailable(error))
+        {
+            ShowAwake(lastAwake);
+            AwakeNotice.Text = "后台暂不可用，请稍后重试。";
+        }
+        finally { savingAwake = false; }
     }
 
     private void Autostart_Click(object sender, RoutedEventArgs e)

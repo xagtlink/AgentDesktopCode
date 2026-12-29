@@ -238,6 +238,18 @@
                                 <CheckBox x:Name="CloseToTray" Style="{StaticResource Switch}" Content="关闭主窗口时收起到托盘" Click="CloseToTray_Click"/>
                             </Border>
                             <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,8,0,0">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <ComboBox x:Name="AwakeDuration" DockPanel.Dock="Right" MinWidth="108" Height="32"
+                                                  AutomationProperties.Name="防休眠持续时间" SelectionChanged="AwakeDuration_Changed"/>
+                                        <CheckBox x:Name="KeepAwake" Content="保持电脑唤醒" Style="{StaticResource Switch}"
+                                                  Click="KeepAwake_Click" IsEnabled="False"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="AwakeNotice" Style="{StaticResource SecondaryText}" Margin="0,6,0,0"
+                                               TextWrapping="Wrap" Text="重启 Link 后保留剩余时间。锁屏或到期后自动结束。"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Padding="11" Background="{DynamicResource LinkSubtle}" CornerRadius="8" Margin="0,8,0,0">
                                 <CheckBox x:Name="PairingApproval" Click="PairingApproval_Click" IsEnabled="False"
                                           Content="自动批准配对" Style="{StaticResource Switch}"
                                           ToolTip="扫码和同账号始终直接配对，关闭后可在电脑上批准附近手机发来的请求"/>
