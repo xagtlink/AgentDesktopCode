@@ -5,9 +5,15 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-const { terminalSessions } = await import(pathToFileURL(resolve(process.argv[2])));
+const { loadHostTerminal } = await import(pathToFileURL(resolve(process.argv[2])));
 const cwd = mkdtempSync(join(tmpdir(), 'link 终端 '));
-const service = terminalSessions(cwd, (code, status) => { throw Object.assign(new Error(code), { status }); });
+process.env.DEVICE_GATEWAY_WINDOWS_LINK = '1';
+delete process.env.DEVICE_GATEWAY_HOST_TERMINAL;
+assert.equal(await loadHostTerminal(true, cwd), undefined);
+process.env.DEVICE_GATEWAY_HOST_TERMINAL = '1';
+assert.equal(await loadHostTerminal(false, cwd), undefined);
+const service = await loadHostTerminal(true, cwd);
+assert.ok(service, 'Windows gateway could not load the packaged terminal');
 const owner = new URLSearchParams({ principal: '1'.repeat(64) });
 const request = { mode: 'pty', cols: 80, rows: 24, requestKey: 'release-smoke' };
 const open = () => service.handle('POST', [], request, owner);

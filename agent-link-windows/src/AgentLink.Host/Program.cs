@@ -228,6 +228,7 @@ internal sealed partial class LinkHost : IDisposable
         if (string.IsNullOrWhiteSpace(acsUrl))
         {
             variables["DEVICE_GATEWAY_PROFILE"] = "LOCAL_CLI";
+            variables["DEVICE_GATEWAY_HOST_TERMINAL"] = "1";
         }
         else
         {
