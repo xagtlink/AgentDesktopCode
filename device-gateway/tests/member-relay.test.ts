@@ -335,7 +335,8 @@ it.each([[undefined,4], [6,6], [99,6]] as const)('bounds independent connectors 
         const node = data.assignmentId === 'primary' ? 'a' : String(data.assignmentId).slice(4);
         return Response.json({ticket:data.assignmentId,endpoint:`https://${node}.test`,nodeId:node});
       }
-      if (url.pathname.endsWith('/nodes')) return Response.json({parallelRouting:true,parallelRouteLimit:limit,nodes:Array.from('aabcdefg',nodeId=>({nodeId,selectable:true}))});
+      if (url.pathname.endsWith('/assignments/asg-b')) return Response.json({assignmentId:'asg-b',state:'CLOSED'});
+      if (url.pathname.endsWith('/nodes')) return Response.json({parallelRouting:true,parallelRoutes:[],parallelRouteLimit:limit,nodes:Array.from('aabcdefg',nodeId=>({nodeId,selectable:true}))});
       if (url.pathname.endsWith('/agent/self/revoke')) return Response.json({changed:true});
       if (url.pathname.endsWith('/agent/self')) return Response.json({agentInstanceId:'inst-1',bindingRevision:1});
       throw new Error('unexpected member call '+url.pathname);
@@ -356,6 +357,13 @@ it.each([[undefined,4], [6,6], [99,6]] as const)('bounds independent connectors 
     expect(assignments).toEqual(['primary',...ids]);expect(proofs).toBe(1);
     const b=sockets.get('b.test')![0]!;sockets.get('a.test')![1]!.close();
     expect(b.closed).toBe(false);
+    const current = relay['active']!;
+    await until(()=>!current.syncingParallel,'catalog ready');
+    current.nextParallelCheckAt = 0;
+    await relay['syncParallel'](current);
+    await until(()=>sockets.get('b.test')?.length===2,'closed assignment recreated');
+    expect(b.closed).toBe(true);
+    expect(sockets.get('a.test')![0]!.closed).toBe(false);
     await member.logout();
     await until(()=>[...sockets.values()].flat().every(socket=>socket.closed),'all lanes closed');
     relay.stop();
