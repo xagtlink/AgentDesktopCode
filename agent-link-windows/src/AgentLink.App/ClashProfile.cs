@@ -13,12 +13,12 @@ internal static class ClashProfile
     internal const string Folder = "io.github.clash-verge-rev.clash-verge-rev";
     internal static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Folder);
     internal static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    internal static string Rule(Site site) => $"DOMAIN,{Endpoint(site).Host},DIRECT";
+    internal static string Rule(ProbeNode node) => node.Rule;
 
     internal static YamlMappingNode Map(string text)
     {
         var yaml = new YamlStream();
-        using var input = new StringReader(text.TrimStart('\uFEFF'));
+        using var input = new StringReader(text.TrimStart('﻿'));
         yaml.Load(input);
         if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode is not YamlMappingNode map)
             throw new InvalidDataException();
@@ -57,16 +57,45 @@ internal static class ClashProfile
         return (current, file);
     }
 
+    internal static bool References(string line, ProbeNode node)
+    {
+        if (!node.IsIp) return line.Contains(node.Host, StringComparison.OrdinalIgnoreCase);
+        var fields = line.Split(',', StringSplitOptions.TrimEntries);
+        if (fields.Length >= 2 && fields[0].Replace("-", "").ToUpperInvariant() is "IPCIDR" or "IPCIDR6")
+        {
+            var parts = fields[1].Split('/');
+            if (parts.Length == 2 && System.Net.IPAddress.TryParse(parts[0], out var existing) &&
+                int.TryParse(parts[1], out var prefix) && existing.AddressFamily == node.Address!.AddressFamily &&
+                prefix >= 0 && prefix <= existing.GetAddressBytes().Length * 8)
+            {
+                var target = node.Address.GetAddressBytes();
+                var network = existing.GetAddressBytes();
+                var full = prefix / 8;
+                var remainder = prefix % 8;
+                var same = true;
+                for (var i = 0; i < full && same; i++) same = network[i] == target[i];
+                if (same && remainder > 0)
+                {
+                    var mask = (byte)(0xFF << (8 - remainder));
+                    same = (network[full] & mask) == (target[full] & mask);
+                }
+                return same;
+            }
+            return false;
+        }
+        return line.Contains(node.Host, StringComparison.OrdinalIgnoreCase);
+    }
+
     // Splice only the list prefix and validate the parsed result. The backup
     // restores the original inline [] syntax and the exact original bytes.
-    internal static string Add(string text, string key, Site[] sites)
+    internal static string Add(string text, string key, IReadOnlyList<ProbeNode> nodes)
     {
-        var rules = sites.Select(Rule).ToArray();
+        var rules = nodes.Select(Rule).ToArray();
         if (rules.Length == 0 || rules.Distinct().Count() != rules.Length) throw new InvalidDataException();
         var existing = Values(Map(text), key);
-        if (existing.Any(x => sites.Any(site => x.Contains(Endpoint(site).Host, StringComparison.OrdinalIgnoreCase))))
+        if (existing.Any(x => nodes.Any(node => References(x, node))))
             throw new InvalidDataException();
-        var matches = Regex.Matches(text, @"(?m)^(?:\uFEFF)?" + Regex.Escape(key) + @":[ \t]*(?:\[\])?[ \t]*(?:\r?\n|\z)");
+        var matches = Regex.Matches(text, @"(?m)^(?:﻿)?" + Regex.Escape(key) + @":[ \t]*(?:\[\])?[ \t]*(?:\r?\n|\z)");
         if (matches.Count != 1) throw new InvalidDataException();
         var header = matches[0];
         var tail = text[(header.Index + header.Length)..];
@@ -80,22 +109,22 @@ internal static class ClashProfile
 
     // Verge may regenerate the runtime after a restart. Remove only our
     // exact leading entries, including when Verge changed the indentation.
-    internal static string RemoveRuntime(string text, Site[] sites)
+    internal static string RemoveRuntime(string text, IReadOnlyList<ProbeNode> nodes)
     {
         var existing = Values(Map(text), "rules");
-        if (!existing.Take(sites.Length).SequenceEqual(sites.Select(Rule))) throw new InvalidDataException();
+        if (!existing.Take(nodes.Count).SequenceEqual(nodes.Select(Rule))) throw new InvalidDataException();
         var header = Regex.Match(text, @"(?m)^rules:[ \t]*\r?\n");
         if (!header.Success) throw new InvalidDataException();
         var start = header.Index + header.Length;
         var end = start;
-        foreach (var site in sites)
+        foreach (var node in nodes)
         {
-            var line = Regex.Match(text[end..], @"\A *- +" + Regex.Escape(Rule(site)) + @"[ \t]*\r?\n");
+            var line = Regex.Match(text[end..], @"\A *- +" + Regex.Escape(Rule(node)) + @"[ \t]*\r?\n");
             if (!line.Success) throw new InvalidDataException();
             end += line.Length;
         }
         var updated = text.Remove(start, end - start);
-        if (!Values(Map(updated), "rules").SequenceEqual(existing.Skip(sites.Length))) throw new InvalidDataException();
+        if (!Values(Map(updated), "rules").SequenceEqual(existing.Skip(nodes.Count))) throw new InvalidDataException();
         return updated;
     }
 

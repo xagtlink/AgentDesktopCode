@@ -9,13 +9,19 @@ namespace AgentLink;
 
 internal partial class ConnectionTestWindow : Window
 {
+    private sealed class CatalogUnavailableException : Exception
+    {
+        public CatalogUnavailableException(string message) : base(message) { }
+    }
+
     private CancellationTokenSource? running;
     private DirectPlan? plan;
     private readonly List<Result> current = [];
     private readonly List<Result> comparisons = [];
     private string? currentVersion, comparisonVersion;
     private VpnClient? detected;
-    private Site[] suggested = [];
+    private ProbeNode[] suggested = [];
+    private Catalog? catalog;
     private bool changing;
     internal static string Label => T("连接测试", "Connection test");
 
@@ -75,7 +81,6 @@ internal partial class ConnectionTestWindow : Window
         bool refresh = group == ProbeGroup.Current;
         var rows = refresh ? current : comparisons;
         var status = refresh ? Progress : CompareStatus;
-        var targets = Targets(group);
         rows.Clear();
         plan = null;
         suggested = [];
@@ -87,6 +92,7 @@ internal partial class ConnectionTestWindow : Window
         Run.IsEnabled = !refresh;
         if (refresh)
         {
+            catalog = null;
             currentVersion = null;
             Refresh.Content = T("取消", "Cancel");
             Progress.Text = T("默认网络 · 刷新中…", "Default network · Refreshing…");
@@ -99,15 +105,43 @@ internal partial class ConnectionTestWindow : Window
         {
             comparisonVersion = null;
             Run.Content = T("取消测试", "Cancel");
-            CompareStatus.Text = $"0/{targets.Length}";
+            CompareStatus.Text = "…";
         }
         DrawRows(pending: !refresh);
         try
         {
+            if (refresh || catalog is not { Nodes.Length: > 0 })
+            {
+                Catalog loaded;
+                try { loaded = await Task.Run(() => LoadCatalogAsync(token), token); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) when (!token.IsCancellationRequested)
+                {
+                    throw new CatalogUnavailableException(T(
+                        "无法读取中继节点，请检查本机后台并重试。",
+                        "Couldn't load relay nodes. Check the local host and try again."));
+                }
+                token.ThrowIfCancellationRequested();
+                if (loaded.Nodes.Length == 0)
+                    throw new CatalogUnavailableException(T("没有可用的中继节点。", "No relay nodes are available."));
+                catalog = loaded;
+            }
+            var nodes = catalog.Nodes;
+            var targets = Targets(group, nodes);
+            if (refresh)
+            {
+                Progress.Text = T("默认网络 · 刷新中…", "Default network · Refreshing…");
+                DrawCurrent(pending: true);
+            }
+            else
+            {
+                CompareStatus.Text = $"0/{targets.Length}";
+                DrawRows(pending: true);
+            }
             var localTask = refresh ? Task.Run(() => LocalConnection.ReadAsync(token), token) : null;
-            var readyTask = refresh ? Task.Run(() => ReadyAsync(token), token) : null;
+            var readyTask = refresh ? Task.Run(() => ReadyAsync(catalog.Api, token), token) : null;
             var probes = targets.Select(t =>
-                Task.Run(() => MeasureAsync(t.Site, t.Path, token), token)).ToList();
+                Task.Run(() => MeasureAsync(t.Node, t.Path, token), token)).ToList();
             while (probes.Count != 0)
             {
                 var completed = await Task.WhenAny(probes).WaitAsync(token);
@@ -130,7 +164,7 @@ internal partial class ConnectionTestWindow : Window
             }
             token.ThrowIfCancellationRequested();
             var results = current.Concat(comparisons).ToList();
-            plan = await Task.Run(() => ClashOptimizer.PreviewAsync(results, token), token);
+            plan = await Task.Run(() => ClashOptimizer.PreviewAsync(results, nodes, token), token);
             try { detected = VpnClient.Unique(VpnClient.Running().Keys); }
             catch (Exception) { detected = null; }
             token.ThrowIfCancellationRequested();
@@ -139,7 +173,7 @@ internal partial class ConnectionTestWindow : Window
             else comparisonVersion = plan?.Version;
             // Never offer a write based on samples from different profiles.
             if (plan is { Restore: false, Client.Kind: not ClashKind.Sparkle } && currentVersion != comparisonVersion)
-                plan = plan with { Sites = [] };
+                plan = plan with { Nodes = [] };
             suggested = currentVersion == comparisonVersion ? VpnRules.Suggest(results) : [];
             ClientTitle.Text = detected?.Name ?? "VPN";
             ConfigText.Text = DescribeConfig(results);
@@ -150,6 +184,11 @@ internal partial class ConnectionTestWindow : Window
             DrawRows();
         }
         catch (OperationCanceledException) { Incomplete(T("已取消", "Cancelled")); }
+        catch (CatalogUnavailableException error)
+        {
+            source.Cancel();
+            Incomplete(error.Message);
+        }
         catch (Exception)
         {
             source.Cancel();
@@ -182,13 +221,18 @@ internal partial class ConnectionTestWindow : Window
 
     private void DrawCurrent(bool pending = false)
     {
-        Set(Site.Relay, RelayPath, RelayLatency);
-        Set(Site.Service, ServicePath, ServiceLatency);
-        void Set(Site site, TextBlock title, TextBlock latency)
+        var nodes = catalog?.Nodes ?? [];
+        var left = nodes.FirstOrDefault(node => node.Id == catalog?.ActiveId) ??
+            Preferred(current)?.Node ?? nodes.FirstOrDefault();
+        var right = nodes.FirstOrDefault(ConnectionProbe.IsServiceNode) ??
+            nodes.FirstOrDefault(node => string.Equals(node.Host, catalog?.Api.Host, StringComparison.OrdinalIgnoreCase));
+        Set(left, RelayPath, RelayLatency, T("中继节点", "Relay nodes"));
+        Set(right, ServicePath, ServiceLatency, catalog?.Api.Host ?? "—");
+        void Set(ProbeNode? node, TextBlock title, TextBlock latency, string fallback)
         {
-            var result = current.FirstOrDefault(r => r.Site == site);
+            var result = node == null ? null : current.FirstOrDefault(r => r.Node.Matches(node));
             var path = result?.Direct is bool direct ? PathName(direct) : result?.Tunnel == true ? "VPN" : null;
-            var name = NodeTitle(site);
+            var name = node == null ? fallback : NodeTitle(node);
             title.Text = path == null ? name : $"{name} · {path}";
             latency.Text = result == null ? pending ? "…" : "—" :
                 result.Median.HasValue ? Ms(result.Median) : ErrorText(result.Error);
@@ -211,10 +255,10 @@ internal partial class ConnectionTestWindow : Window
         TailExit.Text = local.Tail == TailState.ExitNode ? T("出口节点  已启用", "Exit node  Enabled") : T("出口节点  未启用", "Exit node  Off");
     }
 
-    internal static string NodeTitle(Site site)
+    internal static string NodeTitle(ProbeNode node)
     {
-        var role = site == Site.Relay ? T("中继", "Relay") : T("服务", "Service");
-        return $"{role} · {NodeCode(site)}";
+        var role = ConnectionProbe.IsServiceNode(node) ? T("服务", "Service") : T("中继", "Relay");
+        return $"{role} · {node.Code}";
     }
 
     private static string PathName(bool direct) => direct ? T("直连", "Direct") : T("代理", "Proxy");
@@ -238,11 +282,18 @@ internal partial class ConnectionTestWindow : Window
         Rows.Children.Clear();
         AddRow([T("节点代号", "Node code"), T("路径", "Path"), T("建连", "Setup"),
             T("往返采样 (ms)", "Samples (ms)"), T("中位数", "Median")], header: true);
-        foreach (var (site, path) in Targets(ProbeGroup.Comparison))
+        var nodes = catalog?.Nodes ?? [];
+        if (nodes.Length == 0)
         {
-            var name = NodeCode(site);
+            if (pending) AddRow(["…", "—", "—", "—", "…"]);
+            else if (catalog != null) AddRow([T("暂无可用中继节点", "No relay nodes"), "—", "—", "—", "—"]);
+            return;
+        }
+        foreach (var (node, path) in Targets(ProbeGroup.Comparison, nodes))
+        {
+            var name = node.Code;
             var label = PathName(path == Route.Physical);
-            var r = comparisons.FirstOrDefault(row => row.Site == site && row.Path == path);
+            var r = comparisons.FirstOrDefault(row => row.Node.Matches(node) && row.Path == path);
             if (r == null)
             {
                 AddRow([name, label, "—", "—", pending ? "…" : "—"]);
@@ -253,7 +304,7 @@ internal partial class ConnectionTestWindow : Window
             var value = r.Median.HasValue ? Ms(r.Median) : ErrorText(r.Error);
             var color = r.Median.HasValue ? "LinkReady" :
                 r.Error is Failure.NoAdapter or Failure.NoPublicAddress or Failure.NoProxy ? "LinkSecondary" : "LinkWarn";
-            var badge = MarkDefault(current.FirstOrDefault(row => row.Site == site), r);
+            var badge = MarkDefault(current.FirstOrDefault(row => row.Node.Matches(node)), r);
             AddRow([name, label, Ms(r.ConnectMs), samples, value], badge: badge, color: color);
         }
     }
@@ -296,20 +347,28 @@ internal partial class ConnectionTestWindow : Window
         var tun = plan?.Tun == true || results.Any(r => r.Tunnel) ? T("已开启", "On") :
             plan?.Tun == false ? T("已关闭", "Off") : T("未确认", "Unknown");
         var lines = new List<string> { $"{ClientTitle.Text}     TUN  {tun}" };
-        foreach (var r in results.Where(r => r.Path == Route.Default).OrderBy(r => r.Site))
+        var nodes = catalog?.Nodes ?? [];
+        var defaultResults = results.Where(r => r.Path == Route.Default).OrderBy(r =>
+        {
+            var index = Array.FindIndex(nodes, node => node.Matches(r.Node));
+            return index >= 0 ? index : int.MaxValue;
+        }).ThenBy(r => r.Node.Code, StringComparer.OrdinalIgnoreCase);
+        foreach (var r in defaultResults)
         {
             var path = r.Direct is bool direct ? PathName(direct) : T("未确认", "Unverified");
             var setup = T("建连", "Setup");
             var samples = r.Samples is { Length: > 0 } ? string.Join(" / ", r.Samples) + " ms" : "—";
-            lines.Add($"{NodeCode(r.Site)}    {Endpoint(r.Site).Host}:{Endpoint(r.Site).Port}    {path}    {setup} {Ms(r.ConnectMs)}    {samples}");
+            lines.Add($"{r.Node.Code}    {r.Node.ProbeUri.Host}:{r.Node.Port}    {path}    {setup} {Ms(r.ConnectMs)}    {samples}");
         }
         if (plan is { Active: true }) lines.Add(plan.Preview);
         else if (plan is { Restore: true }) lines.Add(T("已保留原配置备份", "Previous profile backed up"));
         if (plan?.Active == true)
-            foreach (var site in plan.Sites)
+            foreach (var node in plan.Nodes)
             {
-                var now = results.FirstOrDefault(r => r.Site == site && r.Path == plan.Path)?.Median;
-                if (now.HasValue) lines.Add($"{NodeCode(site)}    {Ms(plan.Before[(int)site])} → {Ms(now)}");
+                var now = results.FirstOrDefault(r => r.Node.Matches(node) && r.Path == plan.Path)?.Median;
+                if (!now.HasValue) continue;
+                plan.Before.TryGetValue(node.Id, out var before);
+                lines.Add($"{node.Code}    {Ms(before)} → {Ms(now)}");
             }
         return string.Join(Environment.NewLine, lines);
     }
@@ -327,7 +386,9 @@ internal partial class ConnectionTestWindow : Window
     private async void Optimize_Click(object sender, RoutedEventArgs e)
     {
         if (changing || running != null) return;
-        var picker = new VpnRulesWindow(plan, detected, suggested, current.Count > 0 && comparisons.Count > 0 && currentVersion == comparisonVersion) { Owner = this };
+        var picker = new VpnRulesWindow(plan, detected, suggested,
+            current.Count > 0 && comparisons.Count > 0 && currentVersion == comparisonVersion,
+            catalog?.Nodes ?? Array.Empty<ProbeNode>()) { Owner = this };
         picker.ShowDialog();
         if (picker.TestAgain) await RetestAsync();
         else if (picker.ReviewManaged is { } selected) await ReviewAsync(selected);
@@ -335,14 +396,14 @@ internal partial class ConnectionTestWindow : Window
 
     private async Task ReviewAsync(DirectPlan selected)
     {
-        if (selected.Sites.Length == 0 || changing || running != null) return;
+        if (selected.Nodes.Length == 0 || changing || running != null) return;
         var title = selected.Client.Name + (selected.Restore
-            ? T(" · 恢复原配置", " · Restore rules") : T(" · 为 Beta 域名启用直连", " · Use DIRECT for Beta domains"));
+            ? T(" · 恢复原配置", " · Restore rules") : T(" · 为选中的地址启用直连", " · Use DIRECT for selected addresses"));
         var action = selected.Restore
             ? T("移除以下规则并恢复当前订阅原有的规则扩展。", "Remove these rules and restore the original profile rules.")
             : T("备份当前订阅的规则扩展，再将以下规则加到最前面。验证失败时会尝试恢复。", "Back up the profile rules and prepend these entries. A failed check triggers a rollback attempt.");
-        var scope = T("匹配所有应用对上述域名的访问。服务节点也用于 Beta 登录。将重载 Clash 配置，现有连接可能需要重连。不会更换代理节点或写入 Windows 路由。",
-            "Applies to these domains in all apps. The service node also handles Beta sign-in. Clash will reload. Existing connections may need to reconnect. Proxy selection and Windows routes are left alone.");
+        var scope = T("匹配所有应用对上述域名或 IP 地址的访问。服务节点也用于 Beta 登录。将重载 Clash 配置，现有连接可能需要重连。不会更换代理节点或写入 Windows 路由。",
+            "Applies to these hosts or IP addresses in all apps. The service node also handles Beta sign-in. Clash will reload. Existing connections may need to reconnect. Proxy selection and Windows routes are left alone.");
         if (selected.Client.Kind == ClashKind.Sparkle && !selected.Restore)
             action = T("为当前订阅保存独立覆写，重载并验证直连。验证失败时会尝试恢复。",
                 "Save a separate override for this profile, reload and verify DIRECT. Failed checks trigger rollback.");
