@@ -297,6 +297,25 @@ export class MemberRelay {
       const limit = typeof advertised === 'number' && Number.isInteger(advertised) && advertised > 0
         ? Math.min(6, advertised) : 4;
       const candidates = [...new Set(eligible.map(node => String(node.nodeId)))].slice(0, limit);
+      // A socket can outlive its assignment across a control-plane outage.
+      // A delayed operations snapshot alone must not evict a good lane.
+      const routes = catalog.parallelRoutes;
+      if (Array.isArray(routes)) {
+        await Promise.all([...relay.parallel].map(async ([node, lane]) => {
+          const id = lane.assignmentId;
+          if (!id || routes.some(r => isRecord(r) && r.assignmentId === id && r.state === 'ACTIVE' &&
+              r.activeNodeId === node && r.parallelNodeId === node)) return;
+          const current = await this.request(relay)('GET', '/member/relay/assignments/' +
+            encodeURIComponent(id), undefined).catch(() => undefined);
+          if (!current || current.assignmentId !== id || this.active !== relay || relay.parallel.get(node) !== lane) return;
+          if (current.state === 'CLOSED' || current.state === 'UNAVAILABLE' ||
+              (current.state === 'ACTIVE' && typeof current.activeNodeId === 'string' && current.activeNodeId !== node)) {
+            relay.parallel.delete(node);
+            lane.abort.abort();
+          }
+        }));
+        if (this.active !== relay || relay.abort.signal.aborted) return;
+      }
       for (const node of candidates) {
         if (relay.parallel.size >= limit) break;
         if (relay.parallel.has(node)) continue;
@@ -384,7 +403,8 @@ export class MemberRelay {
       const path = `/member/relay/assignments/${encodeURIComponent(id)}`;
       const assignment = await this.request(relay)('GET', path, undefined);
       const expected = assignment.pendingNodeId ?? assignment.activeNodeId;
-      if (this.active === relay && typeof expected === 'string' && expected !== relay.dialingNodeId) {
+      if (this.active === relay && (assignment.state === 'UNAVAILABLE' || assignment.state === 'CLOSED' ||
+          (typeof expected === 'string' && expected !== relay.dialingNodeId))) {
         relay.channel?.abort();
       }
     } finally {
