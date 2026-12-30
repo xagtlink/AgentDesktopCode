@@ -60,7 +60,7 @@ internal sealed class VpnGuideWindow : Window
         return reader.ReadToEnd();
     }
 
-    private static void Render(StackPanel panel, string markdown)
+    private void Render(StackPanel panel, string markdown)
     {
         var lines = markdown.Replace("\r\n", "\n").Split('\n');
         var code = false;
@@ -76,8 +76,8 @@ internal sealed class VpnGuideWindow : Window
             {
                 panel.Children.Add(new Border
                 {
-                    Background = (Brush)Application.Current.FindResource("LinkCard"),
-                    BorderBrush = (Brush)Application.Current.FindResource("LinkLine"),
+                    Background = (Brush)FindResource("LinkCard"),
+                    BorderBrush = (Brush)FindResource("LinkLine"),
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(10, 7, 10, 7),
