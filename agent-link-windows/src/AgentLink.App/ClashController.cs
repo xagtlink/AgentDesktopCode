@@ -16,11 +16,13 @@ internal sealed class ClashController : IDisposable
     private readonly HttpClient http;
     private readonly string runtimePath;
     private readonly ClashClient client;
+    private readonly IReadOnlyList<ProbeNode> nodes;
     internal bool Tun { get; private set; }
     internal bool HandlesProxy { get; private set; }
-    internal ClashController(ClashClient client)
+    internal ClashController(ClashClient client, IReadOnlyList<ProbeNode> nodes)
     {
         this.client = client;
+        this.nodes = nodes;
         runtimePath = client.Paths().Runtime;
         var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
         Uri address;
@@ -67,8 +69,8 @@ internal sealed class ClashController : IDisposable
         var fileTun = config.Children.TryGetValue("tun", out var t) && t is YamlDotNet.RepresentationModel.YamlMappingNode tun
             ? Scalar(tun, "enable") : null;
         if (!bool.TryParse(fileTun ?? "false", out var expected) || expected != Tun) throw new InvalidDataException();
-        HandlesProxy = !Tun && Enum.GetValues<Site>().All(s =>
-            MatchesProxy(ProxyFor(Endpoint(s), HttpClient.DefaultProxy), live));
+        HandlesProxy = !Tun && nodes.Count > 0 && nodes.All(node =>
+            MatchesProxy(ProxyFor(node.ProbeUri, HttpClient.DefaultProxy), live));
         var rules = (await Get("rules", token)).GetProperty("rules");
         if (!SameRules(Values(config, "rules"), rules)) throw new InvalidDataException();
     }
@@ -79,7 +81,7 @@ internal sealed class ClashController : IDisposable
 
     // Match only this open test socket. Never log, save or surface unrelated
     // connections. An unverified tunnel is not evidence of a proxy exit.
-    internal static async Task<bool?> IsDirectAsync(Site site, IPEndPoint local, CancellationToken token)
+    internal static async Task<bool?> IsDirectAsync(ProbeNode node, IPEndPoint local, CancellationToken token)
     {
         using var lookup = CancellationTokenSource.CreateLinkedTokenSource(token);
         lookup.CancelAfter(TimeSpan.FromSeconds(1));
@@ -87,27 +89,26 @@ internal sealed class ClashController : IDisposable
         {
             var client = ClashClient.Running();
             if (client == null) return null;
-            using var controller = new ClashController(client);
+            using var controller = new ClashController(client, [node]);
             var snapshot = await controller.Get("connections", lookup.Token);
-            return MatchExit(snapshot.GetProperty("connections"), site, local);
+            return MatchExit(snapshot.GetProperty("connections"), node, local);
         }
         catch (Exception) when (!token.IsCancellationRequested) { return null; }
     }
 
-    internal static bool? MatchExit(JsonElement connections, Site site, IPEndPoint local)
+    internal static bool? MatchExit(JsonElement connections, ProbeNode node, IPEndPoint local)
     {
-        var endpoint = Endpoint(site);
         bool? direct = null;
         foreach (var connection in connections.EnumerateArray())
         {
             if (!connection.TryGetProperty("metadata", out var meta) ||
                 !meta.TryGetProperty("host", out var host) ||
-                !endpoint.Host.Equals(host.GetString(), StringComparison.OrdinalIgnoreCase) ||
+                !node.Host.Equals(host.GetString(), StringComparison.OrdinalIgnoreCase) ||
                 !meta.TryGetProperty("network", out var net) || net.GetString() != "tcp" ||
                 !meta.TryGetProperty("sourcePort", out var port) || port.ToString() != local.Port.ToString() ||
                 !meta.TryGetProperty("sourceIP", out var ip) || !IPAddress.TryParse(ip.GetString(), out var source) ||
                 !source.MapToIPv6().Equals(local.Address.MapToIPv6()) ||
-                !meta.TryGetProperty("destinationPort", out var dest) || dest.ToString() != endpoint.Port.ToString())
+                !meta.TryGetProperty("destinationPort", out var dest) || dest.ToString() != node.Port.ToString())
                 continue;
             if (direct.HasValue || !connection.TryGetProperty("chains", out var chain) ||
                 chain.ValueKind != JsonValueKind.Array || chain.GetArrayLength() == 0) return null;
@@ -180,9 +181,14 @@ internal sealed class ClashController : IDisposable
         await CheckAsync(runtime, token);
     }
 
-    internal async Task<IPAddress> RealAddressAsync(Site site, CancellationToken token)
+    internal async Task<IPAddress> RealAddressAsync(ProbeNode node, CancellationToken token)
     {
-        var response = await Get("dns/query?type=A&name=" + Endpoint(site).Host, token);
+        if (node.Address is { } literal)
+        {
+            if (PublicIp(literal)) return literal;
+            throw new SocketException((int)SocketError.HostNotFound);
+        }
+        var response = await Get("dns/query?type=A&name=" + node.Host, token);
         if (response.TryGetProperty("Answer", out var answers) && answers.ValueKind == JsonValueKind.Array)
             foreach (var a in answers.EnumerateArray())
                 if (a.GetProperty("type").GetInt32() == 1 &&
@@ -202,7 +208,7 @@ internal sealed class ClashController : IDisposable
 // stay unchanged even when the system resolver returns a synthetic address.
 internal static class PhysicalPath
 {
-    internal static async Task<Stream> ConnectAsync(Site site, CancellationToken token)
+    internal static async Task<Stream> ConnectAsync(ProbeNode node, CancellationToken token)
     {
         var tunnels = TunnelAddresses();
         var adapters = NetworkInterface.GetAllNetworkInterfaces()
@@ -216,21 +222,27 @@ internal static class PhysicalPath
         if (adapters.Count != 1) throw new InvalidOperationException();
         var adapter = adapters[0];
         var index = adapter.GetIPv4Properties().Index;
-        var endpoint = Endpoint(site);
-        var ip = (await Dns.GetHostAddressesAsync(endpoint.Host, AddressFamily.InterNetwork, token))
-            .FirstOrDefault(ClashController.PublicIp);
-        if (ip == null)
+        IPAddress? ip;
+        if (node.Address is { } literal)
+            ip = ClashController.PublicIp(literal) ? literal : null;
+        else
         {
-            var client = ClashClient.Running() ?? throw new SocketException((int)SocketError.HostNotFound);
-            using var controller = new ClashController(client);
-            ip = await controller.RealAddressAsync(site, token);
+            ip = (await Dns.GetHostAddressesAsync(node.Host, AddressFamily.InterNetwork, token))
+                .FirstOrDefault(ClashController.PublicIp);
+            if (ip == null)
+            {
+                var client = ClashClient.Running() ?? throw new SocketException((int)SocketError.HostNotFound);
+                using var controller = new ClashController(client, [node]);
+                ip = await controller.RealAddressAsync(node, token);
+            }
         }
+        if (ip == null) throw new SocketException((int)SocketError.HostNotFound);
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
             const SocketOptionName ipUnicastIf = (SocketOptionName)31;
             socket.SetSocketOption(SocketOptionLevel.IP, ipUnicastIf, IPAddress.HostToNetworkOrder(index));
-            await socket.ConnectAsync(ip, endpoint.Port, token);
+            await socket.ConnectAsync(ip, node.Port, token);
             if (socket.LocalEndPoint is not IPEndPoint source ||
                 !adapter.UnicastAddresses.Any(a => a.Address.Equals(source.Address))) throw new InvalidOperationException();
             return new NetworkStream(socket, ownsSocket: true);

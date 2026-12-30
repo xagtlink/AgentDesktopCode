@@ -12,45 +12,70 @@ namespace AgentLink;
 internal partial class VpnRulesWindow : Window
 {
     private readonly DirectPlan? plan;
-    private readonly Site[] defaults;
+    private readonly ProbeNode[] defaults;
+    private readonly ProbeNode[] allNodes;
+    private readonly List<(ProbeNode Node, CheckBox Box)> choices = [];
     private readonly bool compared;
     internal DirectPlan? ReviewManaged { get; private set; }
     internal bool TestAgain { get; private set; }
     private VpnClient SelectedClient => (VpnClient)Clients.SelectedItem;
-    private Site[] Sites => Enum.GetValues<Site>().Where(s =>
-        (s == Site.Relay ? RelayNode : ServiceNode).IsChecked == true).ToArray();
+    private ProbeNode[] Sites => choices.Where(choice => choice.Box.IsChecked == true)
+        .Select(choice => choice.Node).ToArray();
 
-    internal VpnRulesWindow(DirectPlan? plan, VpnClient? detected, Site[] suggested, bool compared)
+    private static ProbeNode[] MergeSources(params IEnumerable<ProbeNode>?[] sources)
+    {
+        var result = new List<ProbeNode>();
+        foreach (var node in sources.Where(source => source != null).SelectMany(source => source!))
+            if (!result.Any(existing => existing.Matches(node))) result.Add(node);
+        return result.ToArray();
+    }
+
+    internal VpnRulesWindow(DirectPlan? plan, VpnClient? detected, ProbeNode[] suggested, bool compared,
+        IReadOnlyList<ProbeNode>? catalog = null)
     {
         InitializeComponent();
         LinkTheme.Apply(Resources);
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 24);
         this.plan = plan;
         this.compared = compared;
-        defaults = suggested.Length > 0 ? suggested : Enum.GetValues<Site>();
+        allNodes = MergeSources(catalog, plan?.Coverage, plan?.Nodes, suggested);
+        defaults = suggested.Length > 0 ? suggested : allNodes;
         Title = Heading.Text = T("优化配置 · Beta", "Optimize settings · Beta");
         Status.Text = detected == null ? T("请选择客户端。预览和导出不会修改正在运行的配置。",
             "Choose a client. Preview and export leave running profiles unchanged.") :
             T($"检测到 {detected.Name}。可为其他客户端准备规则。", $"Detected {detected.Name}. You can also prepare rules for another client.");
-        RelayNode.Content = ConnectionTestWindow.NodeTitle(Site.Relay);
-        ServiceNode.Content = ConnectionTestWindow.NodeTitle(Site.Service);
+        foreach (var node in allNodes)
+        {
+            var box = new CheckBox
+            {
+                Content = ConnectionTestWindow.NodeTitle(node),
+                Margin = new Thickness(0, 0, 22, 6),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            box.SetResourceReference(Control.ForegroundProperty, "LinkText");
+            box.Click += Changed;
+            choices.Add((node, box));
+            NodeChoices.Children.Add(box);
+        }
         Retest.Content = T("返回并重测", "Retest");
         Guide.Content = T("使用说明", "Guide");
         Clients.ItemsSource = VpnClient.All;
         Clients.SelectedItem = detected ?? VpnClient.All[0];
     }
 
-    private bool CanReview => plan is { Sites.Length: > 0 } && plan.Client.Name == SelectedClient.Name;
+    private bool CanReview => plan is { Nodes.Length: > 0 } && plan.Client.Name == SelectedClient.Name;
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
         if (Clients.SelectedItem == null) return;
         var managed = SelectedClient.Managed;
-        bool Selectable(Site site) => !managed || CanReview && !plan!.Restore && plan.Sites.Contains(site);
-        RelayNode.IsEnabled = Selectable(Site.Relay);
-        ServiceNode.IsEnabled = Selectable(Site.Service);
-        var sites = CanReview ? plan!.Sites : defaults;
-        RelayNode.IsChecked = sites.Contains(Site.Relay);
-        ServiceNode.IsChecked = sites.Contains(Site.Service);
+        bool Selectable(ProbeNode node) =>
+            !managed || CanReview && !plan!.Restore && plan.Nodes.Any(selected => selected.Matches(node));
+        var sites = CanReview ? plan!.Nodes : defaults;
+        foreach (var (node, box) in choices)
+        {
+            box.IsEnabled = Selectable(node);
+            box.IsChecked = sites.Any(selected => selected.Matches(node));
+        }
         ContentScroll.ScrollToTop();
         Draw();
     }
@@ -63,19 +88,20 @@ internal partial class VpnRulesWindow : Window
         Feedback.Text = "";
         var sites = Sites;
         var hiddify = client.Kind == VpnKind.Hiddify;
-        var copyDomains = client.Managed || hiddify;
+        var copyAddresses = client.Managed || hiddify;
         Action.IsEnabled = sites.Length != 0 && (!client.Managed || CanReview);
         Action.Content = client.Managed
             ? (CanReview && plan!.Restore ? T("预览恢复…", "Review undo…") : T("保存并应用", "Save and apply"))
             : hiddify ? T("合并导出…", "Merge export…") : T("保存规则…", "Save rules…");
-        Copy.Content = copyDomains ? T("复制域名", "Copy domains") : T("复制规则", "Copy rules");
+        Copy.Content = copyAddresses ? T("复制地址", "Copy addresses") : T("复制规则", "Copy rules");
         Copy.IsEnabled = sites.Length != 0;
-        Preview.Text = sites.Length == 0 ? T("请至少选择一个节点。", "Select a node.") :
+        Preview.Text = choices.Count == 0 ? T("暂无可用中继节点。", "No relay nodes available.") :
+            sites.Length == 0 ? T("请至少选择一个节点。", "Select a node.") :
             string.Join(Environment.NewLine, VpnRules.Hosts(sites).Select(h => $"{h}  →  DIRECT"));
-        Scope.Text = sites.Contains(Site.Service)
-            ? T("匹配所有应用访问的选中域名。服务节点也用于 Beta 登录。",
-                "Applies to these hosts in all apps. The service node also handles Beta sign-in.")
-            : T("仅匹配选中域名，对所有应用生效。", "Matches the selected host across all apps.");
+        Scope.Text = sites.Any(ConnectionProbe.IsServiceNode)
+            ? T("匹配所有应用访问的选中域名或 IP 地址。服务节点也用于 Beta 登录。",
+                "Applies to these hosts or IP addresses in all apps. The service node also handles Beta sign-in.")
+            : T("仅匹配选中的域名或 IP 地址，对所有应用生效。", "Matches the selected hosts or IP addresses across all apps.");
         (Method.Text, Steps.Text, Undo.Text) = client.Kind switch
         {
             VpnKind.FlClash => (T("FlClash · 扩展脚本", "FlClash · Profile script"),
@@ -97,9 +123,9 @@ internal partial class VpnRulesWindow : Window
             _ => (client.Name + T(" · 本机规则", " · Local rules"),
                 CanReview && client.Kind == VpnKind.Sparkle && !plan!.Restore
                     ? (plan.SwitchMode ? T("当前为全局模式。确认后临时切换到规则模式，影响所有应用。", "Global mode. Confirm to temporarily use rules for all apps.") : "")
-                      + T("可直接保存所选域名，无需直连测速结果。新连接未确认直连时自动撤销。", "Save selected domains without a baseline. Unverified connections trigger rollback.")
-                    : CanReview ? T("确认弹窗中的域名后，Link 会备份并重载当前规则。可能需要重新连接。",
-                    "Review the domains before confirming. Link backs up changes and reloads the profile. Connections may restart.") :
+                      + T("可直接保存所选地址，无需直连测速结果。新连接未确认直连时自动撤销。", "Save selected addresses without a baseline. Unverified connections trigger rollback.")
+                    : CanReview ? T("确认弹窗中的地址后，Link 会备份并重载当前规则。可能需要重新连接。",
+                    "Review the addresses before confirming. Link backs up changes and reloads the profile. Connections may restart.") :
                     plan == null ? T("无法核对当前订阅和运行规则。请确认仅运行此客户端、已开启规则模式，然后返回重测。",
                         "Could not verify the profile and active rules. Run only this client in Rule mode, then retest.") :
                     !compared ? T("点“返回并重测”比较直连和代理，再预览可用的优化方案。",
@@ -121,12 +147,14 @@ internal partial class VpnRulesWindow : Window
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {
-        if (Sites.Length == 0) return;
+        var sites = Sites;
+        if (sites.Length == 0) return;
         try
         {
             var client = SelectedClient;
             Clipboard.SetText(client.Managed || client.Kind == VpnKind.Hiddify
-                ? string.Join(Environment.NewLine, VpnRules.Hosts(Sites)) : VpnRules.Export(client.Kind, Sites));
+                ? string.Join(Environment.NewLine, VpnRules.Hosts(sites))
+                : VpnRules.Export(client.Kind, sites, known: allNodes));
             Feedback.Text = T("已复制", "Copied");
         }
         catch (ExternalException) { Feedback.Text = T("剪贴板忙，请重试。", "Clipboard busy. Retry."); }
@@ -135,12 +163,13 @@ internal partial class VpnRulesWindow : Window
     private void Action_Click(object sender, RoutedEventArgs e)
     {
         var client = SelectedClient;
-        if (Sites.Length == 0) return;
+        var sites = Sites;
+        if (sites.Length == 0) return;
         if (client.Managed)
         {
             if (CanReview)
             {
-                ReviewManaged = plan! with { Sites = Sites };
+                ReviewManaged = plan! with { Nodes = sites };
                 Close();
             }
             return;
@@ -157,7 +186,7 @@ internal partial class VpnRulesWindow : Window
                 using var reader = new StreamReader(input, ClashProfile.Utf8);
                 source = reader.ReadToEnd();
             }
-            var output = VpnRules.Export(client.Kind, Sites, source);
+            var output = VpnRules.Export(client.Kind, sites, source, allNodes);
             var ext = client.Extension!;
             var save = new SaveFileDialog
             {

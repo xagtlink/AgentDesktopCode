@@ -58,28 +58,37 @@ internal static class VpnRules
 {
     private const string Label = "XAGT Link Beta DIRECT";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    internal static Site[] Suggest(IEnumerable<Result> results)
+
+    internal static ProbeNode[] Suggest(IEnumerable<Result> results)
     {
         var rows = results.ToList();
-        return Enum.GetValues<Site>().Where(s =>
-            rows.FirstOrDefault(r => r.Site == s && r.Path == Route.Default) is { Tunnel: true, Direct: not true, Median: int current } &&
-            rows.FirstOrDefault(r => r.Site == s && r.Path == Route.Physical)?.Median is int direct &&
+        var nodes = rows.Where(r => r.Path == Route.Default)
+            .Select(r => r.Node).GroupBy(n => n.Id).Select(group => group.First());
+        return nodes.Where(node =>
+            rows.FirstOrDefault(r => r.Path == Route.Default && r.Node.Matches(node)) is
+                { Tunnel: true, Direct: not true, Median: int current } &&
+            rows.FirstOrDefault(r => r.Path == Route.Physical && r.Node.Matches(node))?.Median is int direct &&
             direct < current && !Similar(direct, current)).ToArray();
     }
 
-    internal static string[] Hosts(Site[] sites)
+    internal static string[] Hosts(ProbeNode[] nodes)
     {
-        if (sites.Length is < 1 or > 2 || sites.Distinct().Count() != sites.Length)
-            throw new ArgumentException("Select one or two distinct nodes.");
-        return sites.Select(s => Endpoint(s).Host).ToArray();
+        if (nodes is not { Length: >= 1 and <= 256 } || nodes.Any(n => n == null) ||
+            nodes.Select(n => n.Id).Distinct(StringComparer.Ordinal).Count() != nodes.Length ||
+            nodes.Select(n => n.Rule).Distinct(StringComparer.OrdinalIgnoreCase).Count() != nodes.Length)
+            throw new ArgumentException("Select one or more distinct nodes.");
+        return nodes.Select(n => n.IsIp ? n.Cidr : n.Host).ToArray();
     }
 
-    // Only the fixed public endpoints are used. No local subscriptions, IP
-    // addresses or credentials are ever put into a generated rule.
-    internal static string Export(VpnKind kind, Site[] sites, string? hiddifyExport = null)
+    // Only public relay catalog endpoints are used. No local subscriptions,
+    // credentials or private addresses are ever put into a generated rule.
+    internal static string Export(VpnKind kind, ProbeNode[] nodes, string? hiddifyExport = null,
+        IReadOnlyList<ProbeNode>? known = null)
     {
-        var hosts = Hosts(sites);
-        var lines = sites.Select(ClashProfile.Rule).ToArray();
+        var hosts = Hosts(nodes);
+        var lines = nodes.Select(ClashProfile.Rule).ToArray();
+        var domains = nodes.Where(n => !n.IsIp).Select(n => n.Host).ToArray();
+        var cidrs = nodes.Where(n => n.IsIp).Select(n => n.Cidr).ToArray();
         return kind switch
         {
             VpnKind.FlClash => $$"""
@@ -96,9 +105,9 @@ internal static class VpnRules
             VpnKind.V2rayN => JsonSerializer.Serialize(new[]
             {
                 new { enabled = true, remarks = Label, type = "field", outboundTag = "direct",
-                    domain = hosts.Select(host => "full:" + host).ToArray() }
+                    domain = domains.Select(host => "full:" + host).ToArray(), ip = cidrs }
             }, Json),
-            VpnKind.Hiddify => MergeHiddify(hosts, hiddifyExport),
+            VpnKind.Hiddify => MergeHiddify(nodes, known, hiddifyExport),
             _ => throw new NotSupportedException()
         };
     }
@@ -124,13 +133,21 @@ internal static class VpnRules
         };
     }
 
-    private static string MergeHiddify(string[] hosts, string? input)
+    private static string MergeHiddify(ProbeNode[] nodes, IReadOnlyList<ProbeNode>? known, string? input)
     {
         if (string.IsNullOrWhiteSpace(input) || input.Length > 4 * 1024 * 1024 ||
             JsonNode.Parse(input, new JsonNodeOptions(), new JsonDocumentOptions
                 { MaxDepth = 16, AllowDuplicateProperties = false }) is not JsonObject root ||
             root.Count != 1 || root["1"] is not JsonArray rules)
             throw new InvalidDataException();
+        var source = known ?? nodes;
+        var knownHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownCidrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in source.Concat([ProbeNode.LegacyRelay, ProbeNode.LegacyService]))
+        {
+            if (node.IsIp) knownCidrs.Add(node.Cidr);
+            else knownHosts.Add(node.Host);
+        }
         var existing = -1;
         for (int i = 0; i < rules.Count; i++)
         {
@@ -140,15 +157,27 @@ internal static class VpnRules
                 throw new InvalidDataException();
             if (text != Label) continue;
             // Never take ownership of an unrelated rule with the same name.
-            if (existing >= 0 || row.Any(kv => kv.Key is not ("1" or "2" or "3" or "4" or "15")) ||
-                row["4"]?.GetValue<int>() != 1 || row["15"] is not JsonArray domains || domains.Count == 0 ||
-                domains.Any(d => !Enum.GetValues<Site>().Any(s => Endpoint(s).Host == d?.GetValue<string>())))
+            if (existing >= 0 || row.Any(kv => kv.Key is not ("1" or "2" or "3" or "4" or "13" or "15")) ||
+                row["4"] is not JsonValue version || !version.TryGetValue<int>(out var number) || number != 1)
                 throw new InvalidDataException();
+            var hasDomains = row.TryGetPropertyValue("15", out var domainsNode);
+            var hasCidrs = row.TryGetPropertyValue("13", out var cidrsNode);
+            if (!hasDomains && !hasCidrs) throw new InvalidDataException();
+            if (hasDomains && (domainsNode is not JsonArray domains || domains.Count == 0 ||
+                domains.Any(d => d is not JsonValue value || !value.TryGetValue<string>(out var host) ||
+                    !knownHosts.Contains(host)))) throw new InvalidDataException();
+            if (hasCidrs && (cidrsNode is not JsonArray cidrs || cidrs.Count == 0 ||
+                cidrs.Any(c => c is not JsonValue value || !value.TryGetValue<string>(out var cidr) ||
+                    !knownCidrs.Contains(cidr)))) throw new InvalidDataException();
             existing = i;
         }
         if (existing >= 0) rules.RemoveAt(existing);
-        rules.Insert(0, new JsonObject { ["2"] = true, ["3"] = Label, ["4"] = 1,
-            ["15"] = JsonSerializer.SerializeToNode(hosts) });
+        var inserted = new JsonObject { ["2"] = true, ["3"] = Label, ["4"] = 1 };
+        if (nodes.Any(n => !n.IsIp))
+            inserted["15"] = JsonSerializer.SerializeToNode(nodes.Where(n => !n.IsIp).Select(n => n.Host).ToArray());
+        if (nodes.Any(n => n.IsIp))
+            inserted["13"] = JsonSerializer.SerializeToNode(nodes.Where(n => n.IsIp).Select(n => n.Cidr).ToArray());
+        rules.Insert(0, inserted);
         for (int i = 0; i < rules.Count; i++) rules[i]!["1"] = i;
         return root.ToJsonString(Json);
     }
