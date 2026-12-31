@@ -1,3 +1,4 @@
+import { bindVoiceNote, voiceNote } from './voice-notes';
 import { delegatedEngine } from './phone-directories.js';
 import { linkHost } from './link-host.js';
 import type { FileAttachment, StagedFile, TaskFileBinding } from './sage-link-files.js';
@@ -518,7 +519,8 @@ export class LocalTaskAccess {
     const publicText = (v: unknown, bytes: number): v is string => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v, 'utf8') <= bytes;
     if (Array.isArray(value.models)) out.models = value.models.filter(row => isRecord(row)
       && publicText(row.modelRef, 300) && publicText(row.displayName, 512) && typeof row.imageInput === 'boolean')
-      .map(row => LocalTaskAccess.fields(row, ['modelRef', 'displayName', 'imageInput']));
+      .map(row => ({...LocalTaskAccess.fields(row, ['modelRef', 'displayName', 'imageInput']),
+        ...(isRecord(row) && row.audioInput === true ? {audioInput:true} : {})}));
     const methodView = (method: unknown): Json | undefined => {
       if (!isRecord(method) || method.schemaVersion !== 'mac-method-binding/1'
           || !METHOD_IDS.includes(asText(method.methodId)) || !METHOD_REVISIONS.includes(asText(method.revision))
@@ -1229,6 +1231,10 @@ export class LocalTaskAccess {
     if (p.length < 2) fail('OPERATION_NOT_ALLOWED', 403);
     const backend = p[0]!;
     id(backend);
+    if (p.length === 4 && p[1] === 'voice-notes' && !query) {
+      return voiceNote(this.store, this.auth, d, member, (owner, identity) => this.historyAttested(owner, identity),
+        token, backend, p[2]!, p[3]!, method, body, key);
+    }
     if (method === 'GET' && p.length === 2 && p[1] === 'session-inputs') {
       return this.sessionInputs(token, d, backend, query, principal);
     }
@@ -2798,6 +2804,8 @@ export class LocalTaskAccess {
         }
       } else {
         const shared = parsed.sharedSession === true;
+        if (shared) bindVoiceNote(this.store, device.id, backend, project, engine, instruction, key!,
+          previousKey => this.find(LAUNCH, device.id, previousKey)?.state === 'REJECTED');
         const prior = this.store.list<DeviceRequest>(LAUNCH).filter(row => row.deviceId === device.id);
         const used = prior.filter(row => (row.wire?.sharedSession === true) === shared).length;
         if (used >= (shared ? SHARED_TURN_LIMIT : HISTORY_LIMIT)) fail('LOCAL_REQUEST_HISTORY_LIMIT', 429);
