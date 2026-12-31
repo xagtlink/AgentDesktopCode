@@ -1099,7 +1099,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     if (ctx.localTasks === undefined) fail('LOCAL_SOURCE_NOT_CONFIGURED', 409);
     // Material-upload chunk PUTs legitimately carry ~262 KiB of base64 —
     // the default 64 KiB JSON budget rejected every real attachment.
-    const materialUpload = path.includes('/material-uploads');
+    const materialUpload = path.includes('/material-uploads') || path.includes('/voice-notes/');
     const input = ['POST', 'PUT'].includes(method) ? jsonBody(req, materialUpload ? MATERIAL_UPLOAD_BODY_MAX : 65_536) : null;
     const key = input !== null && 'requestKey' in input ? idempotencyHeader(req) : null;
     const result = await ctx.localTasks.remote(token, method, path, input, key, req.rawQuery, principal);
