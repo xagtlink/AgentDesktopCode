@@ -1,9 +1,10 @@
-# xagt-file-1
+# xagt-file-2
 
 This optional subprotocol moves local-task material bytes, chunked task files
 and original transcript images. Ordinary requests still create, inspect and
 seal material uploads. A successful stream alone does not publish a material.
-A consumer without the capability continues to use the existing chunk APIs.
+Only select this lane on routes that advertise the file protocol. A failed
+upgrade or transfer is an error. Never replay a write over another transport.
 
 ## Opening a lane
 
@@ -34,7 +35,7 @@ key pair or a stream number on the same connection.
 Each subsequent binary message has a 16-byte big-endian header, AES-256-GCM
 ciphertext and a 16-byte tag. Authenticate the header as AAD and use the
 last 12 header bytes as the nonce. Header fields in order are kind (u8),
-priority (u8, 0 to 2, highest 2), reserved (u16, zero), stream ID (u32),
+priority (u8, 0 to 2, highest 2), saved bytes (u16), stream ID (u32),
 per-direction sequence (u32, starts at 0) and byte position (u32).
 Stream IDs increase from 1. Reject gaps in sequence, bad authentication,
 invalid offsets and oversize frames.
@@ -43,10 +44,19 @@ invalid offsets and oversize frames.
 | --- | --- |
 | 1 READ / 2 WRITE | JSON with path and bearer. Start at a verified checkpoint. The path excludes the chunk index or offset. |
 | 3 READY | JSON with size, sha256 and image mediaType when applicable. Confirm starting position. |
-| 4 DATA | Up to 65536 raw bytes at the expected position. |
+| 4 DATA | 1 to 65536 original bytes at the expected position. |
 | 5 WINDOW | New absolute send limit. Upload feedback includes nextOffset after successful local writes. |
 | 6 FINISH / 7 RECEIVED | Total size in header, sha256 in JSON. Revalidate the version and seal material uploads through the original API. |
 | 8 CANCEL / 9 ERROR | Retire just this stream. Error JSON contains code and status. |
+
+Only upload DATA can set saved bytes to a nonzero value. Zero means plain
+bytes. Otherwise the payload is one independent raw DEFLATE stream. Add the
+saved count to the payload length to obtain the exact original length.
+Reject empty payloads, lengths over 65536 and decompression that fails or
+does not produce exactly that length. Bound output while decoding. Senders
+may mix plain and compressed frames without negotiating a compression mode.
+Offsets, credit and digests use original bytes. Relay traffic accounting
+uses transmitted bytes.
 
 Control payloads are limited to 8192 bytes. Credit starts at 1 MiB beyond
 the verified offset. Replenish after consumption. At most four streams can

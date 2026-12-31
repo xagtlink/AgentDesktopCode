@@ -1,3 +1,4 @@
+import { FILE_PROTOCOL } from './file-session.js';
 import { allowsEngineControl, phonePrincipal } from './protocol.js';
 import { hostPage } from './host-pages.js';
 import { approved, browse, policyVersion, rootsFor, selectableDirectory } from './phone-directories.js';
@@ -740,7 +741,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     capabilities.executionPolicy = true;
     capabilities.manageExecutionPolicy = actions.has('POLICY');
     capabilities.localTasks = ctx.localTasks !== undefined;
-    if (ctx.localTasks) capabilities.fileProtocol = 'xagt-file-1';
+    if (ctx.localTasks) capabilities.fileProtocol = FILE_PROTOCOL;
     capabilities.launch = ctx.localTasks !== undefined && actions.has('LAUNCH');
     if (ctx.localSchedules) {
       const targets = ctx.localSchedules.phoneTargets(device.id);
