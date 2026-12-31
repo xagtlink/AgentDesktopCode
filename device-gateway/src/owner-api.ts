@@ -87,10 +87,12 @@ const javaSplit = (path: string): string[] => {
   return parts;
 };
 
-const jsonBody = (req: HttpRequest): JsonObject => {
+// Only full grant replacements may approach the HTTP listener's 16 MiB ceiling.
+const GRANT_BODY_BYTES = 16 * 1024 * 1024;
+const jsonBody = (req: HttpRequest, limit = 65_536): JsonObject => {
   if (req.bodyError === 'BODY_TOO_LARGE') fail('BODY_TOO_LARGE', 413);
   if (req.rawBody !== undefined) {
-    if (req.rawBody.length > 65_536) fail('BODY_TOO_LARGE', 413);
+    if (req.rawBody.length > limit) fail('BODY_TOO_LARGE', 413);
     let parsed: unknown;
     try {
       parsed = req.rawBody.length === 0 ? null : JSON.parse(Buffer.from(req.rawBody).toString('utf8'));
@@ -557,7 +559,7 @@ export async function handleOwnerRoute(
         return { status: 200, body: auth.localScheduleGrant(parts[5]) };
       }
       if (method === 'PUT' && auth.setLocalScheduleGrant) {
-        return { status: 200, body: auth.setLocalScheduleGrant(parts[5], jsonBody(req)) };
+        return { status: 200, body: auth.setLocalScheduleGrant(parts[5], jsonBody(req, GRANT_BODY_BYTES)) };
       }
     }
     if (scheduler && path === scheduleRoot) {
@@ -635,7 +637,7 @@ export async function handleOwnerRoute(
     }
 
     if (method === 'POST' && path === `${ROOT}/pairing-invitations`) {
-      const b = exact(jsonBody(req), 'requestId', 'sessions', 'resources', 'launchScopes', 'actions');
+      const b = exact(jsonBody(req, GRANT_BODY_BYTES), 'requestId', 'sessions', 'resources', 'launchScopes', 'actions');
       const rid = text(b, 'requestId');
       if (b.resources !== undefined) {
         if (b.sessions !== undefined) fail('INVALID_SCOPE', 400);
@@ -748,7 +750,7 @@ export async function handleOwnerRoute(
     }
 
     if (parts.length === 7 && parts[4] === 'devices' && parts[6] === 'scope' && method === 'PUT') {
-      const b = exact(jsonBody(req),
+      const b = exact(jsonBody(req, GRANT_BODY_BYTES),
         'requestId', 'expectedGrantRevision', 'sessions', 'resources', 'launchScopes', 'actions');
       if (b.resources !== undefined) {
         if (b.sessions !== undefined) fail('INVALID_SCOPE', 400);

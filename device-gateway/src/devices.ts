@@ -25,7 +25,7 @@ import {
   id,
   normalizeScope,
   permitsLaunch,
-  permitsLaunchTarget,
+  launchScopeKey,
   allowsEngineControl,
   localTaskEngineKey,
   scopeContains,
@@ -946,7 +946,7 @@ export class Devices {
   }
 
   setLocalScheduleGrant(deviceId: string, value: Json): LocalScheduleGrant {
-    const body = exact(value, 'expectedRevision', 'launchScopes', 'followWorkspaces');
+    const body = exact(value, 'expectedRevision', 'launchScopes', 'followWorkspaces', 'expectedGrantRevision');
     const follows = body.followWorkspaces === true;
     if (body.followWorkspaces !== undefined && typeof body.followWorkspaces !== 'boolean') fail('INVALID_REQUEST', 400);
     const revision = body.expectedRevision;
@@ -959,11 +959,13 @@ export class Devices {
       const current = this.localScheduleGrant(deviceId);
       if (current.revision !== revision) fail('REVISION_CONFLICT', 409);
       const device = this.grantDevice(deviceId);
-      const launchScopes = follows
-        ? (device.actions?.includes('LAUNCH') ? (device.launchScopes ?? []).filter(t => t.engineId !== 'macos' && permitsLaunchTarget(device, t)) : [])
-        : selected;
-      if (launchScopes.some(target => target.engineId === 'macos'
-          || !device.actions?.includes('LAUNCH') || !permitsLaunchTarget(device, target))) {
+      if (body.expectedGrantRevision !== undefined && body.expectedGrantRevision !== String(device.revision))
+        fail('REVISION_CONFLICT', 409);
+      const allowed = device.actions?.includes('LAUNCH') ? (device.launchScopes ?? [])
+        .filter(t => t.engineId !== 'macos' && allowsEngineControl(device, t.engineId)) : [];
+      const keys = new Set(allowed.map(launchScopeKey));
+      const launchScopes = follows ? allowed : selected;
+      if (selected.some(target => !keys.has(launchScopeKey(target)))) {
         fail('DEVICE_SCOPE_DENIED', 403);
       }
       if (follows === !!current.followWorkspaces && JSON.stringify(launchScopes) === JSON.stringify(current.launchScopes)) return current;
@@ -1333,8 +1335,9 @@ export class Devices {
       const follows = grant.followWorkspaces && device.state === 'ACTIVE';
       const allowed = device.state === 'ACTIVE' && device.actions?.includes('LAUNCH')
         ? (device.launchScopes ?? []).filter(scope => scope.engineId !== 'macos') : [];
-      const launchScopes = follows ? allowed.filter(t => permitsLaunchTarget(device, t)) : grant.launchScopes.filter(target =>
-        permitsLaunchTarget({ launchScopes: allowed }, target));
+      const keys = new Set(allowed.map(launchScopeKey));
+      const launchScopes = follows ? allowed.filter(t => allowsEngineControl(device, t.engineId))
+        : grant.launchScopes.filter(target => keys.has(launchScopeKey(target)));
       // Phone-wide rules still check the live target on every trigger.
       const narrowed = !follows && launchScopes.length !== grant.launchScopes.length;
       device.localScheduleGrant = { launchScopes, deviceRevision: device.revision + 1,

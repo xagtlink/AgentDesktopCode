@@ -43,7 +43,10 @@ export function exchange(pipe: string, request: HostRequest): Promise<unknown> {
   body.copy(frame, 4);
   return new Promise((resolve, reject) => {
     const socket = createConnection(pipe);
-    const buffer = Buffer.alloc(maxFrame + 4);
+    // Mirror LinkProtocol.ReplyLimit. Never reserve a large catalog for a small reply.
+    const limit = ['managedAgents', 'devices'].includes(request.operation) ? 16 * 1024 * 1024 : maxFrame;
+    const header = Buffer.alloc(4);
+    let buffer: Buffer | undefined;
     let used = 0;
     let connected = false;
     const deadline = setTimeout(() => socket.destroy(new Error('LINK_TIMEOUT')), ['agentWorkbenchAttach','studioBotCreate','studioScheduleCreate'].includes(request.operation) ? 120000 : ['studioMember','configureSagePi','sagePiMemberModels'].includes(request.operation) ? 25000 : 10000);
@@ -52,14 +55,21 @@ export function exchange(pipe: string, request: HostRequest): Promise<unknown> {
       socket.write(frame);
     });
     socket.on('data', (chunk: Buffer) => {
+      if (!buffer) {
+        const n = chunk.copy(header, used);
+        used += n;
+        if (used < 4) return;
+        const length = header.readUInt32LE();
+        if (length < 1 || length > limit) { socket.destroy(new Error('LINK_PROTOCOL')); return; }
+        buffer = Buffer.alloc(length);
+        used = 0;
+        chunk = chunk.subarray(n);
+      }
       if (used + chunk.length > buffer.length) { socket.destroy(new Error('LINK_PROTOCOL')); return; }
       chunk.copy(buffer, used);
       used += chunk.length;
-      if (used < 4) return;
-      const length = buffer.readUInt32LE();
-      if (length < 1 || length > maxFrame || used > length + 4) { socket.destroy(new Error('LINK_PROTOCOL')); return; }
-      if (used === length + 4) {
-        try { resolve(JSON.parse(buffer.toString('utf8', 4, used))); }
+      if (used === buffer.length) {
+        try { resolve(JSON.parse(buffer.toString('utf8'))); }
         catch { reject(new Error('LINK_PROTOCOL')); }
         socket.destroy();
       }
@@ -70,7 +80,7 @@ export function exchange(pipe: string, request: HostRequest): Promise<unknown> {
       const retryConnect = !connected && (error.code === 'EBUSY' || error.code === 'ENOENT');
       reject(retryConnect ? new Error('LINK_CONNECT_RETRY') : error);
     });
-    socket.once('close', () => { clearTimeout(deadline); reject(new Error('LINK_UNAVAILABLE')); });
+    socket.once('close', () => { clearTimeout(deadline); reject(new Error(used || buffer ? 'LINK_PROTOCOL' : 'LINK_UNAVAILABLE')); });
   });
 }
 

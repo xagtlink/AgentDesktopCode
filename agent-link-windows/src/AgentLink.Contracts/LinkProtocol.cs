@@ -98,8 +98,29 @@ public static class LinkProtocol
     // Keep the wire format, incoming requests and auxiliary pipes unchanged.
     private static int ReplyLimit(string operation) => operation is
         "managedAgents" or "agents" or "agentAdd" or "agentSet" or "agentRemove" or
-        "workspaceAccess" or "setWorkspaceAccess" or "cancelDiscoveredWorkspace" or "agentAccess"
+        "workspaceAccess" or "setWorkspaceAccess" or "cancelDiscoveredWorkspace" or "agentAccess" or
+        "devices" or "requests" or "localScheduleGrant" or "setLocalScheduleGrant"
         ? 16 * 1024 * 1024 : FrameLimit;
+
+    // Only project the owner list sent to the tray and Studio. Scope sync and
+    // per-device editors must continue reading the complete owner records.
+    public static JsonArray PhoneList(JsonNode? source, bool devices)
+    {
+        if (source is not JsonArray rows) throw new InvalidDataException("Invalid phone list.");
+        var result = new JsonArray();
+        foreach (var row in rows.OfType<JsonObject>())
+        {
+            var summary = new JsonObject();
+            foreach (var (key, value) in row)
+                if (key is not ("launchScopes" or "sessions" or "resources"))
+                    summary[key] = value?.DeepClone();
+            if (devices && row["launchScopes"] is JsonArray scopes)
+                summary["launchEngineIds"] = JsonSerializer.SerializeToNode(scopes.OfType<JsonObject>()
+                    .Select(s => s["engineId"]?.GetValue<string>()).OfType<string>().Distinct(StringComparer.Ordinal));
+            result.Add(summary);
+        }
+        return result;
+    }
 
     public static Task WriteReplyAsync(Stream stream, string operation, LinkReply reply, CancellationToken cancellation)
     {

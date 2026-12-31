@@ -76,10 +76,10 @@ export function createInboxSourceReader(deps: InboxSourceDeps): InboxSourceReade
     return sid;
   };
 
-  return async (device: Device, resource: Resource, deadlineMillis: number): Promise<SourceRead> => {
+  return async (device: Device, resource: Resource, deadlineMillis: number, prior?: SourceRead): Promise<SourceRead> => {
     if (resource.kind === 'WORKER_LOCAL') {
       if (deps.localTasks === undefined) fail('LOCAL_SOURCE_NOT_CONFIGURED', 409);
-      return deps.localTasks.signal(device, resource, deadlineMillis);
+      return deps.localTasks.signal(device, resource, deadlineMillis, prior);
     }
     if (resource.kind !== 'ACS_SESSION') fail('INVALID_SCOPE', 400);
     const read: SourceRead = { signals: [], verifiedKinds: new Set<string>(), coverage: 'CURRENT_STATE', truncated: false };

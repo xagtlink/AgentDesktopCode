@@ -646,6 +646,44 @@ describe('host + inbox + local-tasks', () => {
     expect(calls).toEqual(['node-1', 'missing']);
   });
 
+  it('pages large grants within the phone budget and rejects stale or revoked continuations', async () => {
+    const ctx = fakeCtx();
+    const read = (rawQuery: string | null, relayIngress = true) =>
+      handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed({ rawQuery, relayIngress })));
+    expect((await read('scopePage=0')).body).toEqual((await read(null)).body);
+    const launchScopes = Array.from({length: 16384}, (_, i) => ({
+      backendStoreId: 's'.repeat(38), projectId: String(i).padStart(32, '0'), engineId: 'claude-desktop',
+    }));
+    const original = ctx.auth.host;
+    ctx.auth.host = async (d, boot) => ({ ...await original(d, boot), grantRevision: String(d.revision),
+      launchScopes, resources: d.resources, sessions: d.sessions, localScheduleTargets: launchScopes.slice(0, 128) });
+    expect((await read(null)).body).toHaveProperty('launchScopes', launchScopes);
+    const head = await read('scopePage=0');
+    expect(head.status).toBe(200);
+    expect(head.body).not.toHaveProperty('launchScopes');
+    const { version, total } = (head.body as {scopePage: {version: string; total: number}}).scopePage;
+    const chunks: Buffer[] = [];
+    const query = (offset: number) => 'scopePage=' + offset + '&scopeVersion=' + version;
+    for (let offset = 0; offset < total; offset += 131072) {
+      const page = offset ? await read(query(offset), chunks.length % 2 === 0) : head;
+      expect(page.status).toBe(200);
+      expect(Buffer.byteLength(JSON.stringify(page.body))).toBeLessThan(262144);
+      expect(page.body).toMatchObject({scopePage: { version, total, offset }});
+      chunks.push(Buffer.from((page.body as {scopePage: {chunk: string}}).scopePage.chunk, 'base64'));
+    }
+    const bytes = Buffer.concat(chunks);
+    expect(bytes.length).toBe(total);
+    expect(JSON.parse(bytes.toString())).toEqual({personalHostId:'host-1',storeId:'acs-1',bootId:'boot-1',
+      deviceGrantId:'dev-1',grantRevision:'7',launchScopes,resources:makeDevice().resources,
+      sessions:makeDevice().sessions,localScheduleTargets:launchScopes.slice(0,128)});
+    for (const bad of ['scopePage=1', 'scopePage=131072', 'scopePage=0&scopePage=0', query(0)])
+      expect((await read(bad)).status).toBe(400);
+    launchScopes.pop();
+    expect((await read(query(131072))).status).toBe(409);
+    ctx.auth.authenticate = () => fail('DEVICE_REVOKED', 401);
+    expect((await read(query(131072))).status).toBe(401);
+  });
+
   it('GET /personal/v1/host merges capabilities per Java', async () => {
     const ctx = fakeCtx({ withLocalTasks: true });
     const res = await handlePhoneRoute(ctx, req('GET', '/personal/v1/host', authed()));
@@ -1572,6 +1610,28 @@ const ownerReq = (
 });
 
 describe('owner gate', () => {
+  it('admits complete large owner grant bodies only on scope routes', async () => {
+    const ctx = fakeCtx({ withLocalTasks: true });
+    const root = '/api/v2/personal-access/';
+    const launchScopes = Array.from({length: 1000}, (_, i) => ({
+      backendStoreId: 'local-1', projectId: 'project-' + i, engineId: 'claude-desktop',
+    }));
+    const send = (path: string, body: JsonObject, method = 'PUT') => {
+      const rawBody = Buffer.from(JSON.stringify(body));
+      expect(rawBody.length).toBeGreaterThan(65536);
+      return handleOwnerRoute(ctx, ownerReq(method, root + path, { rawBody }), creds);
+    };
+    ctx.localSchedules = {} as NonNullable<typeof ctx.localSchedules>;
+    Object.assign(ctx.auth, { setLocalScheduleGrant: (id: string, body: JsonObject) => ({id, ...body}) });
+    const grant = { expectedRevision: 0, launchScopes };
+    const saved = await send('devices/dev-1/local-schedule-grant', grant);
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({id: 'dev-1', ...grant});
+    const scope = {requestId:'scope-1',resources:[],launchScopes,actions:['OBSERVE','LAUNCH']};
+    expect((await send('pairing-invitations', scope, 'POST')).status).toBe(201);
+    expect((await send('devices/dev-1/scope', {...scope, expectedGrantRevision:'7'})).status).toBe(200);
+    expect((await send('pairing-requests/pr-1/decisions', grant, 'POST')).status).toBe(413);
+  });
   it('non-loopback peer → 403 LOCAL_OWNER_REQUIRED', async () => {
     const res = await handleOwnerRoute(fakeCtx(), ownerReq('GET', '/api/v2/personal-access/devices', { clientIp: '10.0.0.5' }), creds);
     expect(res.status).toBe(403);

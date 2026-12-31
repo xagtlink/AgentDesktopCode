@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentLink;
 
@@ -55,5 +56,57 @@ internal static class LocalScheduleGrantCheck
             Owner, CancellationToken.None);
         if (!saved.Ok || calls.Count != 1 || calls[0] != (HttpMethod.Put, route, clear))
             throw new InvalidOperationException("Withdrawal must send the original revision and only the selected pairing.");
+
+        var targets = Enumerable.Range(0, LaunchScopes.MaxPerGrant)
+            .Select(i => new LaunchScope("store-" + i.ToString("D32"), "project-" + i.ToString("D32"), "claude-desktop")).ToArray();
+        var phone = devices![1]!.AsObject();
+        phone["grantRevision"] = "42";
+        phone["launchScopes"] = JsonSerializer.SerializeToNode(targets, LinkProtocol.Json);
+        grant!["launchScopes"] = phone["launchScopes"]!.DeepClone();
+        var summary = LinkProtocol.PhoneList(devices, true);
+        if (summary.Count != 3 || summary[1]!["launchEngineIds"] is not JsonArray { Count: 1 } engines ||
+            engines[0]!.GetValue<string>() != "claude-desktop" || summary[1]!["launchScopes"] != null ||
+            LinkProtocol.PhoneList(devices, false)[1]!["launchScopes"] != null)
+            throw new InvalidOperationException("List projection leaked scopes or omitted engines.");
+        var large = await LocalScheduleGrantRequests.HandleAsync(new("localScheduleGrant", "phone-a"), Owner, default);
+        if (large.Data?["allowedLaunchScopes"] is not JsonArray allowed || allowed.Count != targets.Length ||
+            large.Data["launchScopes"] is not JsonArray selected || selected.Count != targets.Length)
+            throw new InvalidOperationException("Truncated catalog.");
+        using var stream = new MemoryStream();
+        await LinkProtocol.WriteReplyAsync(stream, "localScheduleGrant", large, default);
+        if (stream.Length <= 128 * 1024) throw new InvalidOperationException("Large grant reply rejected.");
+        var args = new JsonObject
+        {
+            ["expectedRevision"] = 7, ["followWorkspaces"] = false,
+            ["optionsVersion"] = large.Data["optionsVersion"]!.DeepClone(),
+            ["selectedIndices"] = JsonSerializer.SerializeToNode(Enumerable.Range(0, targets.Length)),
+        };
+        var request = new LinkRequest("setLocalScheduleGrant", "phone-a", args);
+        stream.SetLength(0);
+        await LinkProtocol.WriteAsync(stream, request, default);
+        stream.Position = 0;
+        calls.Clear();
+        var write = await LocalScheduleGrantRequests.HandleAsync(await LinkProtocol.ReadAsync<LinkRequest>(stream, default), Owner, default);
+        if (!write.Ok || calls.Count != 2 || calls[1].Method != HttpMethod.Put || calls[1].Route != route ||
+            calls[1].Body is not JsonObject put || put["expectedRevision"]?.GetValue<int>() != 7 ||
+            put["expectedGrantRevision"]?.GetValue<string>() != "42" ||
+            !JsonNode.DeepEquals(put["launchScopes"], phone["launchScopes"]))
+            throw new InvalidOperationException("Grant replacement must be complete and atomic.");
+        calls.Clear();
+        foreach (var invalidIndices in new[] { "[0,0]", "[-1]", "[16384]", "[null]" })
+        {
+            args["selectedIndices"] = JsonNode.Parse(invalidIndices);
+            if ((await LocalScheduleGrantRequests.HandleAsync(request, Owner, default)).Ok)
+                throw new InvalidOperationException("Invalid selection accepted.");
+        }
+        args["selectedIndices"] = JsonNode.Parse("[0]");
+        phone["grantRevision"] = "43";
+        if ((await LocalScheduleGrantRequests.HandleAsync(request, Owner, default)).Error != "REVISION_CONFLICT")
+            throw new InvalidOperationException("Stale grant accepted.");
+        phone["grantRevision"] = "42";
+        phone["launchScopes"]![0]!["projectId"] = "replaced";
+        if ((await LocalScheduleGrantRequests.HandleAsync(request, Owner, default)).Error != "REVISION_CONFLICT" ||
+            calls.Any(call => call.Method == HttpMethod.Put))
+            throw new InvalidOperationException("Changed selection reached the owner service.");
     }
 }

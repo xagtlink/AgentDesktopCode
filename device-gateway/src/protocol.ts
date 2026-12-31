@@ -298,6 +298,8 @@ export interface Signal {
 }
 
 export interface SourceRead {
+  /** Verify with /identity before reusing this quiescent local result. */
+  completedRevision?: string;
   signals: Signal[];
   verifiedKinds: Set<string>;
   coverage: string;
@@ -323,6 +325,7 @@ export interface InboxItem {
 }
 
 export interface SourceCursor {
+  completed?: { revision: string; count: number };
   cursorKey: string;
   deviceId: string;
   sourceKey: string;

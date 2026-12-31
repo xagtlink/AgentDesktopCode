@@ -173,7 +173,7 @@ export interface GatewayLocalTasks {
     principal?: string,
   ): MaybePromise<LocalTaskResult>;
   /** Inbox source read (WORKER_LOCAL only — Java signal()). */
-  signal(device: Device, resource: Resource, deadlineMillis: number): MaybePromise<SourceRead>;
+  signal(device: Device, resource: Resource, deadlineMillis: number, prior?: SourceRead): MaybePromise<SourceRead>;
   recentHostHistory?(device: string): Record<string, number> | undefined;
   workspaceHistory?(): Record<string, string[]>;
   /** Owner capabilities → localSource catalog (Java ownerCatalog()). */

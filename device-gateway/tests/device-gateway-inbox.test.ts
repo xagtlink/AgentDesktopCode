@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { GatewayError, resourceKey } from '../src/protocol';
+import { LocalTaskAccess, type LocalAuthLike, type LocalTransportLike } from '../src/local-tasks';
 import type {
   Device, InboxItem, Resource, Signal, SourceCursor, SourceRead,
 } from '../src/protocol';
@@ -135,6 +136,52 @@ class FakeAuth implements InboxAuthLike {
     return [...this.devices.values()].filter((d) => d.state === 'ACTIVE');
   }
 }
+
+it('revalidates more than 512 finished tasks across devices and a new reader without waking them', async () => {
+  const store = new FakeStore();
+  const phones = ['a', 'b'].map(id => makeDevice(Array.from({ length: 264 }, (_, i) =>
+    ({ ...R1, taskId: 'task-' + i })), 1, id));
+  const auth = new FakeAuth(new Map(phones.map(d => [d.id, d])));
+  let details = 0, identities = 0, version = 'stable', pending = false;
+  const transport = {
+    workerLocalRows: () => [{connectionId: 'c'}],
+    identity: async () => 'conn1',
+    raw: async (_id: string, _method: string, tail: string) => {
+      if (tail === '/identity') {
+        identities++;
+        return {status:200,data:{storeId:'conn1',inboxRevision:version}};
+      }
+      details++;
+      if (tail.endsWith('/input-requests')) return {status:200,data:{items:pending
+        ? [{state:'PENDING',inputRequestId:'approve'}] : []}};
+      if (tail.endsWith('/output')) return {status:200,data:{text:'done'}};
+      return {status:200,data:{taskId:tail.split('/')[2],state:'SUCCEEDED',quiescent:true,inboxRevision:version}};
+    },
+  } as unknown as LocalTransportLike;
+  const open = () => new PersonalInbox(store, auth, PersonalInbox.localTaskReader(new LocalTaskAccess(
+    { authorizeLocalDevice: (id: string) => auth.activeDevice(id) } as unknown as LocalAuthLike, transport, store)));
+  let inbox = open();
+  for (let round = 0; round < 3; round++) {
+    if (round === 2) inbox = open();
+    for (const phone of phones) for (const r of phone.resources!) await inbox.scan(phone, r);
+    expect(details).toBe(528 * 3);
+    expect(identities).toBe(528 * round);
+    for (const phone of phones) expect(store.items(phone.id)).toHaveLength(264);
+  }
+  const phone = phones[0], first = phone.resources![0];
+  phone.revision++;
+  await inbox.scan(phone, first);
+  expect(details).toBe(529 * 3);
+  version = 'new-turn';
+  pending = true;
+  await inbox.scan(phone, first);
+  expect(store.items(phone.id).some(item => item.kind === 'NEEDS_INPUT')).toBe(true);
+  await inbox.scan(phone, first);
+  expect(details).toBe(531 * 3);
+  phone.state = 'REVOKED';
+  await inbox.scan(phone, first);
+  expect(details).toBe(531 * 3);
+}, 30000);
 
 class FakeReader {
   reads = new Map<string, () => SourceRead | Promise<SourceRead>>();

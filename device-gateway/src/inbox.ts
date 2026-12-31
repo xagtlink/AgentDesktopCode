@@ -58,6 +58,7 @@ const SCAN_RESOURCE_BUDGET = 16;
 const SCAN_TIME_BUDGET_MS = 5000;
 const MAX_INPUT_ITEMS = 20;
 const MAX_RESULT_ITEMS = 1;
+const MAX_PHONE_MESSAGES = 8;
 const MAX_ATTENTION_ITEMS = 1;
 const KINDS = new Set(['NEEDS_INPUT', 'RESULT_READY', 'ATTENTION_REQUIRED']);
 const LONG_MAX = 9223372036854775807n;
@@ -78,6 +79,7 @@ export type InboxSourceReader = (
   device: Device,
   resource: Resource,
   deadlineMillis: number,
+  prior?: SourceRead,
 ) => MaybePromise<SourceRead>;
 
 const readerNotReady: InboxSourceReader = () => fail('SOURCE_NOT_READY', 503);
@@ -116,11 +118,11 @@ export class PersonalInbox implements GatewayInbox {
 
   /** Adapt a GatewayLocalTasks signal() into the SourceReader seam. */
   static localTaskReader(localTasks: {
-    signal(device: Device, resource: Resource, deadlineMillis: number): MaybePromise<SourceRead>;
+    signal(device: Device, resource: Resource, deadlineMillis: number, prior?: SourceRead): MaybePromise<SourceRead>;
   }): InboxSourceReader {
-    return (device, resource, deadlineMillis) => {
+    return (device, resource, deadlineMillis, prior) => {
       if (resource.kind !== 'WORKER_LOCAL') return fail('SOURCE_NOT_READY', 503);
-      return localTasks.signal(device, resource, deadlineMillis);
+      return localTasks.signal(device, resource, deadlineMillis, prior);
     };
   }
 
@@ -240,6 +242,26 @@ export class PersonalInbox implements GatewayInbox {
     }
   }
 
+  // Reuse bounded inbox rows without duplicating user content. A missing or
+  // expired result, failed scan or grant change invalidates the hint.
+  private completedRead(device: Device, resource: Resource, now: number): SourceRead | undefined {
+    if (resource.kind !== 'WORKER_LOCAL') return;
+    const key = resourceKey(resource);
+    const cursor = this.store.get<SourceCursor>(SOURCE_KIND, PersonalInbox.cursorKey(device.id, device.revision, key));
+    if (!cursor?.completed?.revision || !cursor.available || cursor.truncated || cursor.unverifiedKinds.length ||
+        cursor.deviceId !== device.id || cursor.grantRevision !== device.revision || cursor.sourceKey !== key) return;
+    const rows = this.store.listOrderedForDeviceSources<InboxItem>(ITEM_KIND, device.id, device.revision, 0,
+      MAX_RESULT_ITEMS + MAX_PHONE_MESSAGES + 1, [key]);
+    if (rows.length !== cursor.completed.count || rows.some(({ value }) =>
+      value.kind !== 'RESULT_READY' || !value.sourceAvailable || value.expiresAt <= now)) return;
+    return {
+      completedRevision: cursor.completed.revision, verifiedKinds: new Set(KINDS),
+      coverage: cursor.coverage, truncated: false,
+      signals: rows.map(({ value: { kind, eventKey, sourceRevision, coverage, subject, title } }) =>
+        ({ kind, eventKey, sourceRevision, coverage, subject, title })),
+    };
+  }
+
   private async scanOnce(device: Device, resource: Resource, deadlineMillis: number): Promise<void> {
     const observed = Date.now();
     const grant = device.revision;
@@ -251,14 +273,16 @@ export class PersonalInbox implements GatewayInbox {
     let available = false;
     let coverage = 'CURRENT_STATE';
     let truncated = false;
+    let completedRevision: string | undefined;
     try {
-      const read = await this.reader(device, resource, deadlineMillis);
+      const read = await this.reader(device, resource, deadlineMillis, this.completedRead(device, resource, observed));
       available = true;
       if (read != null) {
         if (read.signals != null) signals = read.signals;
         if (read.verifiedKinds != null) verified = read.verifiedKinds;
         if (read.coverage != null) coverage = read.coverage;
         truncated = read.truncated;
+        completedRevision = read.completedRevision;
       }
     } catch (failure) {
       error = failure instanceof Error && 'code' in failure && typeof (failure as { code?: unknown }).code === 'string'
@@ -313,6 +337,7 @@ export class PersonalInbox implements GatewayInbox {
       cursor.lastError = sourceError;
       cursor.coverage = sourceCoverage;
       cursor.truncated = sourceTruncated;
+      cursor.completed = completedRevision ? { revision: completedRevision, count: current.length } : undefined;
       const unverified = [...KINDS].filter((k) => !verifiedKinds.has(k)).sort();
       cursor.unverifiedKinds = sourceAvailable ? unverified : [...KINDS].sort();
       cursor.failureCount = sourceAvailable ? 0 : Math.min(10, cursor.failureCount + 1);
@@ -338,7 +363,7 @@ export class PersonalInbox implements GatewayInbox {
       for (const signal of current) {
         if (signal == null || !KINDS.has(signal.kind) || signal.eventKey == null || !verifiedKinds.has(signal.kind)) continue;
         const phone = signal.kind === 'RESULT_READY' && signal.eventKey.startsWith('phone:');
-        const cap = phone ? 8 : signal.kind === 'NEEDS_INPUT' ? MAX_INPUT_ITEMS
+        const cap = phone ? MAX_PHONE_MESSAGES : signal.kind === 'NEEDS_INPUT' ? MAX_INPUT_ITEMS
           : signal.kind === 'RESULT_READY' ? MAX_RESULT_ITEMS : MAX_ATTENTION_ITEMS;
         const used = phone ? ++messages : signal.kind === 'NEEDS_INPUT' ? ++inputs
           : signal.kind === 'RESULT_READY' ? ++results : ++attention;

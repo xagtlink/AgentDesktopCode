@@ -35,6 +35,16 @@ const envelope = (over: object = {}) => Buffer.from(JSON.stringify({
 const wireBody = (body: Buffer) => JSON.parse(body.toString('utf8')) as {
   status: number; contentType: string; bodyBase64: string };
 
+it('bounds legacy host views separately from paged reads and ordinary JSON', async () => {
+  for (const size of [1024 * 1024 + 1, 4 * 1024 * 1024, 4 * 1024 * 1024 + 1]) {
+    const { target } = targetWith({ status: 200, contentType: 'application/json', body: Buffer.alloc(size, 32) });
+    for (const path of ['/personal/v1/host', '/personal/v1/host?scopePage=0', '/personal/v1/inbox']) {
+      const reply = wireBody((await target.execute('pac.read', 'req-1', envelope({ path }))).body);
+      expect(reply.status).toBe(path === '/personal/v1/host' && size <= 4 * 1024 * 1024 ? 200 : 502);
+    }
+  }
+});
+
 it('dispatches a validated envelope to loopback PAC with bearer/key passthrough', async () => {
   const { calls, target } = targetWith({ status: 200, contentType: 'application/json',
     body: Buffer.from('{"ok":true}') });
