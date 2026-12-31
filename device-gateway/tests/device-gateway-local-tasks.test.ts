@@ -2097,23 +2097,23 @@ describe('LocalTaskAccess preflights + history', () => {
       { projectId: 'p2', engineId: 'pi' }))).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
   });
 
-  it('enforces the 128-record per-device request history limit', async () => {
+  it('limits unresolved dispatches while retaining completed requests', async () => {
     const { access, store } = harness();
-    for (let i = 0; i < 128; i++) {
+    for (let i = 0; i < 2000; i++) {
       store.put('local-launch', `dev1:seed-${i}`, {
         deviceId: 'dev1', clientKey: `seed-${i}`, sourceKey: `sk-${i}`,
         backendStoreId: STORE, taskId: `t${i}`, operation: 'LAUNCH',
-        hash: `h${i}`, grantRevision: 7, state: 'OBSERVED',
+        hash: `h${i}`, grantRevision: 7, state: 'DISPATCHED',
       });
     }
     expect(await codeOf(remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
       { requestKey: 'k-new', projectId: 'p1', engineId: 'pi', optionsRevision: 'r1', instruction: 'x' }, 'k-new')))
       .toEqual({ code: 'LOCAL_REQUEST_HISTORY_LIMIT', status: 429 });
-    // Records from a different device do not count.
+    // Completed receipts, including shared turns, must not block new work.
     const { access: access2, store: store2 } = harness();
     for (let i = 0; i < 128; i++) {
-      store2.put('local-launch', `dev9:seed-${i}`, {
-        deviceId: 'dev9', clientKey: `seed-${i}`, sourceKey: `sk-${i}`,
+      store2.put('local-launch', `dev1:seed-${i}`, {
+        deviceId: 'dev1', wire: {sharedSession: i % 2 === 0}, clientKey: `seed-${i}`, sourceKey: `sk-${i}`,
         backendStoreId: STORE, taskId: `t${i}`, operation: 'LAUNCH',
         hash: `h${i}`, grantRevision: 7, state: 'OBSERVED',
       });

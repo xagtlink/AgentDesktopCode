@@ -51,7 +51,6 @@ import {
   restrictedControlStore,
   allowsEngineControl,
   localTaskEngineKey,
-  sharedTaskKeys, checkResourceCapacity, SHARED_TURN_LIMIT,
   text,
   type Device,
   type DeviceRequest,
@@ -60,7 +59,6 @@ import {
   type Signal,
   type SourceRead,
 } from './protocol';
-import { SCOPE_RESOURCE_LIMIT } from './scope';
 import { ref as clientRef, VERSION as CLIENT_ACCESS_VERSION } from './client-wire';
 import type { ConnectionRowLite, RawResult } from './local-transport';
 import { LocalTransportError } from './local-transport';
@@ -127,7 +125,7 @@ const ROOT = '/personal/v1/local-tasks';
 const LAUNCH = 'local-launch';
 const INPUT = 'local-input';
 const GRAPHICS = 'local-graphics';
-const HISTORY_LIMIT = 128;
+const PENDING_REQUEST_LIMIT = 128;
 const REJECTED = new Set([400, 403, 409, 422, 428]);
 const COLLABORATION_ACTION: Readonly<Record<string, string>> = {
   COLLAB_CREATE: 'COLLABORATE', COLLAB_PREFLIGHT: 'COLLABORATE',
@@ -242,6 +240,21 @@ function validateNativeWorkSpec(spec: unknown): void {
 
 // ---------------------------------------------------------------------------
 
+// Preserve primary-first ordering while bounding concurrent loopback reads.
+// No credential or result is shared across connection ids.
+async function readCatalogRows<T, R>(rows: T[], read: (row:T) => Promise<R>): Promise<R[]> {
+  const results = new Map<number, R>();
+  const queue = rows.entries();
+  async function consume() {
+    for (const [index, row] of queue) {
+      try { results.set(index, await read(row)); }
+      catch { /* A temporarily unavailable backend stays out of the catalog. */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, rows.length) }, consume));
+  return [...results.keys()].sort((a,b) => a-b).map(i => results.get(i)!);
+}
+
 export class LocalTaskAccess {
   controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
   botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
@@ -311,8 +324,9 @@ export class LocalTaskAccess {
   }
 
   private historyLimit(kind: string, did: string): void {
-    const count = this.store.list<DeviceRequest>(kind).filter((r) => r.deviceId === did).length;
-    if (count >= HISTORY_LIMIT) fail('LOCAL_REQUEST_HISTORY_LIMIT', 429);
+    const count = this.store.list<DeviceRequest>(kind).filter((r) =>
+      r.deviceId === did && (r.state === 'SAVED' || r.state === 'DISPATCHED')).length;
+    if (count >= PENDING_REQUEST_LIMIT) fail('LOCAL_REQUEST_HISTORY_LIMIT', 429);
   }
 
   // ---- transport ---------------------------------------------------------------
@@ -383,16 +397,13 @@ export class LocalTaskAccess {
     const rows = this.transport.orderedWorkerLocalRows?.() ?? this.transport.workerLocalRows();
     const out: { connectionId: string; storeId: string }[] = [];
     const seen = new Set<string>();
-    for (const row of rows) {
-      try {
-        const storeId = await this.transport.identity(row.connectionId, deadlineMillis);
-        // Two rows can point at one store (env config + self-registration) —
-        // the catalog lists a backend once either way.
-        if (seen.has(storeId)) continue;
-        seen.add(storeId);
-        this.connectionCache.set(storeId, row.connectionId);
-        out.push({ connectionId: row.connectionId, storeId });
-      } catch { /* an offline host stays out of catalogs; source() reports it on demand */ }
+    const discovered = await readCatalogRows(rows, async ({connectionId}) =>
+      ({ connectionId, storeId: await this.transport.identity(connectionId, deadlineMillis) }));
+    for (const row of discovered) {
+      if (seen.has(row.storeId)) continue;
+      seen.add(row.storeId);
+      this.connectionCache.set(row.storeId, row.connectionId);
+      out.push(row);
     }
     return out;
   }
@@ -806,9 +817,19 @@ export class LocalTaskAccess {
   }
 
   /** One backend's registered public choices, never the native token or config paths. */
-  private async backendCatalog(backend: string, deadlineMillis?: number): Promise<Json> {
+  private async backendCatalog(backend: string, deadlineMillis?: number,
+    launches = this.store.list<DeviceRequest>(LAUNCH), connectionId?: string): Promise<Json> {
+    const read = async (path: string) => {
+      if (!connectionId) return this.ok(await this.source(backend, 'GET', path, undefined, undefined, deadlineMillis));
+      // identities() pinned this exact row. Keep both the request store guard
+      // and the post-read check without rescanning the registry for each feed.
+      const reply = await this.transport.raw(connectionId, 'GET', path, undefined, undefined, backend, deadlineMillis);
+      if (await this.transport.identity(connectionId, deadlineMillis) !== backend)
+        fail('LOCAL_SOURCE_IDENTITY_CHANGED', 409);
+      return this.ok(reply);
+    };
     const out: Json = { available: true, backendStoreId: backend, macAdoptionRevision: 'worker-host-mac-adoption/1.1.0' };
-    const projectFeed = this.ok(await this.source(backend, 'GET', '/projects', undefined, undefined, deadlineMillis));
+    const projectFeed = await read('/projects');
     const projects: Json[] = [];
     for (const p of (Array.isArray(projectFeed.items) ? projectFeed.items : [])) {
       if (projects.length >= 100) break;
@@ -816,14 +837,14 @@ export class LocalTaskAccess {
       if (isRecord(p) && 'graphicsProfile' in p) row.graphicsProfile = LocalTaskAccess.graphicsProfile(p.graphicsProfile);
       projects.push(row);
     }
-    const engineFeed = this.ok(await this.source(backend, 'GET', '/engines', undefined, undefined, deadlineMillis));
+    const engineFeed = await read('/engines');
     const engines: Json[] = [];
     for (const e of (Array.isArray(engineFeed.items) ? engineFeed.items : [])) {
       if (engines.length >= 10) break;
       engines.push(LocalTaskAccess.fields(e, ['engineId', 'engineVersion', 'version', 'profileId', 'capabilities', 'available', 'availability', 'reasonCode', 'sourceKind']));
     }
     const tasks: Json[] = [];
-    for (const request of this.store.list<DeviceRequest>(LAUNCH)) {
+    for (const request of launches) {
       if (tasks.length >= 100 || request.backendStoreId !== backend || request.taskId === undefined) continue;
       tasks.push({
         kind: 'WORKER_LOCAL', backendStoreId: backend, taskId: request.taskId,
@@ -904,16 +925,19 @@ export class LocalTaskAccess {
 
   /** Owner sees registered public choices — every reachable worker-local backend. */
   async ownerCatalog(): Promise<Json> {
-    const backends = await this.identities();
-    // The supervisor's owner API budget is ~5s; a single wedged worker must
-    // degrade to "unavailable" instead of stalling the whole catalog read.
     const deadline = Date.now() + 4000;
-    const catalogs: Json[] = [];
-    for (const b of backends) {
-      try {
-        catalogs.push({ ...(await this.backendCatalog(b.storeId, deadline)), connectionId: b.connectionId });
-      } catch { /* offline backend stays out */ }
+    const backends = await this.identities(deadline);
+    const byStore = new Map<string, DeviceRequest[]>();
+    for (const row of this.store.list<DeviceRequest>(LAUNCH)) {
+      if (!row.backendStoreId || !row.taskId) continue;
+      const list = byStore.get(row.backendStoreId) ?? [];
+      if (list.length < 100) list.push(row);
+      byStore.set(row.backendStoreId, list);
     }
+    const catalogs: Json[] = await readCatalogRows(backends, async b => ({
+      ...await this.backendCatalog(b.storeId, deadline, byStore.get(b.storeId) ?? [], b.connectionId),
+      connectionId: b.connectionId,
+    }));
     if (catalogs.length === 0) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
     // Keep the primary fields at the top level without mutating that same
     // entry inside backends; attaching the array to catalogs[0] creates a cycle.
@@ -2349,7 +2373,7 @@ export class LocalTaskAccess {
     if (task.sharedSession === true && state === 'SUCCEEDED' && quiescent &&
         read.verifiedKinds.has('NEEDS_INPUT') && read.verifiedKinds.has('RESULT_READY') &&
         read.signals.every(item => item.kind === 'RESULT_READY')) {
-      if (this.finishedSignals.size >= SHARED_TURN_LIMIT) this.finishedSignals.delete(this.finishedSignals.keys().next().value!);
+      if (this.finishedSignals.size >= 512) this.finishedSignals.delete(this.finishedSignals.keys().next().value!);
       this.finishedSignals.set(signalKey, { until: Date.now() + 30_000, read: structuredClone(read) });
     }
     return read;
@@ -2806,11 +2830,8 @@ export class LocalTaskAccess {
         const shared = parsed.sharedSession === true;
         if (shared) bindVoiceNote(this.store, device.id, backend, project, engine, instruction, key!,
           previousKey => this.find(LAUNCH, device.id, previousKey)?.state === 'REJECTED');
-        const prior = this.store.list<DeviceRequest>(LAUNCH).filter(row => row.deviceId === device.id);
-        const used = prior.filter(row => (row.wire?.sharedSession === true) === shared).length;
-        if (used >= (shared ? SHARED_TURN_LIMIT : HISTORY_LIMIT)) fail('LOCAL_REQUEST_HISTORY_LIMIT', 429);
-        // Refuse before dispatch, so a full grant cannot strand a running worker.
-        checkResourceCapacity(device, sharedTaskKeys(device.id, prior), shared, SCOPE_RESOURCE_LIMIT);
+        // Bound in-flight requests, not completed history. Replays above keep their original key.
+        this.historyLimit(LAUNCH, device.id);
         const wire = deepCopy(parsed);
         wire.requestKey = sourceKey;
         if (this.cloudCheckout && engine === 'sage-pi' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key!)) {

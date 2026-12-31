@@ -31,9 +31,9 @@ import { privateWorkspaceIds, workspaceOwner } from './workspace-groups.js';
  * is accepted as an alias by the listener.
  */
 import {workbenchMember} from './workbench-member.js';
-import { constantEqual, exact, fail, GatewayError, id, isRecord, resourceKey, text } from './protocol.js';
+import { constantEqual, exact, fail, GatewayError, id, isRecord, launchScopeKey, resourceKey, text } from './protocol.js';
 import type { LaunchScope, LocalScheduleGrant, Resource } from './protocol.js';
-import { checkedLaunchScopes, checkedResources } from './scope.js';
+import { MAX_LAUNCH_SCOPES, checkedLaunchScopes, checkedResources } from './scope.js';
 import type {
   GatewayAuth,
   GatewayContext,
@@ -118,9 +118,9 @@ const strings = (value: unknown): string[] => {
 /** TreeSet equivalent: dedupe + sorted. */
 const sortedSet = (values: string[]): string[] => [...new Set(values)].sort();
 
-/** Java resourceRefs(): array ≤100 of exact {kind,backendStoreId,sessionId,taskId}. */
-const resourceRefs = async (ctx: GatewayContext, value: unknown): Promise<Resource[]> => {
-  if (!Array.isArray(value) || value.length > 100) fail('INVALID_SCOPE', 400);
+/** Java resourceRefs(): array of exact {kind,backendStoreId,sessionId,taskId}. */
+const resourceRefs = async (ctx: GatewayContext, value: unknown, carryingTasks = false): Promise<Resource[]> => {
+  if (!Array.isArray(value) || value.length > MAX_LAUNCH_SCOPES) fail('INVALID_SCOPE', 400);
   const refs: Resource[] = [];
   for (const item of value) {
     if (item === null) fail('INVALID_SCOPE', 400);
@@ -130,10 +130,10 @@ const resourceRefs = async (ctx: GatewayContext, value: unknown): Promise<Resour
   // Java binds ACS_SESSION resources to auth.ownerStatus().storeId — here the
   // configured ACS store id (same value when the gateway hosts its own ACS).
   const store = String((await ctx.auth.ownerStatus()).storeId ?? ctx.config.acsStoreId);
-  return checkedResources(store, refs);
+  return checkedResources(store, refs, carryingTasks);
 };
 
-/** Java launchScopes(): optional array ≤100 of exact {backendStoreId,projectId,engineId}.
+/** Java launchScopes(): optional array of exact {backendStoreId,projectId,engineId}.
  * Node extension: the literal string "detected" expands to every
  * (project × engine) pair in the live localSource catalog — the
  * "grant all detected CLIs" owner-facing convenience for the OC-G free
@@ -168,7 +168,7 @@ const launchScopes = async (ctx: GatewayContext, value: unknown): Promise<Launch
   }
   const refs: LaunchScope[] = [];
   if (value !== undefined && value !== null) {
-    if (!Array.isArray(value) || value.length > 100) fail('INVALID_SCOPE', 400);
+    if (!Array.isArray(value) || value.length > MAX_LAUNCH_SCOPES) fail('INVALID_SCOPE', 400);
     for (const item of value) {
       if (item === null) fail('INVALID_SCOPE', 400);
       exact(item, 'backendStoreId', 'projectId', 'engineId');
@@ -752,7 +752,7 @@ export async function handleOwnerRoute(
         'requestId', 'expectedGrantRevision', 'sessions', 'resources', 'launchScopes', 'actions');
       if (b.resources !== undefined) {
         if (b.sessions !== undefined) fail('INVALID_SCOPE', 400);
-        const resources = await resourceRefs(ctx, b.resources);
+        const resources = await resourceRefs(ctx, b.resources, true);
         const launches = await launchScopes(ctx, b.launchScopes);
         const revision = text(b, 'expectedGrantRevision');
         const actions = sortedSet(strings(b.actions));
@@ -766,9 +766,9 @@ export async function handleOwnerRoute(
           ? current.resources as Resource[] : []).filter(resource => resource.kind === 'WORKER_LOCAL').map(resourceKey));
         const existingLaunches = keepsResourceActions && Array.isArray(current?.launchScopes)
           && Array.isArray(current.actions) && current.actions.includes('LAUNCH') ? current.launchScopes as LaunchScope[] : [];
+        const retainedLaunches = new Set(existingLaunches.map(launchScopeKey));
         await verifyOwnerScopes(ctx, resources.filter(resource => !retained.has(resourceKey(resource))),
-          launches.filter(scope => !existingLaunches.some(old =>
-            old.backendStoreId === scope.backendStoreId && old.projectId === scope.projectId && old.engineId === scope.engineId)));
+          launches.filter(scope => !retainedLaunches.has(launchScopeKey(scope))));
         if (text(b, 'requestId').startsWith('scope-sync-')) ctx.botTasks?.checkWorkspaceSync(parts[5], launches);
         return {
           status: 200,

@@ -61,7 +61,6 @@ import { validateModelSettings } from './agent-sessions.js';
 import { requestMeta } from './request-meta.js';
 import {
   OWNER_PHONE_ACTIONS,
-  SCOPE_RESOURCE_LIMIT,
   checkedLaunchScopes,
   validLaunchScope,
   validateResourceActions,
@@ -213,11 +212,8 @@ const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
   const seen = new Set<string>();
   const catalogs = [catalog,
     ...(Array.isArray(catalog.backends) ? catalog.backends.filter(isRecord) : [])];
-  // The wire scope is bounded: engines outside the protocol set cannot be
-  // expressed, and a catalog may hold more project × engine combinations than
-  // SCOPE_RESOURCE_LIMIT — dedupe and take the first that fit.
   const restricted = privateWorkspaceIds();
-  outer: for (const c of catalogs) {
+  for (const c of catalogs) {
     const backend = asText(c.backendStoreId);
     if (backend === '') continue;
     const engines = asArr(c.engines).map(asObj)
@@ -232,7 +228,6 @@ const localCatalogScope = async (ctx: GatewayContext): Promise<ScopeRecord> => {
         if (seen.has(key)) continue;
         seen.add(key);
         launches.push(launch);
-        if (launches.length >= SCOPE_RESOURCE_LIMIT) break outer;
       }
     }
   }

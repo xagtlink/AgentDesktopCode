@@ -10,6 +10,21 @@ type Transport = Pick<LocalTransport, 'workerLocalRows' | 'raw'>;
 type Worker = { connectionId: string; storeId: string; bootId: string };
 type Reservation = { operationId: string; workers: Worker[]; expiresAt: number; checking: boolean };
 
+// A large sleeping catalog must not allocate one loopback socket per
+// registration. Still wait for all attempted holds before releasing any.
+async function settleWorkers<T, R>(items: T[], visit: (item: T) => Promise<R>) {
+  const results: PromiseSettledResult<R>[] = [];
+  const queue = items.values();
+  const consume = async () => {
+    for (const item of queue) {
+      try { results.push({status:'fulfilled', value:await visit(item)}); }
+      catch (reason) { results.push({status:'rejected', reason}); }
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(items.length,12)}, consume));
+  return results;
+}
+
 /** Freezes gateway/Worker intake while an owner coordinates an installation. */
 export class UpdatePreparation {
   private inFlight = 0;
@@ -58,7 +73,7 @@ export class UpdatePreparation {
     const deadline = Date.now() + PREPARE_TIMEOUT_MS;
     try {
       const rows = this.transport.workerLocalRows();
-      const results = await Promise.allSettled(rows.map(async row => {
+      const results = await settleWorkers(rows, async row => {
         const worker = await this.identity(row, deadline);
         // Track even a missing response. A successful request whose reply was
         // lost can reserve the Worker and still needs an explicit release.
@@ -85,7 +100,7 @@ export class UpdatePreparation {
           throw new Error('WORKER_RESTARTED');
         }
         return expiresAt;
-      }));
+      });
       if (results.some(result => result.status === 'rejected') ||
           this.workerSet(rows) !== this.workerSet(this.transport.workerLocalRows())) {
         return this.busy('WORKER_UNCONFIRMED');
@@ -134,9 +149,9 @@ export class UpdatePreparation {
   private async clear(reservation: Reservation): Promise<void> {
     reservation.checking = true;
     const deadline = Date.now() + PREPARE_TIMEOUT_MS;
-    await Promise.allSettled(reservation.workers.map(worker => this.transport.raw(worker.connectionId,
+    await settleWorkers(reservation.workers, worker => this.transport.raw(worker.connectionId,
       'POST', WORKER_RESERVATION + '/release', { operationId: reservation.operationId },
-      undefined, worker.storeId, deadline)));
+      undefined, worker.storeId, deadline));
     if (this.reservation === reservation) this.reservation = undefined;
   }
 

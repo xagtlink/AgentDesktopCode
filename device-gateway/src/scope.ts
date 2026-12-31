@@ -6,7 +6,7 @@
  *   checkedResources(acsStoreId, input)   — ≤100, kind-specific id() checks,
  *                                           ACS_SESSION bound to acsStoreId,
  *                                           canonical-key dedup, TreeMap-sorted
- *   checkedLaunchScopes(input)            — ≤100, id shapes, dedup, sorted
+ *   checkedLaunchScopes(input)            — bounded, id shapes, dedup, sorted
  *   validateScope(sessions, actions)      — legacy sessions form
  *   validateResourceActions(r, l, a)      — resources form
  *
@@ -56,6 +56,8 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Java checkedResources / checkedLaunchScopes bound. */
 export const SCOPE_RESOURCE_LIMIT = 100;
+// Wire guard only. This is not the size of the persistent workspace catalog.
+export const MAX_LAUNCH_SCOPES = 16384;
 
 const MAX_BODY_RESOURCES = 128;
 const MAX_BODY_LAUNCH_SCOPES = 128;
@@ -77,8 +79,8 @@ export function acs(storeId: string, sessions: string[] | undefined): Resource[]
  * store; WORKER_LOCAL carries taskId only. id() failures surface as
  * INVALID_REQUEST; scope-shape violations as INVALID_SCOPE.
  */
-export function checkedResources(acsStore: string, input: Resource[] | undefined): Resource[] {
-  if (input == null || input.length > SCOPE_RESOURCE_LIMIT) fail('INVALID_SCOPE', 400);
+export function checkedResources(acsStore: string, input: Resource[] | undefined, carryingTasks = false): Resource[] {
+  if (input == null || input.length > (carryingTasks ? MAX_LAUNCH_SCOPES : SCOPE_RESOURCE_LIMIT)) fail('INVALID_SCOPE', 400);
   const out = new Map<string, Resource>();
   for (const r of input) {
     if (r == null || !isRecord(r)) fail('INVALID_SCOPE', 400);
@@ -109,7 +111,7 @@ export function checkedResources(acsStore: string, input: Resource[] | undefined
  */
 export function checkedLaunchScopes(input: LaunchScope[] | undefined): LaunchScope[] {
   const list = input ?? [];
-  if (list.length > SCOPE_RESOURCE_LIMIT) fail('INVALID_SCOPE', 400);
+  if (list.length > MAX_LAUNCH_SCOPES) fail('INVALID_SCOPE', 400);
   const out = new Map<string, LaunchScope>();
   for (const s of list) {
     if (s == null || !isRecord(s)) fail('INVALID_SCOPE', 400);

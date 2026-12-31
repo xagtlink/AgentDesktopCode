@@ -48,9 +48,6 @@ internal sealed class PhoneWorkspaceGroups(string root)
         {
             updated = groups;
             if (history.Count == 0) return false;
-            var active = groups.Where(g => g.IsOrganize)
-                .SelectMany(g => g.Ids()).Where(restricted.Contains)
-                .ToHashSet(StringComparer.Ordinal);
             var next = groups.ToArray();
             var changed = false;
             for (var i = 0; i < next.Length; i++)
@@ -66,7 +63,6 @@ internal sealed class PhoneWorkspaceGroups(string root)
                         if (!restricted.Contains(id) || !history.TryGetValue(engine, out var routes) ||
                             routes is null || !routes.Contains(id, StringComparer.Ordinal) ||
                             group.PreparedFor(path).Contains(engine, StringComparer.Ordinal) ||
-                            (!active.Contains(id) && active.Count >= 64) ||
                             !valid(engine, path)) continue;
                         var prepared = group.Prepared is null
                             ? new Dictionary<string,string[]>(StringComparer.Ordinal)
@@ -77,7 +73,6 @@ internal sealed class PhoneWorkspaceGroups(string root)
                         prepared[path] = group.PreparedFor(path).Append(engine)
                             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                         group = group with { Prepared = prepared };
-                        active.Add(id);
                         groupChanged = true;
                     }
                 }
@@ -719,6 +714,23 @@ internal sealed partial class LinkHost
         if (changed) phoneGroups.Save(groups);
     }
 
+    // Group tombstones remain private after revocation. Keep the registration
+    // and history on disk without opening a bridge for a retired phone.
+    private HashSet<string>? InactivePhoneWorkspaces(JsonArray? devices)
+    {
+        if (devices == null) return null;
+        var active = devices.OfType<JsonObject>()
+            .Where(d => (string?)d["state"] == "ACTIVE" && (bool?)d["grantActive"] == true).ToArray();
+        var owners = active.Select(d => (string?)d["deviceGrantId"]).ToHashSet();
+        var inactive = phoneGroups.Restricted.ToHashSet(StringComparer.Ordinal);
+        inactive.ExceptWith(phoneGroups.Groups.Where(g => owners.Contains(g.Device)).SelectMany(g => g.Ids()));
+        foreach (var d in active)
+            if (d["launchScopes"] is JsonArray scopes)
+                foreach (var scope in scopes.OfType<JsonObject>())
+                    if ((string?)scope["projectId"] is string id) inactive.Remove(id);
+        return inactive;
+    }
+
     private ManagedAgents.PreparedRoute[] PreparedRoutes(JsonArray? devices)
     {
         if (devices == null) return [];
@@ -748,7 +760,7 @@ internal sealed partial class LinkHost
                     {
                         if (!ManagedAgents.IsDelegatedEngine(engine) || !permitted.Contains(engine)) continue;
                         var id = PhoneWorkspaceGroups.WorkspaceId(engine, path);
-                        if (!restricted.Contains(id) || routes.ContainsKey(id) || routes.Count >= 64) continue;
+                        if (!restricted.Contains(id) || routes.ContainsKey(id)) continue;
                         var seed = registrations.Where(row => row.Enabled &&
                                 row.Engine.Equals(engine, StringComparison.OrdinalIgnoreCase) &&
                                 ((primary is not null && SamePath(row.Project, primary)) ||
@@ -962,14 +974,6 @@ internal sealed partial class LinkHost
         return new(true, Data: new JsonObject { ["ok"] = true });
     }
 
-    private int RouteCount(string device, string group, PhoneWorkspaceGroups.Group? replacement)
-    {
-        var ids = phoneGroups.Groups
-            .Where(g => !(g.Device == device && g.GroupId == group))
-            .SelectMany(g => g.Ids());
-        if (replacement is not null) ids = ids.Concat(replacement.Ids());
-        return ids.Distinct(StringComparer.Ordinal).Count();
-    }
 
     private async Task<LinkReply> DecidePhoneWorkspaceAsync(LinkRequest request, CancellationToken cancellation)
     {
@@ -1077,7 +1081,6 @@ internal sealed partial class LinkHost
                             prepared[path] = kept.Distinct(StringComparer.Ordinal).ToArray();
                     }
                 replacement = new(device, group, name, paths, [], [], [], true, requestId, "organize", prepared);
-                if (RouteCount(device, group, replacement) > 64) return new(false, "可执行项目已达到上限");
                 phoneGroups.Save(phoneGroups.Groups, replacement.Ids());
                 organizeWaits.Remove((device, group));
                 if (history is not null)
@@ -1146,7 +1149,6 @@ internal sealed partial class LinkHost
                 if (!added.Contains(engine, StringComparer.Ordinal)) added.Add(engine);
                 prepared[existingPath] = added.Order(StringComparer.Ordinal).ToArray();
                 replacement = previous with { Prepared = prepared, RequestId = requestId };
-                if (RouteCount(device, group, replacement) > 64) return new(false, "可执行项目已达到上限");
                 phoneGroups.Save(phoneGroups.Groups,
                     [PhoneWorkspaceGroups.WorkspaceId(engine, existingPath)]);
                 break;

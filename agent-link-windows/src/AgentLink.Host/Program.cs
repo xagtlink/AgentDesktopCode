@@ -522,16 +522,17 @@ internal sealed partial class LinkHost : IDisposable
     private async Task RefreshAsync(int gatewayPid, CancellationToken cancellation)
     {
         await RefreshWorkerAsync(cancellation);
-        await managed.ReconcileAsync(cancellation);
-        var cap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
         var devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray;
+        var inactivePrivate = InactivePhoneWorkspaces(devices);
+        await managed.ReconcileAsync(cancellation, inactivePrivate);
+        var cap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation);
         var workspaceCatalog = cap?["localSource"];
         var available = LaunchScopes.FromCatalog(workspaceCatalog).ToHashSet();
         await ApplyPhoneDirectoriesAsync(devices, cancellation);
         RefreshPhoneGroups(workspaceCatalog, available, devices);
         if (managed.SetPreparedRoutes(PreparedRoutes(devices)))
         {
-            await managed.ReconcileAsync(cancellation);
+            await managed.ReconcileAsync(cancellation, InactivePhoneWorkspaces(devices));
             cap = await OwnerAsync(HttpMethod.Get, "capabilities", null, cancellation) ?? cap;
             devices = await OwnerAsync(HttpMethod.Get, "devices", null, cancellation) as JsonArray ?? devices;
             workspaceCatalog = cap?["localSource"] ?? workspaceCatalog;

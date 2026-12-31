@@ -647,16 +647,16 @@ describe('redeem', () => {
     expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'DEVICE_LIMIT', 429);
   });
 
-  it('enforces DEVICE_HISTORY_LIMIT at 128 records', () => {
+  it('allows re-pairing after 1000 revoked devices', () => {
     const inv = invite();
     const rid = next('pr');
     const poll = secret();
     requestPairing(inv, rid, poll);
-    for (let i = 0; i < 128; i++) {
+    for (let i = 0; i < 1000; i++) {
       fakeDevice(next('hd'), { state: 'REVOKED', absoluteExpiry: Date.now() - 1 });
     }
     devices.decide(rid, true);
-    expectFail(() => devices.redeem(rid, poll, `red-${rid}`), 'DEVICE_HISTORY_LIMIT', 429);
+    expect(devices.redeem(rid, poll, `red-${rid}`).deviceGrantId).toBeTruthy();
   });
 });
 
@@ -1010,18 +1010,24 @@ describe('appendLaunchedTask', () => {
       operation: 'LAUNCH', state: 'ACCEPTED_OWNER_ONLY', wire: { sharedSession: true } });
     devices.appendLaunchedTask(did, 1, 'wl-1', 'proj-1', 'pi', 'turn');
     expect(deviceRecord(did).resources).toHaveLength(101);
-    expectFail(() => devices.appendLaunchedTask(did, 2, 'wl-1', 'proj-1', 'pi', 'other'),
-      'SCOPE_RESOURCE_LIMIT', 429);
+    const current = deviceRecord(did);
+    const launches = Array.from({length: 1000}, (_, i) => ({
+      backendStoreId: 'wl-1', engineId: 'pi', projectId: 'project-' + i,
+    }));
+    devices.updateScopeResources(did, 'sync-ok', '2', current.resources!, launches, current.actions!);
+    expect(deviceRecord(did).launchScopes).toHaveLength(1000);
+    expectFail(() => devices.updateScopeResources(did, 'sync-bad', '3',
+      [...current.resources!, localRes('unrelated')], launches, current.actions!), 'INVALID_SCOPE', 400);
   });
 
-  it('enforces SCOPE_RESOURCE_LIMIT at 100 resources', () => {
-    const { issued } = launched();
-    const did = issued.deviceGrantId as string;
-    patch<Device>('device', did, (d) => {
-      d.resources = Array.from({ length: 100 }, (_, i) => localRes(`fill-${i}`));
+  it('keeps append idempotent above the former 100 resource limit', () => {
+    const did = launched().issued.deviceGrantId as string;
+    patch<Device>('device', did, d => {
+      d.resources = Array.from({length: 2000}, (_, i) => localRes('fill-' + i));
     });
-    expectFail(() => devices.appendLaunchedTask(did, 1, 'wl-1', 'proj-1', 'pi', 'overflow'),
-      'SCOPE_RESOURCE_LIMIT', 429);
+    devices.appendLaunchedTask(did, 1, 'wl-1', 'proj-1', 'pi', 'next');
+    devices.appendLaunchedTask(did, 2, 'wl-1', 'proj-1', 'pi', 'next');
+    expect(deviceRecord(did).resources).toHaveLength(2001);
   });
 });
 

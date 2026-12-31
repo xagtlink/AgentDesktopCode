@@ -9,17 +9,15 @@ namespace AgentLink;
 
 /// <summary>
 /// Managed cli-bridge registry + supervisor. `agents.json` persists every
-/// registered workspace (history); at most one workspace per engine is enabled —
-/// enabling another switches the default. Each enabled entry spawns
-/// `gateway-node.exe components/cli-bridge/cli-bridge.mjs serve …` on a loopback
-/// port, waits for /local/v1/identity, then registers it through the gateway
+/// registered workspace. A shared listener keeps isolated per-workspace
+/// ledgers discoverable while execution processes are idle. Older bundles
+/// start one bridge per enabled workspace. Both register through the gateway
 /// owner API exactly like an external worker card. Spawn env carries PATH so
 /// the wrapped CLI keeps its normal toolchain; --executable pins the CLI for
 /// machines where PATH probing is unreliable.
 /// </summary>
 internal sealed class ManagedAgents : IDisposable
 {
-    private const int WorkspaceRegistrationLimit = 64;
     private static readonly TimeSpan RespawnCooldown = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan DetectInterval = TimeSpan.FromSeconds(10);
@@ -52,6 +50,8 @@ internal sealed class ManagedAgents : IDisposable
     private sealed class Child
     {
         internal OwnedProcess? Process;
+        internal bool Pooled;
+        internal string? Lease;
         internal int Port;
         internal string Token = "";
         internal string? StoreId;
@@ -61,6 +61,55 @@ internal sealed class ManagedAgents : IDisposable
         internal CcSwitch.Route? CcRoute;
         internal string? AcpProvider;
         internal string? AcpFingerprint;
+    }
+
+    private OwnedProcess? pool;
+    private readonly SemaphoreSlim poolPipe = new(1,1);
+
+    // One job owns the pool and all its descendants. The host sends each
+    // route's original allowlisted environment over an inherited pipe.
+    private async Task<(OwnedProcess Process, int Port)> PoolAsync(string key, object? add, string? lease)
+    {
+        await poolPipe.WaitAsync();
+        try
+        {
+            if (pool == null || pool.Process.HasExited)
+            {
+                if (pool != null)
+                {
+                    foreach (var row in children.Values.Where(c => c.Pooled && c.Process == pool))
+                    {
+                        row.Process = null;
+                        row.Registered = false;
+                    }
+                    pool.Dispose();
+                    pool = null;
+                }
+                var info = LinkHost.ProcessInfo(nodeExe, LinkProtocol.Root);
+                info.ArgumentList.Add(Path.Combine(Path.GetDirectoryName(bridge)!, "adapters", "pool-stdio.mjs"));
+                info.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+                info.StandardOutputEncoding = System.Text.Encoding.UTF8;
+                var process = new OwnedProcess(info, signalStart:false);
+                pool = process;
+                _ = process.Process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            }
+            var id = Guid.NewGuid().ToString("N");
+            var pipe = pool.Process;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            await pipe.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new {id,key,add,lease}).AsMemory(),timeout.Token);
+            await pipe.StandardInput.FlushAsync(timeout.Token);
+            while (true)
+            {
+                var line = await pipe.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new IOException("执行服务已退出");
+                var result = JsonNode.Parse(line);
+                if ((string?)result?["id"] != id) continue;
+                if ((bool?)result?["ok"] != true || result?["port"]?.GetValue<int>() is not int port ||
+                    port is < 1 or > 65535) throw new IOException("执行服务忙，稍后重试");
+                return (pool, port);
+            }
+        }
+        catch (OperationCanceledException error) { throw new IOException("执行服务启动超时",error); }
+        finally { poolPipe.Release(); }
     }
 
     private readonly string file;
@@ -298,8 +347,6 @@ internal sealed class ManagedAgents : IDisposable
             skipPermissions, enabled, WorkspaceOnly: workspaceOnly);
         var next = entries.Select(e => enabled && e.Enabled && SameEngine(e, entry)
             ? e with { Enabled = false } : e).Append(entry).ToList();
-        if (next.Count(e => e.Enabled) > WorkspaceRegistrationLimit)
-            throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
         foreach (var displaced in entries.Where(e => enabled && e.Enabled && SameEngine(e, entry)))
             EnsureIdle(displaced);
         var tombstones = disabledStores.Where(e => !string.Equals(e, engine, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -356,8 +403,6 @@ internal sealed class ManagedAgents : IDisposable
             throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
         var next = entries.Select(e => e.Key == key ? entry
             : enableRequested == true && e.Enabled && SameEngine(e, entry) ? e with { Enabled = false } : e).ToList();
-        if (next.Count(e => e.Enabled) > WorkspaceRegistrationLimit)
-            throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
         var stopping = entries.Where(e => e.Enabled && (e.Key == key
             ? restart || !entry.Enabled : enableRequested == true && SameEngine(e, entry))).ToArray();
         if (entries.SequenceEqual(next)) return;
@@ -414,8 +459,6 @@ internal sealed class ManagedAgents : IDisposable
         if (matching is not null && matching.Executable is null)
         {
             var next = entries.Select(row => row.Key == matching.Key ? row with { Enabled = true } : row).ToList();
-            if (next.Count(row => row.Enabled) > WorkspaceRegistrationLimit)
-                throw new IOException($"已启用 {WorkspaceRegistrationLimit} 条本机接入。请移除一项后重试。");
             Persist(next, [.. disabledStores]);
             entries = next;
             return matching.Key;
@@ -474,8 +517,8 @@ internal sealed class ManagedAgents : IDisposable
     internal bool HasUnregisteredWorker => children.Values.Any(
         child => !child.Registered && child.Process is { Process.HasExited: false });
 
-    internal Task StopForUpdateAsync() => Task.WhenAll(children.Values
-        .Select(child => child.Process?.StopForUpdateAsync(requireCleanExit: false) ?? Task.CompletedTask));
+    internal Task StopForUpdateAsync() => Task.WhenAll(children.Values.Select(c => c.Process).Append(pool)
+        .OfType<OwnedProcess>().Distinct().Select(p => p.StopForUpdateAsync(requireCleanExit: false)));
 
     // Proxy environment belongs to the long-lived bridge. Only retire one
     // after that exact worker has atomically fenced new writes and reported idle.
@@ -495,8 +538,10 @@ internal sealed class ManagedAgents : IDisposable
             using var response = await sessionClient.SendAsync(request,cancellation);
             if (!response.IsSuccessStatusCode) return false;
             var lease = await BridgeJsonAsync(response,cancellation);
-            return (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId &&
+            var held = (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId &&
                 (string?)lease?["storeId"] == child.StoreId;
+            if (held) child.Lease = operationId;
+            return held;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { return false; }
     }
@@ -515,21 +560,30 @@ internal sealed class ManagedAgents : IDisposable
             using var response = await sessionClient.SendAsync(request, cancellation);
             if (!response.IsSuccessStatusCode) return false;
             var lease = await BridgeJsonAsync(response, cancellation);
-            return (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId
+            var held = (string?)lease?["state"] == "held" && (string?)lease?["operationId"] == operationId
                 && (string?)lease?["storeId"] == child.StoreId;
+            if (held) child.Lease = operationId;
+            return held;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException) { return false; }
     }
 
-    internal async Task ReconcileAsync(CancellationToken cancellation)
+    internal async Task ReconcileAsync(CancellationToken cancellation,
+        IReadOnlySet<string>? inactivePrivate = null)
     {
         if (!gatewayUp || WindowsSession.IsEnding) return;
         await DetectOnceAsync(cancellation);
-        var wanted = new HashSet<string>(entries.Where(e => e.Enabled).Select(e => e.Key), StringComparer.Ordinal);
+        var enabled = entries.Where(e => e.Enabled && !(e.WorkspaceOnly &&
+            inactivePrivate?.Contains(WorkspaceProjectId(e.Engine, e.Project)) == true)).ToArray();
+        var wanted = new HashSet<string>(enabled.Select(e => e.Key), StringComparer.Ordinal);
         wanted.UnionWith(dynamicEntries.Select(e => e.Key));
         foreach (var (key, child) in children.ToArray())
-            if (!wanted.Contains(key)) await StopChildAsync(key, child, unregister: true);
-        foreach (var entry in entries.Where(e => e.Enabled).Concat(dynamicEntries))
+        {
+            if (wanted.Contains(key)) continue;
+            try { await StopChildAsync(key, child, unregister: true); }
+            catch (IOException) when (child.Pooled) { /* Busy. Retry without delaying other workspaces. */ }
+        }
+        foreach (var entry in enabled.Concat(dynamicEntries))
         {
             var child = children.GetValueOrDefault(entry.Key) ?? (children[entry.Key] = new Child());
             if (child.Process is { Process.HasExited: false })
@@ -544,7 +598,7 @@ internal sealed class ManagedAgents : IDisposable
                 children[entry.Key] = child = new Child();
             }
             if (DateTimeOffset.UtcNow < child.NextSpawn) continue;
-            if (child.Process is { } stale) { stale.Dispose(); child.Process = null; }
+            if (child.Process is { } stale) { if (!child.Pooled) stale.Dispose(); child.Process = null; }
             try { await SpawnAsync(entry, child, cancellation); }
             catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException
                 or HttpRequestException or TimeoutException or JsonException
@@ -663,18 +717,15 @@ internal sealed class ManagedAgents : IDisposable
                 acpCandidates.Values.Select(c => c.Raw).ToArray(), LinkProtocol.Json));
             detectAt = DateTimeOffset.UtcNow;
             detectSignature = signature;
-            var enabledCount = entries.Count(e => e.Enabled);
             var seeded = false;
             foreach (var id in seedStores)
             {
-                if (enabledCount >= WorkspaceRegistrationLimit) break;
                 if (disabledStores.Contains(id) || entries.Any(e => e.Engine == id)) continue;
                 var project = seedWorkspaces.TryGetValue(id, out var workspace) && Directory.Exists(workspace)
                     ? workspace : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 entries.Add(new Entry(id + "-" + Convert.ToHexStringLower(
                     System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)),
                     id, project, null, null, false, Enabled: true));
-                enabledCount++;
                 seeded = true;
             }
             if (seeded) Save();
@@ -697,7 +748,8 @@ internal sealed class ManagedAgents : IDisposable
             if (!AcpAvailable(entry.Engine) || !TryGetAcpCandidate(entry.Engine, out acp))
                 throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
         }
-        var port = FreePort();
+        var pooled = File.Exists(Path.Combine(Path.GetDirectoryName(bridge)!, "adapters", "pool-stdio.mjs"));
+        var port = pooled ? 0 : FreePort();
         child.Token = Convert.ToHexStringLower(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
         var launch = LinkHost.ProcessInfo(nodeExe, entry.Project);
@@ -760,7 +812,7 @@ internal sealed class ManagedAgents : IDisposable
         launch.ArgumentList.Add("serve");
         launch.ArgumentList.Add("--engine"); launch.ArgumentList.Add(entry.Engine);
         launch.ArgumentList.Add("--state"); launch.ArgumentList.Add(Path.Combine(stateRoot, entry.Key));
-        launch.ArgumentList.Add("--port"); launch.ArgumentList.Add(port.ToString());
+        if (!pooled) { launch.ArgumentList.Add("--port"); launch.ArgumentList.Add(port.ToString()); }
         launch.ArgumentList.Add("--project"); launch.ArgumentList.Add(entry.Project);
         if (entry.RouteProjectId is null && new PhoneWorkspaceGroups(LinkProtocol.Root).Policies.Values.SelectMany(r=>r)
             .Any(r=>r.System && string.Equals(r.Path,entry.Project,StringComparison.OrdinalIgnoreCase)))
@@ -777,9 +829,24 @@ internal sealed class ManagedAgents : IDisposable
         var model = entry.Model
             ?? (child.CcRoute is { Proxied: true } ? child.CcRoute.Models?.FirstOrDefault() : null);
         if (model is { }) { launch.ArgumentList.Add("--model"); launch.ArgumentList.Add(model); }
-        var owned = new OwnedProcess(launch, signalStart: false);
-        _ = Task.Run(() => owned.Process.StandardOutput.BaseStream.CopyToAsync(Stream.Null));
-        _ = Task.Run(() => owned.Process.StandardError.BaseStream.CopyToAsync(Stream.Null));
+        OwnedProcess owned;
+        if (pooled)
+        {
+            (owned,port) = await PoolAsync(entry.Key, new {
+                args = launch.ArgumentList.Skip(1).ToArray(), state = Path.Combine(stateRoot,entry.Key),
+                cwd = launch.WorkingDirectory, env = launch.Environment.Where(pair => pair.Value != null)
+                    .ToDictionary(pair => pair.Key,pair => pair.Value),
+                engine = entry.Engine, project = entry.Project, fingerprint = acp?.ProviderFingerprint
+            }, null);
+        }
+        else
+        {
+            owned = new OwnedProcess(launch, signalStart:false);
+            _ = owned.Process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            _ = owned.Process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        }
+        child.Pooled = pooled;
+        child.Lease = null;
         child.Process = owned;
         child.Port = port;
         child.Registered = false;
@@ -828,13 +895,15 @@ internal sealed class ManagedAgents : IDisposable
 
     private async Task StopChildAsync(string key, Child child, bool unregister)
     {
+        if (child.Pooled && child.Process is { Process.HasExited: false })
+            await PoolAsync(key,null,child.Lease);
         children.Remove(key);
         if (unregister && child.Registered)
         {
             try { await owner(HttpMethod.Delete, "worker-registrations/managed-" + key, null, CancellationToken.None); }
             catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException) { }
         }
-        if (child.Process is { } owned)
+        if (!child.Pooled && child.Process is { } owned)
         {
             try { await owned.StopAsync(TimeSpan.FromSeconds(4)); }
             catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException) { }
@@ -1390,12 +1459,13 @@ internal sealed class ManagedAgents : IDisposable
         foreach (var (key, child) in children.ToArray())
         {
             children.Remove(key);
-            if (child.Process is { } owned)
+            if (!child.Pooled && child.Process is { } owned)
             {
                 try { owned.Process.Kill(); } catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
                 owned.Dispose();
             }
         }
+        pool?.Dispose();
         probe.Dispose();
         sessionClient.Dispose();
     }
