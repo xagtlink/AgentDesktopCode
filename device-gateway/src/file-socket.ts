@@ -28,7 +28,7 @@ function acceptKey(raw: Buffer, cert: Buffer, key: string | Buffer) {
   return {
     hello: Buffer.concat([server, len, cert, signature]),
     open(packet: Buffer) {
-      if (packet.length < 32 || packet.readUInt16BE(2) !== 0) throw Error();
+      if (packet.length < 32) throw Error();
       const cipher = createDecipheriv('aes-256-gcm', keys.subarray(0, 32), packet.subarray(4, 16));
       cipher.setAAD(packet.subarray(0, 16));
       cipher.setAuthTag(packet.subarray(-16));

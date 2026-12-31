@@ -1,3 +1,4 @@
+import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { FileSession, type Dispatch } from '../src/file-session.js';
@@ -15,9 +16,10 @@ function fixture(dispatch: Dispatch) {
   const session = new FileSession(dispatch, (head, body) => {
     sent.push({kind: head[0], sid: head.readUInt32BE(4), pos: head.readUInt32BE(12), body});
   }, close);
-  const frame = (kind: number, sid: number, seq: number, pos: number, data: Buffer | object) => {
+  const frame = (kind: number, sid: number, seq: number, pos: number, data: Buffer | object, saved = 0) => {
     const h = Buffer.alloc(16);
     h[0] = kind;
+    h.writeUInt16BE(saved, 2);
     h.writeUInt32BE(sid, 4);
     h.writeUInt32BE(seq, 8);
     h.writeUInt32BE(pos, 12);
@@ -27,6 +29,46 @@ function fixture(dispatch: Dispatch) {
 }
 
 describe('isolated file streams', () => {
+  it('accepts mixed upload encodings and commits the original bytes and offsets', async () => {
+    const dispatch: Dispatch = async request => {
+      if (request.method === 'GET') return {status: 200, body: {...metadata, nextOffset: 0}};
+      const body = request.body as Record<string, string>;
+      if (body.dataBase64 !== block.toString('base64') || body.chunkDigest !== digest) {
+        return {status: 400, body: {}};
+      }
+      return {status: 200, body: {...metadata, nextOffset: block.length}};
+    };
+    const {frame, session, sent} = fixture(dispatch);
+    try {
+      frame(2, 1, 0, 0, {path: write, bearer: 'file', uploadCompression: 'deflate-raw'});
+      await vi.waitFor(() => expect(sent[0].kind).toBe(3));
+      expect(JSON.parse(sent[0].body.toString()).uploadCompression).toBe('deflate-raw');
+      const part = block.subarray(0, 65536);
+      for (let i = 0; i < 4; i++) {
+        const data = i % 2 ? part : deflateRawSync(part);
+        frame(4, 1, i + 1, i * part.length, data, part.length - data.length);
+      }
+      frame(6, 1, 5, block.length, {sha256: digest});
+      await vi.waitFor(() => expect(sent.map(f => f.kind)).toEqual([3, 5, 7]));
+      expect(JSON.parse(sent[1].body.toString()).nextOffset).toBe(block.length);
+    } finally { session.stop(); }
+  });
+
+  it.each(['legacy', 'oversize', 'short', 'corrupt'])('rejects %s compressed input before writing', async mode => {
+    const dispatch = vi.fn(async () => ({status: 200, body: {...metadata, nextOffset: 0}}));
+    const {frame, session, sent} = fixture(dispatch);
+    try {
+      frame(2, 1, 0, 0, {path: write, bearer: 'file',
+        uploadCompression: mode === 'legacy' ? undefined : 'deflate-raw'});
+      await vi.waitFor(() => expect(sent[0].kind).toBe(3));
+      const data = mode === 'corrupt' ? Buffer.from([255]) :
+        deflateRawSync(Buffer.alloc(mode === 'oversize' ? 65537 : mode === 'short' ? 128 : 65536));
+      frame(4, 1, 1, 0, data, 65536 - data.length);
+      await vi.waitFor(() => expect(sent[1].kind).toBe(9));
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { session.stop(); }
+  });
+
   it('never dispatches other routes or changes grant on a reused socket', async () => {
     const dispatch = vi.fn<Dispatch>();
     const {frame, session, sent} = fixture(dispatch);
