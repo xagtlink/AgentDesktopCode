@@ -258,9 +258,11 @@ async function readCatalogRows<T, R>(rows: T[], read: (row:T) => Promise<R>): Pr
 export class LocalTaskAccess {
   controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
   botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
+  // Managed workers rotate this revision on every ledger commit and restart.
+  // Older shared turns retain their short time-based cache.
+  private readonly finishedSignals = new Map<string, { until: number; revision: string; read: SourceRead }>();
   // Only list snapshots, never messages or continuation handles. A hit still
   // requires a live worker identity and the same authenticated grant revision.
-  private readonly finishedSignals = new Map<string, { until: number; read: SourceRead }>();
   private readonly historyPages = new Map<string,{until:number, page:Json, hostReader?:string}>();
   // Local owner diagnostics only. Reuse the bounded page cache, retaining
   // neither additional session data nor a separate activity log.
@@ -2265,7 +2267,14 @@ export class LocalTaskAccess {
     await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
     const signalKey = JSON.stringify([device.id, backend, taskId]);
     const previous = this.finishedSignals.get(signalKey);
-    if (previous && previous.until > Date.now()) return structuredClone(previous.read);
+    if (previous?.revision) {
+      // A parked pool can validate the ledger without starting the CLI.
+      const identity = this.ok(await this.source(backend, 'GET', '/identity', undefined, undefined, deadlineMillis));
+      if (identity.storeId === backend && identity.inboxRevision === previous.revision) {
+        await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
+        return structuredClone(previous.read);
+      }
+    } else if (previous && previous.until > Date.now()) return structuredClone(previous.read);
     this.finishedSignals.delete(signalKey);
     const read: SourceRead = { signals: [], verifiedKinds: new Set(), coverage: 'CURRENT_STATE', truncated: false };
     const task = this.ok(await this.source(backend, 'GET', `/tasks/${taskId}`, undefined, undefined, deadlineMillis));
@@ -2370,11 +2379,12 @@ export class LocalTaskAccess {
       }
     }
     await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
-    if (task.sharedSession === true && state === 'SUCCEEDED' && quiescent &&
+    const revision = asText(task.inboxRevision);
+    if ((revision || task.sharedSession === true) && state === 'SUCCEEDED' && quiescent &&
         read.verifiedKinds.has('NEEDS_INPUT') && read.verifiedKinds.has('RESULT_READY') &&
         read.signals.every(item => item.kind === 'RESULT_READY')) {
       if (this.finishedSignals.size >= 512) this.finishedSignals.delete(this.finishedSignals.keys().next().value!);
-      this.finishedSignals.set(signalKey, { until: Date.now() + 30_000, read: structuredClone(read) });
+      this.finishedSignals.set(signalKey, { revision, until: Date.now() + 30_000, read: structuredClone(read) });
     }
     return read;
   }

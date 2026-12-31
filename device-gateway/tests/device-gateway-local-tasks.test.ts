@@ -36,6 +36,7 @@ class Fixture {
   sharedEngine?: string;
   /** Per-call identity overrides: each /identity read shifts one entry. */
   identityQueue: string[] = [];
+  inboxRevision?: string;
   storeId = STORE;
   manifest: Record<string, unknown> | '404' | undefined = {
     schemaVersion: 'worker-host/1',
@@ -88,6 +89,7 @@ class Fixture {
 
   reset(): void {
     this.identityQueue = [];
+    this.inboxRevision = undefined;
     this.storeId = STORE;
     this.tasks = Fixture.defaultTasks();
     this.pendingInputs = {};
@@ -138,7 +140,7 @@ class Fixture {
 
     if (req.method === 'GET' && url === '/local/v1/identity') {
       record(undefined);
-      send(200, { storeGuard: 'HEADER_V1', storeId: this.identityQueue.shift() ?? this.storeId });
+      send(200, { storeGuard: 'HEADER_V1', inboxRevision: this.inboxRevision, storeId: this.identityQueue.shift() ?? this.storeId });
       return;
     }
     if (req.method === 'GET' && url === '/worker-host/v1/manifest') {
@@ -2043,6 +2045,28 @@ describe('LocalTaskAccess owner + signal', () => {
       { sourceKind: 'NATIVE', backendId: 'b2', projectId: 'p3',
         engineId: 'sage-pi', capabilityRevision: '1' },
     ]);
+  });
+
+  it('revalidates completed inbox reads without waking a parked bridge, then observes a new turn', async () => {
+    const { access, devices } = harness();
+    const resource: Resource = { kind: 'WORKER_LOCAL', backendStoreId: STORE, taskId: 'native-t1' };
+    const poll = () => access.signal(devices.get('dev1')!, resource, Date.now() + 5_000);
+    const path = '/local/v1/tasks/native-t1';
+    const task = fx.tasks['native-t1']!;
+    fx.inboxRevision = 'commit-one';
+    Object.assign(task, { state: 'SUCCEEDED', quiescent: true, inboxRevision: fx.inboxRevision });
+    fx.outputs['native-t1'] = { text: 'first result' };
+    const read = await poll();
+    expect(read.signals[0]?.kind).toBe('RESULT_READY');
+    read.signals.length = 0;
+    expect((await poll()).signals[0]?.kind).toBe('RESULT_READY');
+    for (const suffix of ['', '/input-requests', '/output']) expect(fx.gets(path + suffix)).toHaveLength(1);
+    fx.inboxRevision = 'commit-two';
+    Object.assign(task, { state: 'RUNNING', quiescent: false, inboxRevision: fx.inboxRevision });
+    fx.pendingInputs['native-t1'] = [{ inputRequestId: 'new', state: 'PENDING' }];
+    expect((await poll()).signals[0]?.kind).toBe('NEEDS_INPUT');
+    await poll();
+    expect(fx.gets(path)).toHaveLength(3);
   });
 
   it('signal() maps pending inputs and terminal states', async () => {

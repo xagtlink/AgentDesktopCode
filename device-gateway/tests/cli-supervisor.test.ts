@@ -123,7 +123,7 @@ describe('CliSupervisor.start', () => {
       writeFileSync(join(binDir, process.platform === 'win32' ? 'pi.cmd' : 'pi'), 'x');
       const supervisor = new CliSupervisor(
         { bridgePath: '/b/host.mjs', stateRoot, projectDir, projectId: 'demo', engines: ['pi'] },
-        deps,
+        { ...deps, detectEngines: async () => ['claude-desktop', 'opencode'] },
       );
       // Restrict detection to engines present in binDir by stubbing PATH.
       const oldPath = process.env.PATH;
@@ -269,9 +269,10 @@ it.skipIf(!existsSync(join(bridgeDir,'adapters/worker-pool.mjs')))(
     const tokens = new Map<string,string>();
     const entries: ConnectionUpsert[] = [];
     const supervisor = new CliSupervisor({
-      bridgePath: join(bridgeDir,'host.mjs'), projectDir: home, stateRoot: join(home,'states'), engines: [],
+      bridgePath: join(bridgeDir,'host.mjs'), projectDir: home, stateRoot: join(home,'states'),
+      engines: ['claude-desktop','codex-desktop'],
     }, {
-      platform: 'linux', tokens, detectEngines: async () => ['claude-desktop','codex-desktop'],
+      platform: 'linux', tokens, detectEngines: async () => ['claude-desktop','codex-desktop','devin'],
       upsertConnection: row => { entries.push(row); },
     });
     try {

@@ -52,7 +52,7 @@ export interface CliSupervisorOptions {
   projectId?: string;
   /** Optional model override passed through to the bridge (--model). */
   model?: string;
-  /** Engines to consider; defaults to the whole whitelist. */
+  /** Optional allowlist covering both stock CLIs and probed adapters. */
   engines?: readonly string[];
   /** Health-check deadline per spawned bridge (ms). */
   healthTimeoutMillis?: number;
@@ -226,9 +226,11 @@ export class CliSupervisor {
    * connection rows are read live by LocalTransport on each request.
    */
   async start(): Promise<CliChild[]> {
-    const engines = detectLocalClis(this.opts.engines ?? CLI_WHITELIST);
+    const allowed = this.opts.engines;
+    const selected = (id: string) => allowed === undefined || allowed.includes(id);
+    const engines = detectLocalClis(CLI_WHITELIST.filter(selected));
     const probe = this.deps.detectEngines ?? detectAdapterEngines;
-    this.adapterEngines = new Set(await probe(this.opts.bridgePath));
+    this.adapterEngines = new Set((await probe(this.opts.bridgePath)).filter(selected));
     // Older packaged or externally supplied bridges still use the original
     // per-engine supervisor. Never load code from a project directory.
     const poolModule = join(dirname(this.opts.bridgePath), 'adapters', 'worker-pool.mjs');
