@@ -40,9 +40,9 @@ describe('isolated file streams', () => {
     };
     const {frame, session, sent} = fixture(dispatch);
     try {
-      frame(2, 1, 0, 0, {path: write, bearer: 'file', uploadCompression: 'deflate-raw'});
+      frame(2, 1, 0, 0, {path: write, bearer: 'file'});
       await vi.waitFor(() => expect(sent[0].kind).toBe(3));
-      expect(JSON.parse(sent[0].body.toString()).uploadCompression).toBe('deflate-raw');
+      expect(JSON.parse(sent[0].body.toString())).toEqual({size: block.length, sha256: digest});
       const part = block.subarray(0, 65536);
       for (let i = 0; i < 4; i++) {
         const data = i % 2 ? part : deflateRawSync(part);
@@ -54,15 +54,27 @@ describe('isolated file streams', () => {
     } finally { session.stop(); }
   });
 
-  it.each(['legacy', 'oversize', 'short', 'corrupt'])('rejects %s compressed input before writing', async mode => {
+  it('rejects savings on control frames and empty DATA before writing', async () => {
     const dispatch = vi.fn(async () => ({status: 200, body: {...metadata, nextOffset: 0}}));
     const {frame, session, sent} = fixture(dispatch);
     try {
-      frame(2, 1, 0, 0, {path: write, bearer: 'file',
-        uploadCompression: mode === 'legacy' ? undefined : 'deflate-raw'});
+      const request = {path: write, bearer: 'file'};
+      expect(() => frame(2, 1, 0, 0, request, 1)).toThrow();
+      frame(2, 1, 0, 0, request);
+      await vi.waitFor(() => expect(sent[0].kind).toBe(3));
+      expect(() => frame(4, 1, 1, 0, Buffer.alloc(0), 1)).toThrow();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally { session.stop(); }
+  });
+
+  it.each(['oversize', 'short', 'corrupt'])('rejects %s compressed input before writing', async mode => {
+    const dispatch = vi.fn(async () => ({status: 200, body: {...metadata, nextOffset: 0}}));
+    const {frame, session, sent} = fixture(dispatch);
+    try {
+      frame(2, 1, 0, 0, {path: write, bearer: 'file'});
       await vi.waitFor(() => expect(sent[0].kind).toBe(3));
       const data = mode === 'corrupt' ? Buffer.from([255]) :
-        deflateRawSync(Buffer.alloc(mode === 'oversize' ? 65537 : mode === 'short' ? 128 : 65536));
+        deflateRawSync(Buffer.alloc(mode === 'oversize' ? 65537 : 128));
       frame(4, 1, 1, 0, data, 65536 - data.length);
       await vi.waitFor(() => expect(sent[1].kind).toBe(9));
       expect(dispatch).toHaveBeenCalledTimes(1);

@@ -2,9 +2,8 @@ import { createCipheriv, createDecipheriv, createPublicKey, diffieHellman,
   generateKeyPairSync, hkdfSync, sign, X509Certificate } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Agent, type Server } from 'node:https';
-import { FileSession, type Dispatch } from './file-session.js';
+import { FILE_PROTOCOL, FileSession, type Dispatch } from './file-session.js';
 
-export const FILE_PROTOCOL = 'xagt-file-1';
 const PATH = '/personal/v1/file-stream';
 const options = { maxPayload: 65568, perMessageDeflate: false, handshakeTimeout: 10000 };
 const context = Buffer.from(FILE_PROTOCOL);

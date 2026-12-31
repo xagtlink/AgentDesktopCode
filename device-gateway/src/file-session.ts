@@ -2,6 +2,7 @@ import { inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import type { HttpRequest, HttpResponse } from './context.js';
 
+export const FILE_PROTOCOL = 'xagt-file-2';
 export type Dispatch = (request: HttpRequest) => Promise<HttpResponse>;
 type Obj = Record<string, unknown>;
 const READ = 1, WRITE = 2, READY = 3, DATA = 4, WINDOW = 5, FINISH = 6, RECEIVED = 7, CANCEL = 8, ERROR = 9;
@@ -26,7 +27,6 @@ class Transfer {
   wake?: () => void;
   limit: number;
   ready = false;
-  deflate = false;
   done = false;
   digest = '';
   size = 0;
@@ -103,12 +103,11 @@ export class FileSession {
       check(sid > this.last && !seq && this.streams.size < 4);
       check(priority === 2 || [...this.streams.values()].filter(s => s.priority < 2).length < 3);
       this.last = sid;
-      const {path, bearer, uploadCompression} = JSON.parse(body.toString('utf8'));
+      const {path, bearer} = JSON.parse(body.toString('utf8'));
       check(typeof path === 'string' && !path.includes('..') && !/[\r\n#\\]/.test(path));
       check(typeof bearer === 'string' && bearer.length > 0 && !/\s/.test(bearer));
       if (this.bearer === undefined) this.bearer = bearer;
       const t = new Transfer(sid, kind === WRITE, priority, path, bearer, pos);
-      t.deflate = t.write && uploadCompression === 'deflate-raw';
       clearTimeout(this.idle);
       this.streams.set(sid, t);
       this.touch(t);
@@ -161,8 +160,7 @@ export class FileSession {
       check(match);
       const meta = await this.call(t, t.path);
       check(meta.uploadKey === match[1] && meta.state === 'OPEN' && meta.nextOffset === t.offset);
-      this.ready(t, Number(meta.sizeBytes), String(meta.sha256),
-        t.deflate ? {uploadCompression: 'deflate-raw'} : {});
+      this.ready(t, Number(meta.sizeBytes), String(meta.sha256));
       return;
     }
     const [base, args, extra] = t.path.split('?');
@@ -199,7 +197,7 @@ export class FileSession {
       } else {
         const row = await this.call(t, t.path + '/' + t.offset);
         check(row.offset === t.offset && row.sha256 === artifact![1] && typeof row.bytes === 'string');
-        if (!index) this.ready(t, Number(row.sizeBytes), artifact![1], {});
+        if (!index) this.ready(t, Number(row.sizeBytes), artifact![1]);
         part = Buffer.from(row.bytes, 'base64');
         check(part.length === Math.min(CHUNK, t.size - t.offset) &&
           createHash('sha256').update(part).digest('hex') === row.chunkSHA256);
@@ -222,7 +220,7 @@ export class FileSession {
     this.emit(t, FINISH, t.size, {sha256: t.digest});
   }
 
-  private ready(t: Transfer, size: number, digest: string, detail: Obj) {
+  private ready(t: Transfer, size: number, digest: string, detail: Obj = {}) {
     check(Number.isSafeInteger(size) && size > t.offset && size <= 20 * CREDIT && /^[a-f0-9]{64}$/.test(digest));
     t.digest = digest;
     t.size = size;
@@ -243,7 +241,6 @@ export class FileSession {
     const length = data.length + saved;
     check(data.length > 0 && pos + length <= Math.min(t.limit, t.size));
     if (saved) {
-      check(t.deflate);
       // Each frame is independent. Bound output before decoding untrusted input.
       data = inflateRawSync(data, {maxOutputLength: length});
       check(data.length === length);

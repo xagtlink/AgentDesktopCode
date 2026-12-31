@@ -11,6 +11,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { GatewayError } from './protocol.js';
+import { FILE_PROTOCOL } from './file-session.js';
 import * as protocol from './relay-protocol.js';
 import type { RelayFrame } from './relay-protocol.js';
 import { MAX_ENVELOPE_BYTES, type ConnectorTarget } from './pac-target.js';
@@ -270,7 +271,7 @@ export class PacConnector {
       const ws = this.ws;
       ws.send(protocol.encode({
         type: 'AUTH', ticket: this.cfg.ticket,
-        metadata: { servicesManifest: manifest, ...(this.cfg.target.files ? {fileProtocol: 'xagt-file-1'} : {}) },
+        metadata: { servicesManifest: manifest, ...(this.cfg.target.files ? {fileProtocol: FILE_PROTOCOL} : {}) },
       }));
       const raw = await Promise.race([
         ws.next(),
