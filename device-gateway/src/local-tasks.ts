@@ -671,6 +671,36 @@ export class LocalTaskAccess {
       }));
   }
 
+  // Standalone Pi hosts register projects without a desktop workspace-group
+  // publisher. Intersect paths with this device's launch grants, never the
+  // owner catalog alone. The launch path independently rechecks every root.
+  private async piWorkspaceChoices(grant: Device, backend: string, current: string, root: unknown): Promise<Json[]> {
+    const restricted = privateWorkspaceIds();
+    const allowed = new Set((grant.launchScopes ?? [])
+      .filter(s => s.engineId === 'sage-pi' && s.backendStoreId === backend && !restricted.has(s.projectId))
+      .map(s => s.projectId));
+    if (allowed.size < 2 || !allowed.has(current) || typeof root !== 'string') return [];
+    const feed = this.ok(await this.source(backend, 'GET', '/projects'));
+    if (!Array.isArray(feed.items)) return [];
+    const paths = new Map<string, string>();
+    for (const item of feed.items) {
+      if (!isRecord(item) || typeof item.projectId !== 'string' || !allowed.has(item.projectId) ||
+          typeof item.path !== 'string' || !isAbsolute(item.path) || item.path.length > 1024 ||
+          item.available === false || !workspaceAllowed(grant.id, backend, item.projectId, 'sage-pi')) continue;
+      if (paths.has(item.projectId)) fail('LOCAL_BINDING_MISMATCH', 409);
+      paths.set(item.projectId, item.path);
+    }
+    if (paths.get(current) !== root) return [];
+    const seen = new Set([root]);
+    const choices: Json[] = [];
+    for (const [projectId, path] of paths) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      choices.push({backendStoreId: backend, projectId, engineId: 'sage-pi', path});
+    }
+    return choices;
+  }
+
   private async validateDirectories(token:BotLaunchActor, primary:LaunchScope, value:unknown, cwd?:unknown) {
     const device=await authorizeBotLaunch(this.auth,token,primary.backendStoreId,primary.projectId,primary.engineId);
     const result=await checkDirectories(value,primary,device.id,async ({backendStoreId,projectId,engineId})=>{
@@ -1880,8 +1910,16 @@ export class LocalTaskAccess {
       out.backendStoreId = backend;
       if (engine === 'sage-pi' && out.sageTaskInputs === 1) out.sageTaskOptionsVersion = 1;
       const grant=await this.auth.authorizeLaunch(token,backend,project,engine);
-      const choices=this.workspaceChoices(grant,engine);
-      if(choices.length) out.workspaceChoices=choices;
+      const revision = grant.revision;
+      const choices: Json[] = this.workspaceChoices(grant, engine);
+      if (engine === 'sage-pi' && !this.cloudCheckout && out.sageTaskInputs === 1 &&
+          out.multiWorkspace === true && out.isolatedPhoneWorkspace !== true &&
+          out.projectId === project && out.engineId === engine) {
+        // Never trust choices from the worker. Preserve curated desktop groups.
+        delete out.workspaceChoices;
+        if (!choices.length) choices.push(...await this.piWorkspaceChoices(grant, backend, project, out.workspaceRoot));
+      }
+      if (choices.length) out.workspaceChoices = choices;
       if (engine === 'sage-pi' && this.taskFileBinding?.deviceId) {
         const device = await this.taskFileBinding.deviceId();
         if (device) {
@@ -1890,7 +1928,8 @@ export class LocalTaskAccess {
         }
       }
       await this.remoteOffice(backend, out);
-      await this.auth.authorizeLaunch(token, backend, project, engine);
+      const latest = await this.auth.authorizeLaunch(token, backend, project, engine);
+      if (latest.revision !== revision) fail('GRANT_REVISION_CONFLICT', 409);
       return { status: 200, body: out };
     }
 

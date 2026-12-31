@@ -65,6 +65,7 @@ class Fixture {
   /** Canned reply per upstream sourceKey tail (task-requests/interaction-requests). */
   recoveryReplies: Record<string, { status: number; body: unknown }> = {};
   /** Canned preflight reply per `${projectId}|${engineId}`. */
+  projectRows?: unknown[];
   preflightReplies: Record<string, { status: number; body: unknown }> = {};
   artifactLists: Record<string, { status: number; body: unknown }> = {};
   artifactItems: Record<string, { status: number; body: unknown }> = {};
@@ -97,6 +98,7 @@ class Fixture {
     this.launchReply = { status: 200, body: { taskId: 'native-new1', engineId: 'pi' } };
     this.recoveryReplies = {};
     this.preflightReplies = {};
+    this.projectRows = undefined;
     this.sharedEngine = undefined;
     this.artifactLists = {};
     this.artifactItems = {};
@@ -159,7 +161,7 @@ class Fixture {
     }
     if (req.method === 'GET' && url === '/local/v1/projects') {
       record(undefined);
-      send(200, { items: [{ projectId: 'p1', displayName: 'One' }, { projectId: 'p2' }] });
+      send(200, { items: this.projectRows ?? [{ projectId: 'p1', displayName: 'One' }, { projectId: 'p2' }] });
       return;
     }
     if (req.method === 'GET' && url === '/local/v1/engines') {
@@ -665,6 +667,28 @@ describe('Sage Link task file', () => {
     optionsRevision: 'r1', instruction: 'Return a summary' };
   const attachment = { transferID: 'a'.repeat(32), requestID: base.requestKey, projectID: base.projectId,
     signature: Buffer.alloc(64).toString('base64'), expiresAt: 2_000_000_000 };
+
+  it('offers only authorized standalone Pi roots and rechecks the grant after discovery', async () => {
+    const {access, devices} = harness();
+    const d = devices.get('dev1')!;
+    const scope = {backendStoreId: STORE, projectId: 'p1', engineId: 'sage-pi'};
+    d.launchScopes = [scope, {...scope, projectId: 'p2'}, {...scope, projectId: 'p3', engineId: 'claude'},
+      {...scope, projectId: 'p4', backendStoreId: 'elsewhere'}, {...scope, projectId: 'p5'}];
+    const root = process.cwd();
+    const lib = root + '/lib';
+    fx.projectRows = [{projectId:'p1',path:root}, {projectId:'p2',path:lib,extra:'private'},
+      {projectId:'p3',path:root+'/other'}, {projectId:'p4',path:root+'/unauthorized'},
+      {projectId:'p5',path:'relative'}, {projectId:'p6',path:root+'/hidden'}];
+    const fields = {projectId: 'p1', engineId: 'sage-pi'};
+    fx.preflightReplies['p1|sage-pi'] = {status:200,body:{...fields, sageTaskInputs:1, multiWorkspace:true,
+      workspaceRoot:root, workspaceChoices:[{path:'/unverified'}]}};
+    const read = () => remote(access,'POST',ROOT+'/'+STORE+'/task-preflights',fields);
+    expect(((await read()).body as {workspaceChoices?:unknown}).workspaceChoices).toEqual([{...scope,projectId:'p2',path:lib}]);
+    fx.requestHook = req => { if (req.url === '/local/v1/projects') d.revision++; };
+    expect((await codeOf(read())).code).toBe('GRANT_REVISION_CONFLICT');
+    d.launchScopes = [scope];
+    expect(((await read()).body as {workspaceChoices?:unknown}).workspaceChoices).toBeUndefined();
+  });
 
   it('forwards Pi policy and a revision only for a bound local launch', async () => {
     const {access,devices}=harness();
