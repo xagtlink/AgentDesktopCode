@@ -109,7 +109,11 @@ macOS Agent Link app uses:
   `~/agent-link-projects`). Each bridge registers itself as a worker-local
   backend, so the phone sees real projects/engines, can preflight, launch,
   observe, message and stop tasks. Bridges are boot-scoped: after a service
-  restart the supervisor respawns and re-registers them.
+  restart the supervisor respawns and re-registers them. Set
+  `CLI_BRIDGE_ENGINES=claude` to limit bridge discovery to Claude CLI, or
+  use comma-separated engine IDs to include other installed adapters.
+  Independently registered native workers are unaffected. Completed inbox
+  checks can use the parked bridge identity until its ledger changes.
 - **Scope**: paired devices get launch scopes for every project × engine the
   catalog reports. Member services use separate authorization.
 
