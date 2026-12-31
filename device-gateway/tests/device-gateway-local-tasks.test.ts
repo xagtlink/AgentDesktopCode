@@ -237,7 +237,9 @@ class Fixture {
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
           projectId: params.get('projectId'), projection: 'codex-desktop-timeline/1', items: [],
           ...(params.has('textRef') ? {textPart: {ref: params.get('textRef')}} : {}),
-          ...(turnId ? { review: { turnId } } : {}), ...(ref ? { image: { ref, index: 0 } } : {}) });
+          ...(turnId ? { review: { turnId } } : {}), ...(ref ? { image: { ref, index: 0,
+            ...(params.has('imageVariant') && ref !== 'e'.repeat(64)
+              ? { variant: 'thumbnail', sourceSHA256: 'a'.repeat(64), hasMore: false } : {}) } } : {}) });
         return;
       }
       if (this.sharedEngine && params.get('engine') === this.sharedEngine && params.get('projectId')) {
@@ -1119,6 +1121,10 @@ describe('LocalTaskAccess session history', () => {
       .toEqual({code: 'DEVICE_SCOPE_DENIED', status: 403});
     expect((await read(query + '&reviewTurn=turn-1')).body).toMatchObject({ review: { turnId: 'turn-1' } });
     expect((await read(query + '&imageRef=' + ref + '&imageIndex=0')).body).toMatchObject({ image: { ref, index: 0 } });
+    const thumbnail = '&imageIndex=0&imageVariant=thumbnail&imageRef=';
+    expect((await read(query + thumbnail + ref)).body).toMatchObject({ image: { ref, variant: 'thumbnail' } });
+    expect(await codeOf(read(query + thumbnail + 'e'.repeat(64))))
+      .toEqual({code: 'LOCAL_SOURCE_UPGRADE_REQUIRED', status: 409});
     expect(await codeOf(read(query.replace('desktop-project', 'other-project'))))
       .toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
     const invalid = [
@@ -1134,6 +1140,9 @@ describe('LocalTaskAccess session history', () => {
       query + '&reviewTurn=turn-1&before=3',
       query + '&imageRef=' + ref,
       query + '&imageIndex=0',
+      query + '&imageVariant=thumbnail',
+      query + thumbnail.replace('thumbnail', 'other') + ref,
+      query + thumbnail.replace('Index=0','Index=1') + ref,
       query + '&imageIndex=100&imageRef=' + ref,
       query + '&imageRef=' + ref + '&imageIndex=0&reviewTurn=turn-1',
       'engine=codex-desktop&projectId=desktop-project&reviewTurn=turn-1',
