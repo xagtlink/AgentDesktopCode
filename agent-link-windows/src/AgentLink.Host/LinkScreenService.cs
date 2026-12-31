@@ -19,6 +19,9 @@ namespace AgentLink;
 /// Bound to loopback only.
 internal sealed class LinkScreenService : IDisposable
 {
+    private readonly ScreenVideo video = new(false, DesktopLocked, PrimarySize, CaptureBitmap);
+    private readonly ScreenVideo relayVideo = new(true, DesktopLocked, PrimarySize, CaptureBitmap);
+    private static readonly bool HasEncoder = File.Exists(Path.Combine(Environment.SystemDirectory, "mfh264enc.dll"));
     internal readonly AdminClicks Admin = new();
     internal volatile int GatewayPid;
     private readonly SemaphoreSlim inputGate = new(1, 1);
@@ -183,6 +186,7 @@ internal sealed class LinkScreenService : IDisposable
                         ["height"] = size.Height,
                     },
                 };
+                if (HasEncoder) doc["screenVideo"] = "h264-v1";
                 if (Awake.State.Until is { } deadline) doc["awakeUntil"] = ToEpoch(deadline);
                 await Json(stream, 200, doc);
                 return;
@@ -219,6 +223,35 @@ internal sealed class LinkScreenService : IDisposable
                 var doc = new JsonObject { ["active"] = deadline is not null };
                 if (deadline is { } until) doc["awakeUntil"] = ToEpoch(until);
                 await Json(stream, 200, doc);
+                return;
+            }
+            case ("GET", var path) when path.StartsWith("/video/", StringComparison.Ordinal)
+                || path.StartsWith("/relay-video/", StringComparison.Ordinal):
+            {
+                var relay = path.StartsWith("/relay-video/", StringComparison.Ordinal);
+                if (!ulong.TryParse(path.AsSpan(relay ? 13 : 7), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var after))
+                {
+                    await Json(stream, 400, Error("INVALID_REQUEST"));
+                    return;
+                }
+                if (!GatewayPeer.Matches(socket, GatewayPid))
+                {
+                    await Json(stream, 403, Error("DEVICE_SCOPE_DENIED"));
+                    return;
+                }
+                byte[] packet;
+                try
+                {
+                    if (!HasEncoder) throw new NotSupportedException();
+                    packet = (relay ? relayVideo : video).Read(after);
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    await Json(stream, 503, Error("SCREEN_VIDEO_UNAVAILABLE"));
+                    return;
+                }
+                await Write(stream, 200, packet, "application/octet-stream");
                 return;
             }
             case ("GET", "/frame"):
@@ -319,7 +352,7 @@ internal sealed class LinkScreenService : IDisposable
     /// Single JPEG of the primary display, capped at 1600px wide, cursor
     /// composited. BitBlt CAPTUREBLT keeps layered windows in the frame —
     /// the same surface ScreenCaptureKit returns on the Mac build.
-    private static byte[] CaptureFrame()
+    private static Bitmap CaptureBitmap()
     {
         using var display = new PhysicalDisplay();
         var size = display.Size;
@@ -329,18 +362,29 @@ internal sealed class LinkScreenService : IDisposable
         var memoryDc = CreateCompatibleDC(screenDc);
         var bitmap = CreateCompatibleBitmap(screenDc, width, height);
         var previous = SelectObject(memoryDc, bitmap);
-        BitBlt(memoryDc, 0, 0, width, height, screenDc, 0, 0, SrcCopy | CaptureBlt);
+        var copied = BitBlt(memoryDc, 0, 0, width, height, screenDc, 0, 0, SrcCopy | CaptureBlt);
         SelectObject(memoryDc, previous);
         DeleteDC(memoryDc);
         ReleaseDC(IntPtr.Zero, screenDc);
-        using var raw = Image.FromHbitmap(bitmap);
-        DeleteObject(bitmap);
+        Bitmap raw;
+        try
+        {
+            if (!copied) throw new InvalidOperationException("Screen capture failed");
+            raw = Image.FromHbitmap(bitmap);
+        }
+        finally { DeleteObject(bitmap); }
         var cursor = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
         if (GetCursorInfo(ref cursor) && cursor.flags == CursorShowing)
         {
             using var g = Graphics.FromImage(raw);
             g.DrawIcon(Icon.FromHandle(cursor.hCursor), cursor.ptScreenPos.x, cursor.ptScreenPos.y);
         }
+        return raw;
+    }
+
+    private static byte[] CaptureFrame()
+    {
+        using var raw = CaptureBitmap();
         using var frame = ScaleFrame(raw);
         using var jpeg = new MemoryStream();
         using var quality = new EncoderParameters(1);
@@ -622,6 +666,8 @@ internal sealed class LinkScreenService : IDisposable
         stop?.Cancel();
         listener?.Stop();
         try { accept?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        video.Dispose();
+        relayVideo.Dispose();
         Awake.Dispose();
         stop?.Dispose();
     }

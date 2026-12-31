@@ -27,6 +27,18 @@ if (args is ["terminal-payload", var payload, var script])
     return;
 }
 
+if (args is ["screen-video-live"])
+{
+    ScreenVideoCheck.LiveAsync().GetAwaiter().GetResult();
+    return;
+}
+
+if (args is ["screen-video"])
+{
+    ScreenVideoCheck.Run();
+    return;
+}
+
 var mode = args.Single();
 if (mode.StartsWith("contract-", StringComparison.Ordinal))
 {
