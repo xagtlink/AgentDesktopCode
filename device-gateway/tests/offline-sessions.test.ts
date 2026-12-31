@@ -346,6 +346,14 @@ describe.skipIf(!existsSync(host) && !process.env.WORKERS_ROOT)('offline phone â
           const image = detail + '&imageRef=' + ref + '&imageIndex=0';
           expect((await call(image)).status).toBe(404);
           expect((await ok(image + auth)).image).toMatchObject({ref, index: 0, data: png});
+          const source = page.items.find((row: Json) => row.userImages)?.imageVersions?.[ref];
+          if (source) {
+            const small = image + '&imageVariant=thumbnail';
+            expect((await call(small)).status).toBe(404);
+            expect((await ok(small + auth)).image).toMatchObject({
+              ref, sourceSHA256: source.sha256, hasMore: false, variant: 'original', data: png,
+            });
+          }
         }
       }
       writeFileSync(join(root, 'host-only', 'route-mention.txt'), 'fixture');

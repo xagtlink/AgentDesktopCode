@@ -1512,6 +1512,16 @@ export class LocalTaskAccess {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
       if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      if (historyTranscript && params.has('imageVariant')) {
+        // Older hosts may ignore the new option and return part of an original.
+        const image = out.image;
+        if (!isRecord(image) || !['original', 'thumbnail'].includes(String(image.variant))
+            || image.ref !== params.get('imageRef') || image.index !== 0 || image.hasMore !== false
+            || typeof image.sourceSHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(image.sourceSHA256)
+            || (image.variant === 'original' && image.sha256 !== image.sourceSHA256)) {
+          fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
+        }
+      }
       if (historyTranscript && params.has('handoffCount')) {
         const page = out.handoff;
         if (!isRecord(page)) fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
@@ -2471,6 +2481,7 @@ export class LocalTaskAccess {
       if (transcript && name === 'textRef' && /^(?:live|[1-9]\d{0,14})\.[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'textIndex' && /^(?:0|[1-9]\d?)$/.test(value) && Number(value) <= 42) continue;
       if (transcript && name === 'reviewTurn' && /^[A-Za-z0-9._-]{1,128}$/.test(value)) continue;
+      if (transcript && name === 'imageVariant' && value === 'thumbnail') continue;
       if (transcript && name === 'imageRef' && /^[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'imageIndex' && /^(0|[1-9][0-9]?)$/.test(value)) continue;
       if (!transcript && name === 'cursor' && /^[A-Za-z0-9_-]{1,1024}$/.test(value)) continue;
@@ -2499,6 +2510,10 @@ export class LocalTaskAccess {
           [...seen].some(k => !['engine', 'projectId', 'sessionRoute', 'display', 'textRef', 'textIndex'].includes(k))) {
         fail('INVALID_REQUEST', 400);
       }
+    }
+    if (seen.has('imageVariant') && (!seen.has('imageRef') || params.get('imageIndex') !== '0' ||
+        [...seen].some(k => !['engine','projectId','sessionRoute','display','imageRef','imageIndex','imageVariant'].includes(k)))) {
+      fail('INVALID_REQUEST', 400);
     }
     const review = seen.has('reviewTurn');
     const image = seen.has('imageRef') || seen.has('imageIndex');
