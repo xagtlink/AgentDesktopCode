@@ -46,7 +46,9 @@ async function bundle(entry, target, options = {}) {
   writeFileSync(file.path, file.text + '\n' + license + '\n');
 }
 
-await bundle('gateway-main', 'device-gateway');
+await bundle('gateway-main', 'device-gateway', {
+  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+});
 await bundle('xagt-mcp-main', 'xagt-collab-mcp', {
   // Only the Mac packager embeds a default path. Windows resolves it per user.
   define: process.platform === 'darwin' && process.env.LINK_PROFILE_FILE

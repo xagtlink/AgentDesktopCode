@@ -25,6 +25,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import type { GatewayContext, HttpRequest, HttpResponse } from './context.js';
+import { installFiles } from './file-socket.js';
 import { handlePhoneRoute } from './phone-api.js';
 import { handleOwnerRoute } from './owner-api.js';
 import { handleHooksRoute } from './hooks-api.js';
@@ -246,6 +247,12 @@ export function createGatewayListener(opts: GatewayListenerOptions): https.Serve
     maxVersion: 'TLSv1.3',
   });
 
+  if (!('pfx' in opts.tls)) installFiles(server, opts.tls, ip => async request => {
+    request.clientIp = ip;
+    if (opts.relayIngress) request.relayIngress = true;
+    attachRequestMeta(request, {contentType: request.body ? 'application/json' : undefined});
+    return handlePhoneRoute(opts.ctx, request);
+  });
   server.on('request', (req, res) => {
     dispatch(req, res, maxRawBody, (request) => {
       if (opts.relayIngress === true) request.relayIngress = true;

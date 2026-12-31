@@ -740,6 +740,7 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     capabilities.executionPolicy = true;
     capabilities.manageExecutionPolicy = actions.has('POLICY');
     capabilities.localTasks = ctx.localTasks !== undefined;
+    if (ctx.localTasks) capabilities.fileProtocol = 'xagt-file-1';
     capabilities.launch = ctx.localTasks !== undefined && actions.has('LAUNCH');
     if (ctx.localSchedules) {
       const targets = ctx.localSchedules.phoneTargets(device.id);
