@@ -27,6 +27,9 @@ const WATCHDOG_PROBE_ATTEMPTS = 3;
 const KEEPALIVE_MS = 25_000;
 
 const WINDOW_GRANT = 65536;
+// A 256 KiB material chunk plus base64 and its PAC envelope fits in one
+// grant. DATA frame limits, admission and aggregate reservations stay fixed.
+const WRITE_WINDOW = 384 * 1024;
 const STREAM_CREDIT_MAX = 1_048_576;
 // A Mac shares one connector between phones. Each phone has two lanes
 // (e.g. transcript refresh and approval). Keep the original aggregate
@@ -115,6 +118,7 @@ class ConnectorStream {
   readonly requestKey: string;
   readonly bodyDigest?: string;
   readonly declared: number;
+  granted = 0;
   seen = 0;
   readonly hasher = createHash('sha256');
   bodyParts: Buffer[] = [];
@@ -418,10 +422,12 @@ export class PacConnector {
       return;
     }
     this.streams.set(st.streamId, st);
-    // Advertise a bounded receive budget; top up per consumed frame.
+    // Only expand admitted writes. Keep the small-request handshake intact.
+    st.granted = st.operation === 'pac.write' && st.declared > WINDOW_GRANT
+      ? Math.min(WRITE_WINDOW, st.declared) : WINDOW_GRANT;
     ws.send(protocol.encode({
       type: 'WINDOW', streamId: st.streamId,
-      allowedReceiveBytes: protocol.dec(WINDOW_GRANT),
+      allowedReceiveBytes: protocol.dec(st.granted),
     }));
     if (st.declared === 0) this.execute(ws, st);
   }
@@ -461,11 +467,16 @@ export class PacConnector {
     st.seen += body.length;
     st.hasher.update(body);
     st.bodyParts.push(body);
-    // Top up receive credit exactly by what we consumed.
-    ws.send(protocol.encode({
-      type: 'WINDOW', streamId: sid,
-      allowedReceiveBytes: protocol.dec(body.length),
-    }));
+    // Larger writes only need credit up to their declared envelope.
+    const grant = st.operation === 'pac.write' && st.declared > WINDOW_GRANT
+      ? Math.min(body.length, st.declared - st.granted) : body.length;
+    if (grant > 0) {
+      st.granted += grant;
+      ws.send(protocol.encode({
+        type: 'WINDOW', streamId: sid,
+        allowedReceiveBytes: protocol.dec(grant),
+      }));
+    }
     ws.send(protocol.encode({
       type: 'ACK', streamId: sid, sequence: protocol.dec(seq),
       receiveStatus: 'RECEIVED',
