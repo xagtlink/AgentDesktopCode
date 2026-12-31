@@ -1487,7 +1487,9 @@ export class LocalTaskAccess {
       const memberPage = member && historyPage && project && engine && allowsEngineControl(d,engine)
         && !binding.connectionId.startsWith('managed-') &&
         this.historyGroup(d.id,engine,project)?.group.group === 'system-default';
-      const memberRead = historyTranscript && member && d.ownerPhone && project && engine &&
+      if (params.has('handoffCount') && (!d.actions?.includes('OBSERVE') ||
+          !grants.some(s => s.engineId === engine && (!project || s.projectId === project)))) fail('DEVICE_SCOPE_DENIED', 403);
+      const memberRead = historyTranscript && !params.has('handoffCount') && member && d.ownerPhone && project && engine &&
         !params.has('extensionsOnly') && !params.has('contextOnly') && !params.has('textRef') &&
         !binding.connectionId.startsWith('managed-') && allowsEngineControl(d,engine);
       if (memberPage || memberRead) params.set('memberHistory','1');
@@ -1510,6 +1512,21 @@ export class LocalTaskAccess {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
       if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      if (historyTranscript && params.has('handoffCount')) {
+        const page = out.handoff;
+        if (!isRecord(page)) fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
+        const index = Number(params.get('handoffIndex') ?? 0);
+        const files = params.get('handoffFiles') === '1';
+        if ((!index && (typeof page.preview !== 'string' || Buffer.byteLength(page.preview) > 16384)) ||
+            (files && (page.index !== index || !/^[a-f0-9]{64}$/.test(asText(page.sha256)) ||
+             (index > 0 && page.sha256 !== params.get('handoffRef')) ||
+             typeof page.sizeBytes !== 'number' || !Number.isSafeInteger(page.sizeBytes) ||
+             page.sizeBytes <= index * 131072 || page.sizeBytes > 20 * 1024 * 1024 ||
+             typeof page.dataBase64 !== 'string' || page.dataBase64.length > 174764))) fail('LOCAL_REPLY_INVALID', 502);
+        return { status: 200, body: { schemaVersion: out.schemaVersion, backendStoreId: backend,
+          sessionId: p[3], projectId: project, engine, items: [],
+          handoff: LocalTaskAccess.fields(page, files ? ['preview','missing','sizeBytes','sha256','index','dataBase64'] : ['preview']) } };
+      }
       if (historyTranscript && params.has('extensionsOnly')) {
         if (out.extensionsOnly !== true || !Array.isArray(out.skills) || !Array.isArray(out.servers)) {
           fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
@@ -1832,7 +1849,7 @@ export class LocalTaskAccess {
         status: 200,
         body: {
           ...LocalTaskAccess.fields(reply,
-            ['schemaVersion', 'name', 'mediaType', 'sizeBytes', 'sha256', 'nextOffset', 'state', 'materialRef', 'target']),
+            ['schemaVersion', 'name', 'mediaType', 'sizeBytes', 'sha256', 'nextOffset', 'state', 'materialRef', 'target', 'handoffReady']),
           uploadKey: clientKey,
           backendStoreId: backend,
         },
@@ -2443,6 +2460,10 @@ export class LocalTaskAccess {
       // spawned session's streaming row actually changed.
       if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       if (transcript && (name === 'contextOnly' || name === 'extensionsOnly') && value === '1') continue;
+      if (transcript && name === 'handoffCount' && /^(10|20|50)$/.test(value)) continue;
+      if (transcript && name === 'handoffFiles' && /^[01]$/.test(value)) continue;
+      if (transcript && name === 'handoffRef' && /^[a-f0-9]{64}$/.test(value)) continue;
+      if (transcript && name === 'handoffIndex' && /^[1-9]\d{0,2}$/.test(value) && Number(value) < 160) continue;
       if (transcript && name === 'display' && value === 'control') continue;
       if (transcript && name === 'textRef' && /^(?:live|[1-9]\d{0,14})\.[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'textIndex' && /^(?:0|[1-9]\d?)$/.test(value) && Number(value) <= 42) continue;
@@ -2461,6 +2482,14 @@ export class LocalTaskAccess {
     if ((seen.has('contextOnly') || seen.has('extensionsOnly')) && (!seen.has('projectId') || seen.size !== (seen.has('sessionRoute') ? 4 : 3) || (seen.has('contextOnly') && seen.has('extensionsOnly')))) fail('INVALID_REQUEST', 400);
     if (seen.has('display') && (params.get('engine') !== 'codex-desktop' || !seen.has('projectId'))) {
       fail('INVALID_REQUEST', 400);
+    }
+    if ([...seen].some(k => k.startsWith('handoff'))) {
+      if (!seen.has('engine') || !seen.has('handoffCount') || !seen.has('handoffFiles') ||
+          seen.has('handoffRef') !== seen.has('handoffIndex') ||
+          (seen.has('handoffRef') && params.get('handoffFiles') !== '1') ||
+          [...seen].some(k => !['engine', 'projectId', 'sessionRoute', 'handoffCount', 'handoffFiles', 'handoffRef', 'handoffIndex'].includes(k))) {
+        fail('INVALID_REQUEST', 400);
+      }
     }
     if (seen.has('textRef') || seen.has('textIndex')) {
       if (!seen.has('textRef') || !seen.has('textIndex') || !seen.has('engine') ||
