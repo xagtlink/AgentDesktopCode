@@ -22,7 +22,8 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 
@@ -73,6 +74,7 @@ export interface CliSupervisorDeps {
   tokens: Map<string, string>;
   log?(event: string, fields: Json): void;
   /** Injectable seams for tests. */
+  platform?: NodeJS.Platform;
   spawnChild?: typeof spawn;
   fetchFn?: typeof fetch;
   /** Adapter-engine probe; defaults to `host.mjs detect` via spawn. Tests
@@ -84,7 +86,7 @@ export interface CliChild {
   engineId: string;
   connectionId: string;
   port: number;
-  child: ChildProcess;
+  child?: ChildProcess; // pooled rows have a stable endpoint even when asleep
 }
 
 /** Directories scanned for CLI binaries — PATH plus the npm shim dir. */
@@ -207,6 +209,10 @@ const freePort = (): Promise<number> =>
 export class CliSupervisor {
   readonly children: CliChild[] = [];
   private stopped = false;
+  private pool?: {
+    add(config: Record<string, unknown>): Promise<{url:string; close():void}>;
+    close():void;
+  };
 
   constructor(
     private readonly opts: CliSupervisorOptions,
@@ -223,6 +229,14 @@ export class CliSupervisor {
     const engines = detectLocalClis(this.opts.engines ?? CLI_WHITELIST);
     const probe = this.deps.detectEngines ?? detectAdapterEngines;
     this.adapterEngines = new Set(await probe(this.opts.bridgePath));
+    // Older packaged or externally supplied bridges still use the original
+    // per-engine supervisor. Never load code from a project directory.
+    const poolModule = join(dirname(this.opts.bridgePath), 'adapters', 'worker-pool.mjs');
+    if ((this.deps.platform ?? process.platform) === 'linux' && !this.deps.spawnChild && existsSync(poolModule)) {
+      const { createWorkerPool } = await import(pathToFileURL(poolModule).href);
+      this.pool = await createWorkerPool();
+      if (this.stopped) { this.pool?.close(); return []; }
+    }
     const results = await Promise.all(
       [...new Set([...engines, ...this.adapterEngines])].map((engineId) => this.startEngine(engineId).catch((error) => {
         this.deps.log?.('cli-supervisor.engine-failed', {
@@ -237,9 +251,10 @@ export class CliSupervisor {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.pool?.close();
     for (const timer of this.restartTimers.splice(0)) clearTimeout(timer);
     for (const entry of this.children.splice(0)) {
-      entry.child.kill();
+      entry.child?.kill();
     }
   }
 
@@ -292,7 +307,7 @@ export class CliSupervisor {
   private async startEngine(engineId: string): Promise<CliChild | undefined> {
     if (!this.adapterEngines.has(engineId) && !cliPresent(engineId)) return undefined;
     const connectionId = `cli:${engineId}`;
-    const port = await freePort();
+    const port = this.pool ? -1 : await freePort();
     if (port === 0) throw new Error('no free loopback port');
     const token = randomBytes(24).toString('base64url');
     const stateDir = join(this.opts.stateRoot, engineId);
@@ -302,11 +317,26 @@ export class CliSupervisor {
       'serve',
       '--engine', engineId,
       '--state', stateDir,
-      '--port', String(port),
+      ...(this.pool ? [] : ['--port', String(port)]),
       '--project', resolve(this.opts.projectDir),
       '--project-id', this.opts.projectId ?? 'workspace',
       ...(this.opts.model !== undefined ? ['--model', this.opts.model] : []),
     ];
+    if (this.pool) {
+      const slot = await this.pool.add({
+        script: this.opts.bridgePath, args:args.slice(1), state:stateDir, engine:engineId,
+        cwd:stateDir, project:resolve(this.opts.projectDir), env:{...process.env, WORKER_LOCAL_TOKEN:token},
+      });
+      try {
+        if (this.stopped) { slot.close(); return undefined; }
+        this.deps.upsertConnection({connectionId, kind:'worker-local', baseUrl:slot.url,
+          tokenRef:cliTokenRef(engineId), displayName:'cli:' + engineId});
+        this.deps.tokens.set(connectionId,token);
+        const entry = {engineId,connectionId,port:Number(new URL(slot.url).port)};
+        this.children.push(entry);
+        return entry;
+      } catch (error) { slot.close(); throw error; }
+    }
     const spawnFn = this.deps.spawnChild ?? spawn;
     const child = spawnFn(process.execPath, args, {
       env: { ...process.env, WORKER_LOCAL_TOKEN: token },

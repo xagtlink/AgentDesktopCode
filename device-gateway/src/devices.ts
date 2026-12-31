@@ -35,7 +35,7 @@ import {
   unseal,
   type Device,
   type DeviceRequest,
-  sharedTaskKeys, checkResourceCapacity,
+  launchedTaskKeys,
   type Host,
   type Invite,
   type LaunchScope,
@@ -49,7 +49,7 @@ import type { GatewayStore } from './store.js';
 import {
   OWNER_PHONE_ACTIONS,
   acs,
-  checkedLaunchScopes,
+  MAX_LAUNCH_SCOPES, checkedLaunchScopes,
   checkedResources,
   validLaunchScope,
   validateResourceActions,
@@ -67,7 +67,6 @@ export const IDLE_TTL = 7 * 86_400_000;
 const MAX_ACTIVE_DEVICES = 10;
 const MAX_PENDING_INVITES = 4;
 const MAX_PENDING_DISCOVERY = 8;
-const DEVICE_HISTORY_LIMIT = 128;
 const SCOPE_HISTORY_LIMIT = 128;
 const SCOPE_RESOURCE_LIMIT = 100;
 const SPENT_REFRESH_LIMIT = 4096;
@@ -631,7 +630,7 @@ export class Devices {
       }
       if (p.state !== 'APPROVED') fail('PAIRING_NOT_APPROVED', 409);
       const devices = this.store.list<Device>('device');
-      if (devices.length >= DEVICE_HISTORY_LIMIT) fail('DEVICE_HISTORY_LIMIT', 429);
+      // Revoked pairing receipts must survive for replay checks without consuming slots.
       this.requireDeviceSlot(devices);
       // Member-attested pairings carry their scope on the pairing record
       // itself — there is no invitation row to re-read.
@@ -952,7 +951,7 @@ export class Devices {
     if (body.followWorkspaces !== undefined && typeof body.followWorkspaces !== 'boolean') fail('INVALID_REQUEST', 400);
     const revision = body.expectedRevision;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) fail('INVALID_REQUEST', 400);
-    if (!Array.isArray(body.launchScopes) || body.launchScopes.length > SCOPE_RESOURCE_LIMIT
+    if (!Array.isArray(body.launchScopes) || body.launchScopes.length > MAX_LAUNCH_SCOPES
         || !body.launchScopes.every(validLaunchScope)) fail('INVALID_SCOPE', 400);
     const selected = checkedLaunchScopes(body.launchScopes);
     if (follows && selected.length) fail('INVALID_SCOPE', 400);
@@ -1009,10 +1008,8 @@ export class Devices {
       || !workspaceAllowed(d.id,backendStoreId,projectId,engineId)) {
         fail('GRANT_REVISION_CONFLICT', 409);
       }
-      if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) {
-        const keys = sharedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch'));
-        checkResourceCapacity(d, keys, keys.has(localTaskEngineKey(backendStoreId, taskId)), SCOPE_RESOURCE_LIMIT);
-      }
+      // The exact launch and current permission were verified above. Historical receipts
+      // are not additional owner-granted capabilities.
       d.resources = [...(d.resources ?? []), { kind: 'WORKER_LOCAL', backendStoreId, taskId }];
       this.store.put('local-task-engine', localTaskEngineKey(backendStoreId, taskId), engineId);
       this.advanceDeviceRevision(d);
@@ -1033,7 +1030,9 @@ export class Devices {
         fail('GRANT_REVISION_CONFLICT', 409);
       }
       if ((d.resources ?? []).length >= SCOPE_RESOURCE_LIMIT) {
-        checkResourceCapacity(d, sharedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch')), false, SCOPE_RESOURCE_LIMIT);
+        const launched = launchedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch'));
+        if (d.resources!.filter(r => !r.taskId || !launched.has(localTaskEngineKey(r.backendStoreId, r.taskId))).length >= SCOPE_RESOURCE_LIMIT)
+          fail('SCOPE_RESOURCE_LIMIT', 429);
       }
       d.resources = [...(d.resources ?? []), { kind: 'ACS_SESSION', backendStoreId: this.storeId, sessionId }];
       this.advanceDeviceRevision(d);
@@ -1092,7 +1091,7 @@ export class Devices {
     launchScopes: LaunchScope[],
     actions: string[],
   ): Json {
-    const checked = checkedResources(this.storeId, resources);
+    const checked = checkedResources(this.storeId, resources, true);
     const launches = checkedLaunchScopes(launchScopes);
     validateResourceActions(checked, launches, actions);
     return this.updateScopeChecked(
@@ -1125,6 +1124,19 @@ export class Devices {
       const d = this.store.get<Device>('device', deviceId);
       this.active(d);
       if (String(d.revision) !== expectedRevision) fail('GRANT_REVISION_CONFLICT', 409);
+      // Keep the explicit grant budget. Only previously granted, proven local
+      // launches may be carried forward outside it. Never grant access by origin alone.
+      if (resources.length > SCOPE_RESOURCE_LIMIT) {
+        const prior = new Set((d.resources ?? []).filter(r => r.kind === 'WORKER_LOCAL' && r.taskId)
+          .map(r => localTaskEngineKey(r.backendStoreId, r.taskId!)));
+        const owned = launchedTaskKeys(d.id, this.store.list<DeviceRequest>('local-launch'));
+        const explicit = resources.filter(r => {
+          if (r.kind !== 'WORKER_LOCAL' || !r.taskId) return true;
+          const key = localTaskEngineKey(r.backendStoreId, r.taskId);
+          return !prior.has(key) || !owned.has(key);
+        });
+        if (explicit.length > SCOPE_RESOURCE_LIMIT) fail('INVALID_SCOPE', 400);
+      }
       if (this.store.list<ScopeChange>('scope-change').length >= SCOPE_HISTORY_LIMIT) {
         // Idempotency cache, not an audit log — a full table must never freeze
         // grant updates. Evict the oldest half; legacy rows lack `at` and go first.

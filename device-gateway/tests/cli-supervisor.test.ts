@@ -3,9 +3,9 @@
  * connection registration, token map wiring, and failure isolation.
  * spawn/fetch are faked — the real bridge path is exercised e2e separately.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
@@ -259,3 +259,41 @@ describe('CliSupervisor.start', () => {
     }
   });
 });
+
+const bridgeDir = join(process.cwd(), '../../AgentWorkersCode/cli-bridge');
+it.skipIf(!existsSync(join(bridgeDir,'adapters/worker-pool.mjs')))(
+  'Linux wrapper keeps discovery available after real managed readers park', async () => {
+    const home = realpathSync(tmp());
+    vi.stubEnv('HOME',home);
+    vi.stubEnv('USERPROFILE',home);
+    const tokens = new Map<string,string>();
+    const entries: ConnectionUpsert[] = [];
+    const supervisor = new CliSupervisor({
+      bridgePath: join(bridgeDir,'host.mjs'), projectDir: home, stateRoot: join(home,'states'), engines: [],
+    }, {
+      platform: 'linux', tokens, detectEngines: async () => ['claude-desktop','codex-desktop'],
+      upsertConnection: row => { entries.push(row); },
+    });
+    try {
+      const children = await supervisor.start();
+      expect(children).toHaveLength(2);
+      expect(children.every(child => !child.child)).toBe(true);
+      expect(new Set(children.map(child => child.port)).size).toBe(1);
+      const stores = new Set<string>();
+      for (const row of entries) {
+        const response = await fetch(row.baseUrl+'/local/v1/identity', {
+          headers: {authorization:'Bearer '+tokens.get(row.connectionId)},
+        });
+        expect(response.status).toBe(200);
+        const identity = await response.json() as {engine:{id:string}; storeId:string};
+        expect(row.connectionId).toBe('cli:'+identity.engine.id);
+        stores.add(identity.storeId);
+      }
+      expect(stores.size).toBe(2);
+    } finally {
+      await supervisor.stop();
+      vi.unstubAllEnvs();
+      rmSync(home,{recursive:true,force:true});
+    }
+  }, 20000,
+);
