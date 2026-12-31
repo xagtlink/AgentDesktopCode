@@ -327,7 +327,7 @@ public partial class LinkWindow : UserControl
                 new { Id = Text(d, "deviceGrantId"), Label = Text(d, "label"), Platform = PhoneDescription(d, null), Key = Text(d, "memberPhoneKey"), State = Text(d, "state"),
                     Active = d["grantActive"], Occupied = LinkProtocol.OccupiesPairingSlot(d),
                     Online = Connected(d), Seen = PhoneActivity.LastSeen(d)?.ToUnixTimeSeconds() / 60,
-                    Paired = d["pairedAt"], Scopes = d["launchScopes"], Disabled = d["controlDisabledEngines"],
+                    Paired = d["pairedAt"], Scopes = d["launchEngineIds"] ?? d["launchScopes"], Disabled = d["controlDisabledEngines"],
                     BotSelection = d["botWorkspaceSelection"],
                     Requested = DirectoryAccessRequests.Contains(Text(d, "deviceGrantId") ?? "") }),
         }, LinkProtocol.Json);
@@ -384,7 +384,8 @@ public partial class LinkWindow : UserControl
             var occupied = LinkProtocol.OccupiesPairingSlot(device);
             var grant = Text(device, "deviceGrantId");
             var label = Text(device, "label") ?? grant?[..Math.Min(8, grant.Length)] ?? "手机";
-            var scopes = device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
+            var engineIds = device["launchEngineIds"]?.Deserialize<string[]>(LinkProtocol.Json) ??
+                device["launchScopes"]?.Deserialize<LaunchScope[]>(LinkProtocol.Json)?.Select(s => s.EngineId).ToArray() ?? [];
             var disabled = device["controlDisabledEngines"]?.Deserialize<string[]>(LinkProtocol.Json) ?? [];
             var requested = DirectoryAccessRequests.Contains(grant ?? "");
             var canManage = active && !system && (bool?)device["botWorkspaceSelection"] != true;
@@ -537,7 +538,7 @@ public partial class LinkWindow : UserControl
             if (pairedTime != null && suffix == null) times.Add(pairedTime);
             if (times.Count != 0)
                 details.Children.Add(new TextBlock { Text = string.Join("　", times), Style = (Style)Resources["SecondaryText"] });
-            var engines = scopes.Select(s => s.EngineId).Distinct(StringComparer.Ordinal)
+            var engines = engineIds.Distinct(StringComparer.Ordinal)
                 .OrderByDescending(id => grant == focusGrant && id == focusPhoneEngine)
                 .ThenBy(id => id, StringComparer.Ordinal).ToArray();
             details.Children.Add(new TextBlock

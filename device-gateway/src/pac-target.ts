@@ -16,6 +16,12 @@ export const PAC_OPERATIONS = new Set(['pac.read', 'pac.write']);
 export const MAX_ENVELOPE_BYTES = 20 * 1024 * 1024;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
+// The legacy unpaged host view can exceed 1 MiB. Keep paged reads
+// and all other JSON routes under the ordinary transport bound.
+const responseLimit = (method: string, path: string, type: string): number =>
+  type === 'image/png' || type === 'image/jpeg' ||
+  (method === 'GET' && path === '/personal/v1/host' && type === 'application/json')
+    ? MAX_RESPONSE_BYTES : MAX_JSON_RESPONSE_BYTES;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
 
 /** Raised by execute() for envelope/parameter violations — the connector
@@ -153,8 +159,7 @@ export class PacTarget implements ConnectorTarget {
           return;
         }
         const contentType = (response.headers['content-type'] ?? '').split(';')[0]!.toLowerCase();
-        const limit = contentType === 'image/png' || contentType === 'image/jpeg'
-          ? MAX_RESPONSE_BYTES : MAX_JSON_RESPONSE_BYTES;
+        const limit = responseLimit(method, path, contentType);
         const chunks: Buffer[] = [];
         let size = 0;
         let over = false;
@@ -293,8 +298,7 @@ export class PacTarget implements ConnectorTarget {
     try {
       const reply = await this.open(method, path, headers, payload);
       status = reply.status; contentType = reply.contentType; response = reply.body;
-      const limit = contentType === 'image/png' || contentType === 'image/jpeg'
-        ? MAX_RESPONSE_BYTES : MAX_JSON_RESPONSE_BYTES;
+      const limit = responseLimit(method, path, contentType);
       if (response.length > limit) {
         status = 502; contentType = 'application/json';
         response = Buffer.from('{"code":"RESPONSE_TOO_LARGE"}', 'utf8');

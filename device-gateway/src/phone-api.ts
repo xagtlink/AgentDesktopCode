@@ -1,4 +1,5 @@
 import { allowsEngineControl, phonePrincipal } from './protocol.js';
+import { hostPage } from './host-pages.js';
 import { approved, browse, policyVersion, rootsFor, selectableDirectory } from './phone-directories.js';
 import { privateWorkspaceIds, workspacePhone, requestDirectoryAccess, projectOperation } from './workspace-groups.js';
 /**
@@ -779,6 +780,17 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
     // Local pairing works without a member session. Only advertise the
     // cloud catalog when its directory endpoint has a session to read.
     capabilities.launchWorkspaces = actions.has('LAUNCH') && ctx.cloudLaunchWorkspaces?.available() === true;
+    if (req.rawQuery?.startsWith('scopePage=')) {
+      const query = boundedQuery(req, ['scopePage', 'scopeVersion']);
+      const fresh = await ctx.auth.authenticate(token);
+      if (fresh.id !== device.id || fresh.revision !== device.revision) fail('GRANT_REVISION_CHANGED', 409);
+      return { status: 200, body: hostPage(view, query) };
+    }
+    // A latency probe only consumes identity and the measured route.
+    if (req.rawQuery?.startsWith('measureRelay=') && Buffer.byteLength(JSON.stringify(view)) > 192 * 1024) {
+      const { personalHostId, storeId, deviceGrantId, grantRevision, relayMeasurement } = view;
+      return { status: 200, body: { personalHostId, storeId, deviceGrantId, grantRevision, relayMeasurement } };
+    }
     return { status: 200, body: view };
   }
 

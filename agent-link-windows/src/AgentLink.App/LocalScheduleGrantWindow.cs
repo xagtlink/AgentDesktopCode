@@ -28,6 +28,7 @@ internal sealed class LocalScheduleGrantWindow : Window
         Content = "刷新", Padding = new(12, 5, 12, 5), Margin = new(8, 0, 0, 0),
     };
     private long? revision;
+    private string? optionsVersion;
     private bool canSave;
     private bool busy;
 
@@ -135,7 +136,7 @@ internal sealed class LocalScheduleGrantWindow : Window
             return;
         }
         var targets = allowed.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
-        var existing = selected.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? [];
+        var existing = (selected.Deserialize<LaunchScope[]>(LinkProtocol.Json) ?? []).ToHashSet();
         foreach (var scope in targets.Distinct())
         {
             var label = $"{scope.ProjectId} · {scope.EngineId} · {scope.BackendStoreId}";
@@ -149,6 +150,7 @@ internal sealed class LocalScheduleGrantWindow : Window
             options.Add((scope, box));
         }
         revision = version;
+        optionsVersion = grant["optionsVersion"]?.GetValue<string>();
         follow.IsChecked = grant["followWorkspaces"]?.GetValue<bool>() == true;
         canSave = true;
         status.Text = notice ?? (options.Count == 0 ? "这部手机当前没有可授权的工作区和引擎。" : "");
@@ -157,12 +159,16 @@ internal sealed class LocalScheduleGrantWindow : Window
     private async Task SaveAsync()
     {
         if (revision is not { } version || !canSave) return;
-        var body = JsonSerializer.SerializeToNode(new
+        var follows = follow.IsChecked == true;
+        var indices = Enumerable.Range(0, options.Count).Where(i => !follows && options[i].Box.IsChecked == true).ToArray();
+        var body = optionsVersion is not null ? JsonSerializer.SerializeToNode(new
+        {
+            expectedRevision = version, followWorkspaces = follows, optionsVersion, selectedIndices = indices,
+        }, LinkProtocol.Json) : JsonSerializer.SerializeToNode(new
         {
             expectedRevision = version,
-            followWorkspaces = follow.IsChecked == true,
-            launchScopes = options.Where(option => follow.IsChecked != true && option.Box.IsChecked == true)
-                .Select(option => option.Scope).ToArray(),
+            followWorkspaces = follows,
+            launchScopes = indices.Select(i => options[i].Scope).ToArray(),
         }, LinkProtocol.Json);
         LinkReply reply;
         try { reply = await LinkProtocol.CallAsync(new("setLocalScheduleGrant", deviceId, body)); }
@@ -172,7 +178,7 @@ internal sealed class LocalScheduleGrantWindow : Window
             return;
         }
         if (reply.Ok) { Close(); return; }
-        if (reply.Error is "DEVICE_REVOKED" or "DEVICE_EXPIRED" or "NOT_FOUND")
+        if (reply.Error is "DEVICE_REVOKED" or "DEVICE_EXPIRED" or "DEVICE_UNAVAILABLE" or "NOT_FOUND")
         {
             ResetView();
             status.Text = "该手机的配对已失效。请重新配对。";

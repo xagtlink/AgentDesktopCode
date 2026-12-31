@@ -2274,7 +2274,7 @@ export class LocalTaskAccess {
    * state/reasonCode, results from the bounded public /output view — never
    * guessed from summary words. WORKER_LOCAL only.
    */
-  async signal(device: Device, resource: Resource, deadlineMillis: number): Promise<SourceRead> {
+  async signal(device: Device, resource: Resource, deadlineMillis: number, prior?: SourceRead): Promise<SourceRead> {
     // Java checks only the kind; a missing taskId falls into DEVICE_SCOPE_DENIED.
     if (resource === null || resource.kind !== 'WORKER_LOCAL') {
       fail('INVALID_SCOPE', 400);
@@ -2282,8 +2282,10 @@ export class LocalTaskAccess {
     const backend = resource.backendStoreId;
     const taskId = resource.taskId as string;
     await this.auth.authorizeLocalDevice(device.id, backend, taskId, 'OBSERVE');
-    const signalKey = JSON.stringify([device.id, backend, taskId]);
-    const previous = this.finishedSignals.get(signalKey);
+    const signalKey = JSON.stringify([device.id, device.revision, backend, taskId]);
+    const previous = prior?.completedRevision
+      ? { revision: prior.completedRevision, read: prior, until: 0 }
+      : this.finishedSignals.get(signalKey);
     if (previous?.revision) {
       // A parked pool can validate the ledger without starting the CLI.
       const identity = this.ok(await this.source(backend, 'GET', '/identity', undefined, undefined, deadlineMillis));
@@ -2400,6 +2402,7 @@ export class LocalTaskAccess {
     if ((revision || task.sharedSession === true) && state === 'SUCCEEDED' && quiescent &&
         read.verifiedKinds.has('NEEDS_INPUT') && read.verifiedKinds.has('RESULT_READY') &&
         read.signals.every(item => item.kind === 'RESULT_READY')) {
+      if (revision) read.completedRevision = revision;
       if (this.finishedSignals.size >= 512) this.finishedSignals.delete(this.finishedSignals.keys().next().value!);
       this.finishedSignals.set(signalKey, { revision, until: Date.now() + 30_000, read: structuredClone(read) });
     }

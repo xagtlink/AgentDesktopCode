@@ -1254,7 +1254,7 @@ internal sealed partial class LinkHost : IDisposable
                         ssArgs["text"]?.GetValue<string>(),
                         ssArgs["requestKey"]?.GetValue<string>(), cancellation));
                 case "devices":
-                    return new(true, Data: await OwnerAsync(HttpMethod.Get, "devices", null, cancellation));
+                    return new(true, Data: LinkProtocol.PhoneList(await OwnerAsync(HttpMethod.Get, "devices", null, cancellation), true));
                 case "agentAccess":
                     return await AgentAccessAsync(cancellation);
                 case "setPcWorkspace":
@@ -1308,7 +1308,7 @@ internal sealed partial class LinkHost : IDisposable
                 case "localScheduleGrant" or "setLocalScheduleGrant":
                     return await LocalScheduleGrantRequests.HandleAsync(request, OwnerAsync, cancellation);
                 case "requests":
-                    return new(true, Data: await OwnerAsync(HttpMethod.Get, "pairing-requests", null, cancellation));
+                    return new(true, Data: LinkProtocol.PhoneList(await OwnerAsync(HttpMethod.Get, "pairing-requests", null, cancellation), false));
                 case "approve" or "reject":
                     if (request.Id is not { Length: > 0 and < 129 } id ||
                         id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))

@@ -676,6 +676,35 @@ describe('redeem', () => {
 });
 
 describe('authenticate + authorize', () => {
+  it('keeps large per-phone schedules atomic across grant edits and revocation', () => {
+    const phones = Array.from({ length: 5 }, (_, i) => {
+      const scopes = Array.from({ length: 250 }, (_, j) => launch('pi', 'p-' + i + '-' + j));
+      const {issued} = mintDevice({ launchScopes: scopes, actions: ['OBSERVE', 'LAUNCH'] });
+      return { id: String(issued.deviceGrantId), scopes, revision: issued.grantRevision };
+    });
+    expect(devices.devices()).toHaveLength(5);
+    const [a,b] = phones;
+    const set = (scopes: LaunchScope[], revision: number, grant = a.revision) => devices.setLocalScheduleGrant(a.id,
+      {launchScopes: scopes, expectedGrantRevision: grant, expectedRevision: revision});
+    expect(set(a.scopes, 0).launchScopes).toHaveLength(250);
+    expectFail(() => set(b.scopes, 1), 'DEVICE_SCOPE_DENIED');
+    expectFail(() => set([], 0), 'REVISION_CONFLICT');
+    expectFail(() => set([], 1, 'stale'), 'REVISION_CONFLICT');
+    expect(devices.localScheduleGrant(a.id).launchScopes).toHaveLength(250);
+    expect(set(a.scopes.slice(0, 1), 1).launchScopes).toEqual([a.scopes[0]]);
+    devices.revoke(a.id);
+    expectFail(() => set([], devices.localScheduleGrant(a.id).revision), 'DEVICE_REVOKED');
+    expect(devices.devices().filter(row => row.state === 'ACTIVE')).toHaveLength(4);
+    expect(devices.localScheduleGrant(b.id).launchScopes).toEqual([]);
+  });
+
+  it('replaces all 16,384 explicitly selected targets in one revision', () => {
+    const launchScopes = Array.from({ length: 16384 }, (_, j) => launch('pi', 'project-' + j));
+    const {issued} = mintDevice({ launchScopes, actions: ['OBSERVE', 'LAUNCH'] });
+    const grant = devices.setLocalScheduleGrant(String(issued.deviceGrantId), {launchScopes, expectedRevision:0});
+    expect(grant.launchScopes).toHaveLength(16384);
+    expect(grant.revision).toBe(1);
+  });
   it('authenticates a minted access token', () => {
     const { issued } = mintDevice();
     const d = devices.authenticate(issued.accessToken as string);

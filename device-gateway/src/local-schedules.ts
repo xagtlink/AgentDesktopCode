@@ -1,6 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { isAbsolute } from 'node:path';
-import { exact, fail, GatewayError, hash, id, isRecord, permitsLaunchTarget, text, type LaunchScope } from './protocol.js';
+import { allowsEngineControl, exact, fail, GatewayError, hash, id, isRecord, launchScopeKey, permitsLaunchTarget, text, type LaunchScope } from './protocol.js';
 import type { GatewayStoreView } from './context.js';
 import type { Devices } from './devices.js';
 import type { LocalResult, LocalTaskAccess } from './local-tasks.js';
@@ -257,7 +257,9 @@ export class LocalSchedules {
     if (!device || !device.actions?.includes('LAUNCH') || grant?.deviceRevision !== device.revision
         || !grant.launchScopes.length) return undefined;
     if (target && (!permitsLaunchTarget(grant, target) || !permitsLaunchTarget(device, target))) return undefined;
-    const launchScopes = grant.launchScopes.filter(scope => permitsLaunchTarget(device, scope));
+    const keys = new Set((device.launchScopes ?? []).map(launchScopeKey));
+    const launchScopes = grant.launchScopes.filter(scope =>
+      allowsEngineControl(device, scope.engineId) && keys.has(launchScopeKey(scope)));
     return launchScopes.length ? { device, grant: { ...grant, launchScopes } } : undefined;
   }
 
