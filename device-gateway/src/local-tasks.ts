@@ -1799,6 +1799,7 @@ export class LocalTaskAccess {
           // create call needs.
           if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.projectId)
               || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(target.engineId)) fail('INVALID_REQUEST', 400);
+          if (target.projectId !== project) fail('MATERIAL_SCOPE_MISMATCH',409);
           await this.auth.authorizeLaunch(token, backend, target.projectId, target.engineId);
         } else {
           fail('INVALID_REQUEST', 400);
@@ -1867,7 +1868,9 @@ export class LocalTaskAccess {
     }
 
     if (p.length === 2 && p[1] === 'task-preflights' && method === 'POST') {
-      const parsed = exact(body, 'projectId', 'engineId');
+      const parsed = exact(body, 'projectId', 'engineId', 'policyPresetId');
+      if (parsed.policyPresetId !== undefined && (parsed.engineId !== 'sage-pi' ||
+          !['standard','read-only'].includes(asText(parsed.policyPresetId)))) fail('INVALID_REQUEST',400);
       const project = text(parsed, 'projectId');
       const engine = text(parsed, 'engineId');
       id(project);
@@ -1875,6 +1878,7 @@ export class LocalTaskAccess {
       const out = this.preflightView(
         this.ok(await this.source(backend, 'POST', '/task-preflights', parsed)), project, engine);
       out.backendStoreId = backend;
+      if (engine === 'sage-pi' && out.sageTaskInputs === 1) out.sageTaskOptionsVersion = 1;
       const grant=await this.auth.authorizeLaunch(token,backend,project,engine);
       const choices=this.workspaceChoices(grant,engine);
       if(choices.length) out.workspaceChoices=choices;
@@ -2671,7 +2675,11 @@ export class LocalTaskAccess {
         fail('INVALID_NATIVE_WORK_SPEC', 400);
       }
     } else {
-      parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction','additionalWorkspaces');
+      parsed = exact(rest, 'requestKey', 'projectId', 'engineId', 'optionsRevision', 'instruction','additionalWorkspaces','policyPresetId','workingRevision');
+      if (parsed.policyPresetId !== undefined && (parsed.engineId !== 'sage-pi' ||
+          !['standard','read-only'].includes(asText(parsed.policyPresetId)))) fail('INVALID_REQUEST',400);
+      if (parsed.workingRevision !== undefined && (parsed.engineId !== 'sage-pi' || botMcp || this.cloudCheckout ||
+          !/^[a-f0-9]{64}$/.test(asText(parsed.workingRevision)))) fail('INVALID_REQUEST',400);
     }
     if (isRecord(body)) {
       if (body.model !== undefined) {
@@ -2797,7 +2805,7 @@ export class LocalTaskAccess {
       const live = await authorizeBotLaunch(this.auth, token, backend, project, engine);
       if (botMcp && (!live.actions?.includes('OBSERVE') || !live.actions.includes('INTERACT')))
         fail('DEVICE_SCOPE_DENIED', 403);
-      if (parsed.accessMode === 'phone' && !live.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      if ((parsed.accessMode === 'phone' || parsed.workingRevision !== undefined) && !live.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
       if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(live, parsed.adoptEngine))
         fail('DEVICE_SCOPE_DENIED', 403);
       return live;

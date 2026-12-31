@@ -666,6 +666,32 @@ describe('Sage Link task file', () => {
   const attachment = { transferID: 'a'.repeat(32), requestID: base.requestKey, projectID: base.projectId,
     signature: Buffer.alloc(64).toString('base64'), expiresAt: 2_000_000_000 };
 
+  it('forwards Pi policy and a revision only for a bound local launch', async () => {
+    const {access,devices}=harness();
+    devices.get('dev1')!.launchScopes=[{backendStoreId:STORE,projectId:'p1',engineId:'sage-pi'}];
+    fx.preflightReplies['p1|sage-pi']={status:200,body:{projectId:'p1',engineId:'sage-pi',optionsRevision:'r1',sageTaskInputs:1}};
+    const root = `/personal/v1/local-tasks/${STORE}`;
+    const fields={projectId:'p1',engineId:'sage-pi',policyPresetId:'read-only'};
+    const pf=await remote(access,'POST',root+'/task-preflights',fields);
+    expect(pf.body).toMatchObject({sageTaskOptionsVersion:1});
+    expect(fx.posts('/local/v1/task-preflights')[0].body).toMatchObject(fields);
+    fx.launchReply={status:200,body:{taskId:'native-new1',engineId:'sage-pi'}};
+    const body={...base,...fields,workingRevision:'a'.repeat(64)};
+    await remote(access,'POST',root+'/tasks',body,body.requestKey);
+    expect(fx.posts('/local/v1/tasks')[0].body).toMatchObject({...fields,workingRevision:body.workingRevision});
+    for(const invalid of [{engineId:'claude'}, {policyPresetId:'open'},{workingRevision:'bad'}]){
+      const rejected=await codeOf(remote(access,'POST',root+'/tasks',{...body,...invalid},body.requestKey));
+      expect(rejected.status).toBe(400);
+    }
+    devices.get('dev1')!.actions=['OBSERVE','LAUNCH','INTERACT','CONTROL'];
+    const denied = {...body,requestKey:'working-without-approval'};
+    expect((await codeOf(remote(access,'POST',root+'/tasks',denied,denied.requestKey))).status).toBe(403);
+    const wrongTarget={requestKey:'image-begin',uploadKey:'image',target:{projectId:'p2',engineId:'sage-pi'},
+      name:'screen.png',mediaType:'image/png',sizeBytes:100,sha256:'0'.repeat(64)};
+    expect((await codeOf(remote(access,'POST',root+'/projects/p1/material-uploads',wrongTarget,wrongTarget.requestKey))).status).toBe(409);
+    expect(fx.posts('/local/v1/tasks')).toHaveLength(1);
+  });
+
   it('reports the actual file device only while the Mac broker is available', async () => {
     let fileDevice: string | undefined = 'test-sage-link-file-device';
     const binding = Object.assign(async () => {
