@@ -220,7 +220,9 @@ export class PacTarget implements ConnectorTarget {
     if (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
       throw new TargetValidationError('OPERATION_NOT_ALLOWED');
     }
-    if (operation !== (method === 'GET' ? 'pac.read' : 'pac.write')) {
+    // The only read-only POST on this transport has its own one-use proof.
+    const query = method === 'POST' && envelope.path === '/personal/v1/link-query';
+    if (operation !== (method === 'GET' || query ? 'pac.read' : 'pac.write')) {
       throw new TargetValidationError('RELAY_OPERATION_FORBIDDEN');
     }
     const path = envelope.path;

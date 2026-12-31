@@ -1113,6 +1113,10 @@ internal sealed partial class LinkHost : IDisposable
                     return await SetPhoneDirectoryAsync(request, cancellation);
                 case "phoneDirectories":
                     return await PhoneDirectoriesAsync(request.Id, cancellation);
+                case "linkQuerySettings":
+                    return new(true, Data: await OwnerAsync(HttpMethod.Get, "link-query", null, cancellation));
+                case "changeLinkQuery" when request.Args is JsonObject queryChange:
+                    return new(true, Data: await OwnerAsync(HttpMethod.Post, "link-query", queryChange, cancellation));
                 case "phoneWorkspaceRequests":
                     return await PhoneRequestsAsync(cancellation);
                 case "decidePhoneWorkspace":

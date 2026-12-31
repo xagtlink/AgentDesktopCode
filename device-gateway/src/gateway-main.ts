@@ -107,6 +107,7 @@ import { ReaderAccess } from './xagt/reader-access.js';
 import { PeerStore } from './xagt/peer-reader.js';
 import { MaterialStore } from './xagt/materials.js';
 import { SourceReader } from './xagt/source-reader.js';
+import { LinkQuery } from './xagt/link-query.js';
 import { XagtReadService } from './xagt/read-service.js';
 import { XagtInteractService } from './xagt/interact.js';
 import { OfflineOrigin } from './xagt/offline-origin.js';
@@ -1178,11 +1179,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     : new XagtInteractService({ store, readers: xagtReaders, transport, memberCluster });
   if (env('DEVICE_GATEWAY_XAGT_READ') !== 'off' && env('DEVICE_GATEWAY_XAGT_READ') !== '0') {
     ctx.xagtOrigins = origins;
-    ctx.xagt = createXagtHandlers({
-      readers: xagtReaders,
-      peers: xagtPeers,
-      materials: xagtMaterials,
-      service: new XagtReadService({
+    const readDeps = {
         store,
         transport,
         source: new SourceReader(transport),
@@ -1192,7 +1189,13 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         usage: ctx.usage,
         ...(memberCluster !== undefined ? { cluster: memberCluster } : {}),
         ...(origins === undefined ? {} : { origins }),
-      }),
+    };
+    if (memberCluster) ctx.linkQuery = new LinkQuery(readDeps,memberCluster,opts.dataDir,opts.ownerPort);
+    ctx.xagt = createXagtHandlers({
+      readers: xagtReaders,
+      peers: xagtPeers,
+      materials: xagtMaterials,
+      service: new XagtReadService(readDeps),
       ...(xagtInteract === undefined ? {} : { interact: xagtInteract }),
     });
   }

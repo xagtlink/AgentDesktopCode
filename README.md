@@ -9,6 +9,7 @@
 | 在 Windows 上完成第一个编程任务 | [Sage Code + Pi](#sage-code) | 两仓，先编译 Pi |
 | 先看看管理界面，暂时没有模型密钥 | [Web 只读示例](#web-demo) | 仅本仓 |
 | 在 Windows 或 Linux 上连接手机、管理已安装的 CLI | [安装 Agent Link](#agent-link) | 两仓，打包时读取 `cli-bridge/` |
+| 用桌面 Agent 只读查询其他电脑的会话和文件名 | [接入说明](device-gateway/LINK-QUERY.zh-CN.md) | 已安装支持跨机查询的 Link 时无需源码 |
 | 在终端提交任务，或自己接入 Worker API | [Worker 快速开始](https://github.com/xagtlink/AgentWorkersCode#quickstart) | 仅 AgentWorkersCode |
 
 <details>

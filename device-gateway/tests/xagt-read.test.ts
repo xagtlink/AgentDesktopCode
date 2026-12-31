@@ -1412,3 +1412,304 @@ describe('ChatGPT selected peer grants', () => {
     await expect(w.service.call(reader, 'xagt_list_targets', {})).rejects.toMatchObject({ code: 'SCOPE_DENIED' });
   });
 });
+
+import { LinkQuery } from '../src/xagt/link-query.js';
+import { QueryTransport } from '../src/xagt/query-transport.js';
+import { MemberCluster } from '../src/member-cluster.js';
+import { createHmac, randomUUID } from 'node:crypto';
+import { createServer } from 'node:https';
+import { PacTarget } from '../src/pac-target.js';
+import { provisionTlsMaterial } from '../src/tls.js';
+import type { LocalTransportLike } from '../src/local-tasks.js';
+import { QueryPage } from '../src/xagt/query-page.js';
+import { symlinkSync } from 'node:fs';
+
+function queryDeps(w: World) {
+  const transport = w.transport as unknown as LocalTransportLike;
+  return {
+    store: w.store,
+    transport,
+    source: new SourceReader(transport),
+    cursorSecret: CURSOR_KEY,
+    peers: w.peers,
+    materials: w.materials,
+  };
+}
+
+describe('Link account query', () => {
+  it('keeps every session across source pages and every hit across changing limits', async () => {
+    const w = world((tail) => {
+      if (!tail.startsWith('/history?')) return standardRoutes(tail);
+      const params = new URLSearchParams(tail.split('?')[1]);
+      const from = Number(params.get('cursor') ?? 0);
+      if (from && params.get('engine') !== 'pi') throw new Error('missing engine');
+      const items = Array.from({ length: 65 }, (_, i) => ({ id: 'v-' + i, engine: 'pi', title: 'title-' + i })).slice(
+        from,
+        from + 50,
+      );
+      return { status: 200, data: { items, pages: [{ engine: 'pi', ...(from ? {} : { cursor: '50' }) }] } };
+    });
+    const page = new QueryPage(queryDeps(w));
+    const reader = { readerId: 'fixture', grantRevision: 1 };
+    let cursor: unknown;
+    const found: string[] = [];
+    do {
+      const result = await page.run(reader, 'xagt_list_sessions', { limit: found.length ? 7 : 2, cursor }, {});
+      const data = result.data as { sessions: { title: string }[] };
+      found.push(...data.sessions.map((x) => x.title));
+      cursor = result.nextCursor;
+    } while (cursor && found.length <= 67);
+    expect(found).toEqual(['task-1', 'task-2', ...Array.from({ length: 65 }, (_, i) => 'title-' + i)]);
+    const w2 = world(standardRoutes);
+    const grant = await mkReader(w2, fullScope);
+    const first = await w2.service.call(grant, 'xagt_list_targets', {});
+    const targetRef = (first.data.targets as { targetRef: string }[])[0]!.targetRef;
+    const sessions = await w2.service.call(grant, 'xagt_list_sessions', { targetRef });
+    const ref = (sessions.data.sessions as { title: string; sessionRef: string }[]).find(
+      (s) => s.title === 'old codex run',
+    )!.sessionRef;
+    const hits: string[] = [];
+    do {
+      const r = await w2.service.call(grant, 'xagt_search_history', {
+        sessionRef: ref,
+        query: 'deploy',
+        limit: 3,
+        cursor,
+      });
+      hits.push(...(r.data.matches as { messageRef: string }[]).map((h) => h.messageRef));
+      cursor = r.nextCursor;
+    } while (cursor && hits.length <= 45);
+    expect(hits).toEqual(Array.from({ length: 45 }, (_, i) => 'v' + (45 - i)));
+  });
+
+  it('searches verified long bodies, resumes text and invalidates the bounded cache on a rewrite', async () => {
+    let revision = 'first',
+      body = '🌿'.repeat(52000) + 'needle',
+      reads = 0;
+    const w = world((tail) => {
+      const params = new URLSearchParams(tail.split('?')[1]);
+      if (tail.startsWith('/history?'))
+        return { status: 200, data: { items: [{ engine: 'pi', id: 'v-long', title: 'report', revision }] } };
+      if (!tail.startsWith('/history/sessions/v-long')) return standardRoutes(tail);
+      const ref = '1.' + sha(body);
+      if (params.has('textRef')) {
+        const index = Number(params.get('textIndex'));
+        const bytes = Buffer.from(body),
+          size = 96 * 1024;
+        return {
+          status: 200,
+          data: {
+            textPart: {
+              index,
+              ref,
+              sha256: sha(body),
+              bytes: bytes.length,
+              hasMore: (index + 1) * size < bytes.length,
+              data: bytes.subarray(index * size, (index + 1) * size).toString('base64'),
+            },
+          },
+        };
+      }
+      reads++;
+      return {
+        status: 200,
+        data: { items: [{ id: '1', role: 'user', text: body.slice(0, 4000), truncated: true, textRef: ref }] },
+      };
+    });
+    const service = new QueryPage(queryDeps(w)),
+      reader = await mkReader(w, fullScope);
+    const search = async () =>
+      (await service.run(reader, 'xagt_search_history', { role: 'user', query: 'needle', title: 'report' }, {}))
+        .data as { matches: { sessionRef: string }[] };
+    expect((await search()).matches).toHaveLength(1);
+    const sessionRef = (await search()).matches[0]!.sessionRef;
+    expect(reads).toBe(1);
+    let cursor: unknown,
+      full = '';
+    do {
+      const page = await w.service.call(reader, 'xagt_read_history', { sessionRef, cursor });
+      const msg = (page.data.messages as { text: string; nextContentCursor?: string }[])[0]!;
+      full += msg.text;
+      cursor = msg.nextContentCursor;
+    } while (cursor && full.length <= body.length);
+    expect(full).toEqual(body);
+    revision = 'changed';
+    body = 'A'.repeat(5000);
+    expect((await search()).matches).toHaveLength(0);
+  });
+
+  it('searches names only, ignores sensitive names and never follows a symlink', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'link-query-'));
+    try {
+      writeFileSync(join(root, 'cost.csv'), 'hello');
+      writeFileSync(join(root, 'other.txt'), 'cost');
+      writeFileSync(join(root, '.env.cost'), 'hidden');
+      if (process.platform !== 'win32') symlinkSync(root, join(root, 'loop'));
+      const page = new QueryPage(queryDeps(world(standardRoutes)));
+      const reply = await page.run(
+        { readerId: 'local', grantRevision: 1 },
+        'xagt_search_files',
+        { path: root, query: 'cost' },
+        {},
+      );
+      expect((reply.data as { items: { name: string }[] }).items.map((x) => x.name)).toEqual(['cost.csv']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the same hit using pinned TLS, PAC relay frames and recovered direct access, then denies disabled tools', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'link-query-'));
+    const tls = provisionTlsMaterial(root, { commonName: '127.0.0.1', days: 1 });
+    const cert = tls.fingerprints.certSha256;
+    let origins: string[] = [],
+      tickets = 0,
+      pin = cert;
+    const proof = new Map<string, string>();
+    const cluster = (name: string) =>
+      new MemberCluster(
+        () => ({
+          origin: 'https://test.invalid',
+          memberId: 'same',
+          instanceId: name,
+          workspaceId: 'w',
+          bearer: 'member-secret',
+        }),
+        async () => ({}),
+        () => name,
+        async (url, init) => {
+          const path = String(url),
+            body = JSON.parse(String(init?.body ?? '{}'));
+          if (path.endsWith('/cluster'))
+            return Response.json({
+              schemaVersion: 'member-cluster/1',
+              computers: ['a', 'b'].map((instanceId) => ({
+                instanceId,
+                displayName: instanceId,
+                status: 'online',
+                agents: [{ engineId: 'pi', targets: [{ backendId: STORE_ID }] }],
+              })),
+            });
+          if (path.endsWith('/query-route')) {
+            const ticket = 'link-query-' + randomUUID();
+            proof.set(ticket, body.digest);
+            return Response.json({
+              instanceId: 'b',
+              ticket,
+              serviceId: 'pac',
+              origins,
+              target: { certificateSha256: pin, personalHostId: 'host', storeId: STORE_ID },
+              routes: [{ assignmentId: 'asg', nodeId: 'node' }],
+            });
+          }
+          if (path.endsWith('/query-proof') && proof.get(body.ticket) === body.digest && proof.delete(body.ticket))
+            return Response.json({ caller: 'a', instanceId: 'b' });
+          if (path.endsWith('/tickets')) {
+            tickets++;
+            expect(body.operations).toEqual(['pac.read']);
+            return Response.json({ ticket: 'ticket', endpoint: 'https://node.invalid' });
+          }
+          return Response.json({ code: 'SCOPE_DENIED' }, { status: 403 });
+        },
+      );
+    const a = cluster('a'),
+      b = cluster('b');
+    const target = new LinkQuery(queryDeps(world(standardRoutes)), b, root, 1);
+    const server = createServer(tls, (req, res) => {
+      const bytes: Buffer[] = [];
+      req.on('data', (part) => bytes.push(part));
+      req.on('end', async () => {
+        const token = req.headers.authorization?.slice(7);
+        expect(token).toMatch(/^link-query-/);
+        const reply = await target.rpc(token, JSON.parse(Buffer.concat(bytes).toString()), true);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(reply));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = 'https://127.0.0.1:' + (server.address() as { port: number }).port;
+    const pac = new PacTarget({
+      baseUrl: url,
+      certificatePem: tls.cert.toString(),
+      certificateSha256: cert,
+      personalHostId: 'host',
+      storeId: STORE_ID,
+    });
+    const transport = new QueryTransport(a, async () => {
+      const queue: Promise<string>[] = [];
+      let key = '',
+        out: Buffer;
+      return {
+        close() {},
+        next: async () => queue.shift(),
+        send(s) {
+          const f = JSON.parse(s);
+          const feed = (r: object) => queue.push(Promise.resolve(JSON.stringify(r)));
+          if (f.type === 'AUTH')
+            feed({ type: 'AUTH_OK', sessionId: 'sess', assignmentId: 'asg', routeEpoch: '1', expiresAt: 'tomorrow' });
+          if (f.type === 'OPEN') {
+            expect(f.operation).toBe('pac.read');
+            key = f.requestKey;
+            feed({ type: 'WINDOW', streamId: f.streamId, allowedReceiveBytes: '65536' });
+          }
+          if (f.type === 'DATA') {
+            queue.push(
+              pac.execute('pac.read', key, Buffer.from(f.bytes, 'base64')).then((result) => {
+                out = result.body;
+                return JSON.stringify({
+                  type: 'DATA',
+                  streamId: f.streamId,
+                  direction: 'PC_TO_PHONE',
+                  sequence: '1',
+                  offset: '0',
+                  bodyLength: String(out.length),
+                  bytes: out.toString('base64'),
+                });
+              }),
+            );
+            feed({ type: 'END', streamId: f.streamId, requestKey: key, status: 'completed' });
+          }
+        },
+      };
+    });
+    const local = new LinkQuery(queryDeps(world(standardRoutes)), a, root, 1, transport);
+    const token = createHmac('sha256', CURSOR_KEY)
+      .update('query:' + a.delegationIdentity() + ':codex')
+      .digest('hex');
+    const run = async (tool: string, args: object) =>
+      (await local.rpc(token, { tool, args, family: 'codex' })) as any;
+    try {
+      const list = await run('xagt_list_cluster', {});
+      const agentRef = list.result.data.computers[1].agents[0].agentRef;
+      origins = [url];
+      const match = await run('xagt_search_history', { query: 'vendor msg', role: 'user', agentRef, limit: 3 });
+      expect(match.result?.source.route, JSON.stringify(match)).toBe('direct');
+      expect(match.result.data.matches.map((x: any) => x.messageRef)).toEqual(['v45', 'v43', 'v41']);
+      const { sessionRef, messageRef } = match.result.data.matches[0];
+      origins = [];
+      const read = await run('xagt_read_history', { sessionRef, aroundMessageRef: messageRef });
+      expect(read.result?.source.route, JSON.stringify(read)).toBe('relay');
+      expect(read.result.data.messages.at(-1).messageRef).toBe('v45');
+      expect(read.result.data.messages[0].messageRef).toBe('v40');
+      expect(
+        (await run('xagt_search_history', { sessionRef, query: 'msg 1 deploy' })).result.data.matches,
+      ).toHaveLength(1);
+      expect(tickets).toBe(1);
+      origins = [url];
+      expect((await run('xagt_read_history', { sessionRef, limit: 1 })).result.source.route).toBe('direct');
+      pin = '0'.repeat(64);
+      expect((await run('xagt_read_history', { sessionRef })).error.code).toBe('PEER_TLS_MISMATCH');
+      expect(tickets).toBe(1);
+      pin = cert;
+      target.settings({ enabled: false });
+      expect((await run('xagt_read_history', { sessionRef })).error.code).toBe('SCOPE_DENIED');
+      local.settings({ agent: 'codex', enabled: false });
+      expect((await run('xagt_list_cluster', {})).error.code).toBe('SCOPE_DENIED');
+    } finally {
+      transport.clear();
+      server.closeAllConnections();
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

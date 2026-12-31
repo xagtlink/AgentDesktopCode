@@ -35,6 +35,8 @@ export interface TaskRow {
   projectId: string;
   engineId: string;
   state: string;
+  cwd?: string;
+  at?: string;
   displayName?: string;
 }
 
@@ -46,6 +48,9 @@ export interface VendorSessionRow {
   source: string;
   cwd?: string;
   live?: boolean;
+  handoffFrom?: string;
+  revision?: string;
+  runState?: string;
 }
 
 const num = (v: unknown): number | undefined => {
@@ -155,6 +160,9 @@ export class SourceReader {
         projectId: typeof item.projectId === 'string' ? item.projectId : '',
         engineId: typeof item.engineId === 'string' ? item.engineId : '',
         state: typeof item.state === 'string' ? item.state : 'UNKNOWN',
+        ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
+        ...(typeof item.updatedAt === 'string' ? { at: item.updatedAt } : {}),
+        ...(typeof item.displayName === 'string' ? { displayName: item.displayName } : {}),
       });
     }
     return out;
@@ -167,7 +175,7 @@ export class SourceReader {
     storeId: string | undefined,
     deadlineMillis: number,
   ): Promise<{ items: VendorSessionRow[]; pageCursor?: string; pageEngine?: string; reportedEngines: string[] }> {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({linkQuery:'1'});
     params.set('limit', String(Math.min(50, Math.max(1, opts.limit))));
     if (opts.q !== undefined && opts.q !== '') params.set('q', opts.q);
     // The upstream requires `engine` alongside `cursor` — the cursor payload
@@ -194,6 +202,9 @@ export class SourceReader {
         engine: item.engine,
         source: typeof item.source === 'string' ? item.source : '',
         ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
+        ...(typeof item.handoffFrom === 'string' ? {handoffFrom:item.handoffFrom} : {}),
+        ...(typeof item.revision === 'string' ? {revision:item.revision} : {}),
+        ...(typeof item.runState === 'string' ? {runState:item.runState} : {}),
         ...(typeof item.live === 'boolean' ? { live: item.live } : {}),
       });
     }
@@ -280,6 +291,32 @@ export class SourceReader {
     };
   }
 
+  /** Reassemble the exact body referred to by the transcript, never a newer ordinal. */
+  async expanded(connectionId: string, sessionId: string, engine: string, item: Record<string,unknown>,
+    storeId: string, deadline: number): Promise<Record<string,unknown>> {
+    const ref = item.textRef;
+    if (!item.truncated || typeof ref !== 'string' || !/^[1-9][0-9]{0,14}\.[a-f0-9]{64}$/.test(ref)
+      || ref.split('.')[0] !== String(item.id)) return item;
+    const parts: Buffer[] = [];
+    let total = 0;
+    for (let index = 0; index < 43; index++) {
+      const query = new URLSearchParams({engine,textRef:ref,textIndex:String(index),...(item.role==='user'?{linkQuery:'1'}:{})});
+      const {textPart:p} = await this.get(connectionId,
+        '/history/sessions/'+encodeURIComponent(sessionId)+'?'+query,storeId,deadline);
+      if (!isRecord(p) || p.ref!==ref || p.index!==index || typeof p.data!=='string' || p.data.length>131072 ||
+        p.sha256!==ref.split('.')[1] || typeof p.hasMore!=='boolean') break;
+      const bytes=Buffer.from(p.data,'base64');
+      if (!bytes.length || (total+=bytes.length)>4194304) break;
+      parts.push(bytes);
+      if (!p.hasMore) {
+        const text=Buffer.concat(parts);
+        if (total===p.bytes && hashBytes(text)===p.sha256) return {...item,text:text.toString('utf8'),truncated:false};
+        break;
+      }
+    }
+    xfail('CURSOR_EXPIRED','消息内容已变更，请重新读取。');
+  }
+
   /** worker-vendor-transcript/1 — `before` = exclusive message index bound. */
   async transcript(
     connectionId: string,
@@ -288,6 +325,7 @@ export class SourceReader {
     deadlineMillis: number,
   ): Promise<{ items: Record<string, unknown>[]; olderBefore?: number; turnStatus?: {state:string; eventAt:string} }> {
     const params = new URLSearchParams();
+    params.set('linkQuery','1');
     if (opts.turnStatus && ['codex','codex-desktop'].includes(opts.engine)) params.set('turnStatus','1');
     params.set('engine', opts.engine);
     params.set('limit', String(Math.min(20, Math.max(1, opts.limit))));
@@ -307,6 +345,13 @@ export class SourceReader {
   }
 
   // -- materials -------------------------------------------------------------
+
+  async sessionMaterials(c:string,b:string,session:string,engine:string,offset:number,deadline:number) {
+    const query = new URLSearchParams({engine,linkQuery:'1',materialOffset:String(offset)});
+    const data = await this.get(c,'/history/sessions/'+encodeURIComponent(session)+'?'+query,b,deadline);
+    if (!isRecord(data.materials) || !Array.isArray(data.materials.items)) xfail('UNSUPPORTED');
+    return {items:data.materials.items.filter(isRecord),next:num(data.materials.next)};
+  }
 
   async stagedFiles(connectionId: string, taskId: string, storeId: string | undefined, deadlineMillis: number): Promise<Record<string, unknown>[]> {
     const data = await this.get(connectionId, `/tasks/${encodeURIComponent(taskId)}/files`, storeId, deadlineMillis);

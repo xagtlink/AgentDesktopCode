@@ -224,6 +224,10 @@ export async function handleOwnerRoute(
     // xagt read RPC — its own reader credential domain, reached by the local
     // MCP stdio adapter without owner auth. Loopback-only by position in the
     // gate (the same route on the phone listener serves peer Links).
+    if (req.path === '/api/xagt/v1/link-query' && req.method === 'POST') {
+      if (!ctx.linkQuery) fail('OPERATION_NOT_ALLOWED',403);
+      return {status:200,body:await ctx.linkQuery.rpc(req.accessToken,jsonBody(req))};
+    }
     if (req.path === '/api/xagt/v1/read' && req.method === 'POST') {
       if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
       return await ctx.xagt.read(req, true);
@@ -281,6 +285,10 @@ export async function handleOwnerRoute(
     if (method !== 'GET') finish = ctx.updatePreparation?.admit();
     if (ctx.workgroups && method === 'GET' && path === `${ROOT}/workgroup-tree`) {
       return { status: 200, body: ctx.workgroups.workspaceTree() };
+    }
+    if (ctx.linkQuery && path === `${ROOT}/link-query`) {
+      if (method === 'GET') return {status:200,body:ctx.linkQuery.settings()};
+      if (method === 'POST') return {status:200,body:ctx.linkQuery.settings(jsonBody(req))};
     }
     if (ctx.workgroups && path === `${ROOT}/workgroups`) {
       if (method === 'GET') return { status: 200, body: await ctx.workgroups.list() };
