@@ -180,7 +180,7 @@ it('admits 20 MiB envelopes but rejects an extra byte before opening a stream', 
     sock.feed(open({ streamId: '2', operation: 'pac.write', declaredTotalLength: String(limit + 1) }));
     await until(() => sock.frames().some(frame => frame.streamId === '2'), 'over-limit response');
     expect(sock.frames().find(frame => frame.streamId === '1'))
-      .toMatchObject({ type: 'WINDOW', allowedReceiveBytes: '65536' });
+      .toMatchObject({ type: 'WINDOW', allowedReceiveBytes: '393216' });
     expect(sock.frames().find(frame => frame.streamId === '2'))
       .toMatchObject({ type: 'ERROR', code: 'RELAY_FRAME_TOO_LARGE' });
   } finally {
@@ -341,4 +341,36 @@ it('measures an authenticated lane, ignores other pongs and retires pending prob
   expect(await pending).toBeNull();
   await running;
   expect(await measure!()).toBeNull();
+});
+
+it.each([
+  ['pac.write', 1024, 65536],
+  ['pac.read', 350000, 65536],
+  ['pac.write', 350000, 350000],
+  ['pac.write', 400000, 393216],
+] as const)('bounds %s credit for a %i byte request', async (operation, size, initial) => {
+  const sock = new FakeSocket();
+  const body = Buffer.alloc(size, 42);
+  const { running } = await start(sock, stubTarget({}));
+  try {
+    sock.feed(open({ operation, declaredTotalLength: String(size),
+      bodyDigest: createHash('sha256').update(body).digest('hex') }));
+    sock.feed(grant('1', 65536));
+    let offset = 0, sequence = 0;
+    const grants = () => sock.frames().filter(f => f.type === 'WINDOW').map(f => Number(f.allowedReceiveBytes));
+    while (offset < size) {
+      const end = Math.min(size, offset + 16384);
+      await until(() => grants().reduce((sum, n) => sum + n, 0) >= end, 'request credit');
+      sock.feed(data('1', ++sequence, body.subarray(offset, end), offset));
+      offset = end;
+    }
+    await until(() => sock.frames().some(f => f.type === 'END'), 'completion');
+    expect(grants()[0]).toBe(initial);
+    const total = operation === 'pac.write' && size > 65536 ? size : initial + size;
+    expect(grants().reduce((sum, n) => sum + n, 0)).toBe(total);
+    expect(sock.frames().filter(f => f.type === 'ACK')).toHaveLength(sequence);
+  } finally {
+    sock.close();
+    await running;
+  }
 });
