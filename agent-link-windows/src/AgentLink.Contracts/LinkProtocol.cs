@@ -81,7 +81,8 @@ public static class LinkProtocol
             await pipe.ConnectAsync(deadline.Token);
         }
         await WriteAsync(pipe, request, deadline.Token);
-        return await ReadAsync<LinkReply>(pipe, deadline.Token);
+        return await ReadFrameAsync<LinkReply>(pipe, name == Pipe ? ReplyLimit(request.Operation) : FrameLimit,
+            deadline.Token);
     }
 
     private static bool HostPresent()
@@ -91,21 +92,46 @@ public static class LinkProtocol
         return true;
     }
 
-    public static async Task WriteAsync<T>(Stream stream, T value, CancellationToken cancellation)
+    private const int FrameLimit = 128 * 1024;
+
+    // Only owner responses carrying the whole catalog need a larger frame.
+    // Keep the wire format, incoming requests and auxiliary pipes unchanged.
+    private static int ReplyLimit(string operation) => operation is
+        "managedAgents" or "agents" or "agentAdd" or "agentSet" or "agentRemove" or
+        "workspaceAccess" or "setWorkspaceAccess" or "cancelDiscoveredWorkspace" or "agentAccess"
+        ? 16 * 1024 * 1024 : FrameLimit;
+
+    public static Task WriteReplyAsync(Stream stream, string operation, LinkReply reply, CancellationToken cancellation)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(reply, Json);
+        return body.Length > ReplyLimit(operation)
+            ? WriteAsync(stream, new LinkReply(false, "响应内容过大，无法通过本机连接传输。"), cancellation)
+            : WriteFrameAsync(stream, body, cancellation);
+    }
+
+    public static Task WriteAsync<T>(Stream stream, T value, CancellationToken cancellation)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(value, Json);
-        if (body.Length > 131072) throw new InvalidDataException("IPC response limit exceeded.");
+        if (body.Length > FrameLimit) throw new InvalidDataException("IPC frame limit exceeded.");
+        return WriteFrameAsync(stream, body, cancellation);
+    }
+
+    private static async Task WriteFrameAsync(Stream stream, byte[] body, CancellationToken cancellation)
+    {
         await stream.WriteAsync(BitConverter.GetBytes(body.Length), cancellation);
         await stream.WriteAsync(body, cancellation);
         await stream.FlushAsync(cancellation);
     }
 
-    public static async Task<T> ReadAsync<T>(Stream stream, CancellationToken cancellation)
+    public static Task<T> ReadAsync<T>(Stream stream, CancellationToken cancellation) =>
+        ReadFrameAsync<T>(stream, FrameLimit, cancellation);
+
+    private static async Task<T> ReadFrameAsync<T>(Stream stream, int limit, CancellationToken cancellation)
     {
         var prefix = new byte[sizeof(int)];
         await stream.ReadExactlyAsync(prefix, cancellation);
         var length = BitConverter.ToInt32(prefix);
-        if (length is < 1 or > 131072) throw new InvalidDataException("Invalid IPC frame length.");
+        if (length < 1 || length > limit) throw new InvalidDataException("Invalid IPC frame length.");
         var body = new byte[length];
         await stream.ReadExactlyAsync(body, cancellation);
         return JsonSerializer.Deserialize<T>(body, Json) ?? throw new InvalidDataException("Invalid IPC frame.");

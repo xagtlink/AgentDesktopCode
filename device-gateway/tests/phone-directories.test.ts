@@ -51,7 +51,7 @@ describe('per-phone directory delegation',()=>{
     expect(workspaceAllowed('phone','store',first,'codex')).toBe(true);
     expect(workspaceOwner(key)).toMatchObject({requests:[{request:prepare}]});
     rmSync(a,{recursive:true});
-    symlinkSync(b,a);
+    symlinkSync(b,a,process.platform === 'win32' ? 'junction' : 'dir');
     expect(workspaceAllowed('phone','store',first,'codex')).toBe(false);
   });
   it('allows discovery without authorizing mkdir or legacy execution',async()=>{

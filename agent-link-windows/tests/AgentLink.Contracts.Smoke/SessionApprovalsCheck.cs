@@ -275,7 +275,9 @@ internal static class SessionApprovalsCheck
                   ] }] } });
                 });
                 """);
-            File.WriteAllText(shim, "@echo off\r\n\"" + node + "\" \"" + fake + "\" %*\r\n");
+            // cmd.exe reads batch literals in the console code page. Resolve
+            // the temporary home at runtime, including non-ASCII user names.
+            File.WriteAllText(shim, "@echo off\r\n\"" + node + "\" \"%~dp0fake-codex.cjs\" %*\r\n");
             string? Locate(string name) => name == "codex" ? shim : null;
             var probe = new SessionApprovals(home, root, gatewayData, node, hooks,
                 available: _ => false, locate: Locate);

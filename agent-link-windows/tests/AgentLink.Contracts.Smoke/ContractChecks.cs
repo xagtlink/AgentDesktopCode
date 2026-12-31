@@ -9,6 +9,7 @@ internal static class ContractChecks
         {
             case "contract-member-phones": MemberPhonesCheck(); break;
             case "contract-pipe-contention": PipeContentionCheck.RunAsync().GetAwaiter().GetResult(); break;
+            case "contract-large-workspaces": LargeWorkspaceCheck.RunAsync().GetAwaiter().GetResult(); break;
             case "contract-awake": AwakeCheck(); break;
             case "contract-screen-input": ScreenInputAsync().GetAwaiter().GetResult(); break;
             case "contract-relay-lines": RelayLines(); break;
@@ -416,11 +417,11 @@ internal static class ContractChecks
         if (LaunchScopes.FromCatalog(JsonNode.Parse("{\"available\":false}")).Count != 0)
             throw new InvalidOperationException("offline catalog not empty");
 
-        // 17 projects × 6 engine ids = 102 distinct scopes,
-        // past the gateway's 100-scope bound.
-        var many = new StringBuilderCatalog(17, 6);
-        if (LaunchScopes.FromCatalog(many.Build()).Count != 0)
-            throw new InvalidOperationException("over-limit catalog not emptied");
+        // The directory can exceed one device's grant. The selected subset
+        // is filtered separately for each phone.
+        foreach (var count in new[] { 100, 101, 500, LaunchScopes.MaxPerGrant + 1 })
+            if (LaunchScopes.FromCatalog(new StringBuilderCatalog(count, 1).Build()).Count != count)
+                throw new InvalidOperationException($"Catalog lost projects at {count} entries.");
     }
 
     private static void MenuModel()
