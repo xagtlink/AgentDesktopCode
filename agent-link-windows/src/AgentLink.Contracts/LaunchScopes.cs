@@ -16,9 +16,10 @@ public static class LaunchScopes
     private static readonly Regex IdShape = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// Returns the expressible scope set, or empty when nothing can be
-    /// granted (no catalog rows, or more than the gateway's 100-scope bound —
-    /// the owner scope-sync applies the same bound).
+    // The gateway limits an individual grant, not the source catalog.
+    // Filter by device and private workspace ownership before applying this limit.
+    public const int MaxPerGrant = 16384;
+
     public static IReadOnlyList<LaunchScope> FromCatalog(JsonNode? localSource)
     {
         if (localSource is not JsonObject source) return [];
@@ -41,7 +42,7 @@ public static class LaunchScopes
                 }
             }
         }
-        return wanted.Count is >= 1 and <= 100 ? wanted : [];
+        return wanted;
     }
 
     private static bool Available(JsonObject row) => Text(row, "availability") is null or "AVAILABLE";

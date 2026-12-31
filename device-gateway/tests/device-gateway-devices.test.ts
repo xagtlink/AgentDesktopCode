@@ -658,6 +658,21 @@ describe('redeem', () => {
     devices.decide(rid, true);
     expect(devices.redeem(rid, poll, `red-${rid}`).deviceGrantId).toBeTruthy();
   });
+
+  it('keeps the same phone eligible for a new invitation through 100 pair/revoke cycles', () => {
+    for (let i = 0; i < 100; i++) {
+      const { issued } = mintDevice();
+      expect(devices.activeDevices()).toHaveLength(1);
+      devices.revoke(issued.deviceGrantId as string);
+      expect(devices.activeDevices()).toHaveLength(0);
+      expectFail(() => devices.authenticate(issued.accessToken as string), 'DEVICE_REVOKED', 401);
+    }
+    const launchScopes = Array.from({ length: 500 }, (_, i) => launch('claude-desktop', `project-${i}`));
+    const { issued } = mintDevice({ resources: [], actions: ['OBSERVE', 'LAUNCH'], launchScopes });
+    const phone = devices.authenticate(issued.accessToken as string);
+    expect(phone.launchScopes).toHaveLength(500);
+    expect(phone.launchScopes).toContainEqual(launchScopes[499]);
+  });
 });
 
 describe('authenticate + authorize', () => {

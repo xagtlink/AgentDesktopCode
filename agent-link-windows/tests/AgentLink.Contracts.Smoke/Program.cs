@@ -1,6 +1,12 @@
 using System.Runtime.CompilerServices;
 using AgentLink;
 
+if (args is ["worker-payload", var folder, var count])
+{
+    WorkerPayloadCheck.RunAsync(Path.GetFullPath(folder), int.Parse(count)).GetAwaiter().GetResult();
+    return;
+}
+
 if (args is ["terminal-payload", var payload, var script])
 {
     var launch = LinkHost.ProcessInfo(Path.Combine(payload, "runtime", "gateway-node.exe"), Path.GetTempPath());

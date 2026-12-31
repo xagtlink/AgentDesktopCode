@@ -62,8 +62,6 @@ internal sealed class WorkspaceAccess
     internal void Set(LaunchScope scope, bool enabled, JsonArray? devices)
     {
         var updated = Read(devices).ToHashSet();
-        if (enabled && !updated.Contains(scope) && updated.Count >= 100)
-            throw new IOException("可启用的手机工作区已达到上限。");
         if (enabled) updated.Add(scope); else updated.Remove(scope);
         Save(updated);
     }

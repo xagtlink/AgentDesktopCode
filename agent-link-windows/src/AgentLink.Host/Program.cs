@@ -90,6 +90,7 @@ internal sealed partial class LinkHost : IDisposable
     private string AttachedFile => Path.Combine(LinkProtocol.Root, "worker-cards.json");
     private readonly Dictionary<string, WorkerCard> registered = new(StringComparer.Ordinal);
     private readonly ManagedAgents managed;
+    private volatile IReadOnlyList<ManagedAgent>? startingAgents;
     private readonly SessionApprovals sessionApprovals;
     private readonly BundledPi bundledPi = new(InstallRoot);
     private readonly WorkspaceAccess workspaceAccess = new();
@@ -282,6 +283,10 @@ internal sealed partial class LinkHost : IDisposable
             try
             {
                 registered.Clear();
+                // The first reconciliation may probe hundreds of ledgers.
+                // Let the tray read persisted registrations during that work
+                // without enumerating children being added by the supervisor.
+                startingAgents = managed.List();
                 // The owner listener binds seconds after the announce line —
                 // retry instead of treating the first refusal as fatal.
                 for (var attempt = 0; ; attempt++)
@@ -295,7 +300,11 @@ internal sealed partial class LinkHost : IDisposable
                 }
                 if (persistPorts) LinkIdentity.SaveAtomic(portsFile, JsonSerializer.SerializeToUtf8Bytes(chosen, LinkProtocol.Json));
             }
-            finally { mutations.Release(); }
+            finally
+            {
+                startingAgents = null;
+                mutations.Release();
+            }
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
             var exited = gateway.Process.WaitForExitAsync(cancellation);
             var refreshFailures = 0;
@@ -609,8 +618,9 @@ internal sealed partial class LinkHost : IDisposable
                 ?["backendStoreId"]?.GetValue<string>();
         }
         var project = ManagedAgents.ProjectId(agent.Project);
-        return available.FirstOrDefault(scope => scope.BackendStoreId == store &&
-            scope.EngineId == agent.Engine && scope.ProjectId == project);
+        if (store is null) return null;
+        var scope = new LaunchScope(store, project, agent.Engine);
+        return available.Contains(scope) ? scope : null;
     }
 
     private static string MemberStateName(ConnectorSupervisor.Phase phase) => phase switch
@@ -793,7 +803,7 @@ internal sealed partial class LinkHost : IDisposable
                             DateTimeOffset.Now + " " + request.Operation + " " + unexpected + "\n"); } catch { }
                         reply = new(false, "内部错误：" + unexpected.GetType().Name);
                     }
-                    await LinkProtocol.WriteAsync(channel, reply, deadline.Token);
+                    await LinkProtocol.WriteReplyAsync(channel, request.Operation, reply, deadline.Token);
                     updateAcknowledged = request.Operation is ("prepare-update" or "prepare-reset") && reply.Ok;
                     if (reply.Ok && (request.Operation == "exit" || updateAcknowledged)) stop.Cancel();
                 }
@@ -900,6 +910,8 @@ internal sealed partial class LinkHost : IDisposable
             catch (IOException e) { return new(false, e.Message); }
             catch (HttpRequestException) { return new(false, "GATEWAY_UNAVAILABLE"); }
         }
+        if (request.Operation == "managedAgents" && !status.Ready && startingAgents is { } snapshot)
+            return new(true, Data: JsonSerializer.SerializeToNode(snapshot, LinkProtocol.Json));
         await mutations.WaitAsync(cancellation);
         try
         {
@@ -1287,7 +1299,6 @@ internal sealed partial class LinkHost : IDisposable
                     return new(true);
                 case "enableDiscoveredWorkspace":
                 {
-                    if (workspaceAccess.Pending.Count >= 100) return new(false, "等待启动的工作区已达到上限。");
                     var workspaceDirectory = request.Args?["directory"]?.GetValue<string>() ?? "";
                     var discoveredEngine = request.Args?["engine"]?.GetValue<string>() ?? "";
                     var key = managed.IncludeWorkspace(discoveredEngine, workspaceDirectory);
@@ -1345,6 +1356,8 @@ internal sealed partial class LinkHost : IDisposable
                     var restricted = phoneGroups.Restricted;
                     var scopes = LaunchScopes.FromCatalog(inviteCap?["localSource"]).Where(scope =>
                         selected.Contains(scope) && !restricted.Contains(scope.ProjectId)).ToArray();
+                    if (scopes.Length > LaunchScopes.MaxPerGrant)
+                        return new(false, "单台手机的工作区授权过多，请减少选择后重试。");
                     var actions = new List<string> { "OBSERVE", "CONTROL", "INTERACT", "APPROVE" };
                     if (scopes.Length > 0)
                     {

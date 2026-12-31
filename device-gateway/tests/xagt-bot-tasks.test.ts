@@ -170,7 +170,7 @@ it('keeps two Bot tasks separate, delegates to the selected Claude round, and ga
         children.push(body);
         const taskId = 'native-execution-' + (++nextNativeId);
         const sid = body.adoptSessionId ?? 'new-native-session';
-        facts.set(taskId, { ...fact(backend, body.engineId!, taskId, sid), cwd: backend === 'pi-store' ? body.cwd + '/' + (wrongDirectory ? 'native-other' : taskId) : body.cwd, accessMode: body.accessMode });
+        facts.set(taskId, { ...fact(backend, body.engineId!, taskId, sid), cwd: backend === 'pi-store' ? join(body.cwd!, wrongDirectory ? 'native-other' : taskId) : body.cwd, accessMode: body.accessMode });
         const receipt = { taskId, operation: 'LAUNCH', requestKey, result: { round: {
           nativeSessionId: sid, nativeTurnId: 'turn-new', executionState: 'SUCCEEDED', summary: '试玩完成',
         } } };

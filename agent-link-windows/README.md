@@ -123,6 +123,14 @@ foreach ($case in 'absent','empty','whitespace','explicit','contract-relay-lines
 
 The contract cases cover the connector's `pac-relay/1` route and approval lines, the invite relay-injection guard (host/store/certificate match), availability-filtered launch scopes, and retrying interrupted member logout cleanup.
 
+Use `contract-large-workspaces` to check catalog replies, phone-specific launch grants and the unchanged request frame limit. For an end-to-end check, use an isolated, direct-only Windows preview payload with the pooled bridge. Run on a Windows test account where Link has initialized the unmanaged CLI skip markers and there are no managed approval hooks. The Host can maintain user-level hooks outside its state directory, so the check stops if this setup is missing.
+
+```powershell
+dotnet run -c Release --project agent-link-windows/tests/AgentLink.Contracts.Smoke -- worker-payload <payload-directory> 1000
+```
+
+The test uses temporary projects, a synthetic transcript and a disabled phone listener. One workspace belongs to a revoked phone. It checks the named pipe, directory and storage identities, reader wake and exit, restart, and update shutdown receipt. No real model or member login is required.
+
 The versioned payload contract runs separately with `dotnet run --project agent-link-windows/tests/AgentLink.Payload.Smoke`. It exercises archive and manifest verification, busy deferral, version selection after the health callback, and recovery after termination of the selecting process.
 
 The Host exposes `prepare-update` on its local owner pipe. The launcher must hold `LinkUpdateTransition.Acquire(operationId)` throughout the transaction. The Host keeps file operations and connector changes out of the shutdown window and confirms the same operation and gateway boot after the gateway reserves its Workers. The reply identifies the stopping processes. The launcher must also wait for the Host to exit and match the completed `update-stopped.json` receipt before copying state.

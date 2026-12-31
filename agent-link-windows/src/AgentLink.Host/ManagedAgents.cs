@@ -65,10 +65,13 @@ internal sealed class ManagedAgents : IDisposable
 
     private OwnedProcess? pool;
     private readonly SemaphoreSlim poolPipe = new(1,1);
+    private sealed record PoolCommand(string Key, object? Add, string? Lease);
+    private sealed record Launch(Entry Entry, Child Child, AcpCandidate? Acp, ProcessStartInfo Info,
+        int Port, PoolCommand? Command);
 
     // One job owns the pool and all its descendants. The host sends each
     // route's original allowlisted environment over an inherited pipe.
-    private async Task<(OwnedProcess Process, int Port)> PoolAsync(string key, object? add, string? lease)
+    private async Task<(OwnedProcess Process, Dictionary<string, int> Ports)> PoolAsync(IEnumerable<PoolCommand> commands)
     {
         await poolPipe.WaitAsync();
         try
@@ -93,20 +96,29 @@ internal sealed class ManagedAgents : IDisposable
                 pool = process;
                 _ = process.Process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             }
-            var id = Guid.NewGuid().ToString("N");
             var pipe = pool.Process;
+            var pending = new Dictionary<string, string>();
+            var ports = new Dictionary<string, int>();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            await pipe.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new {id,key,add,lease}).AsMemory(),timeout.Token);
+            // Each line is still a standalone request for older, sequential
+            // supervisors. Newer ones may reply in any order.
+            foreach (var (key, add, lease) in commands)
+            {
+                var id = Guid.NewGuid().ToString("N");
+                pending.Add(id, key);
+                var line = JsonSerializer.Serialize(new { id, key, add, lease });
+                await pipe.StandardInput.WriteLineAsync(line.AsMemory(), timeout.Token);
+            }
             await pipe.StandardInput.FlushAsync(timeout.Token);
-            while (true)
+            while (pending.Count > 0)
             {
                 var line = await pipe.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new IOException("执行服务已退出");
                 var result = JsonNode.Parse(line);
-                if ((string?)result?["id"] != id) continue;
-                if ((bool?)result?["ok"] != true || result?["port"]?.GetValue<int>() is not int port ||
-                    port is < 1 or > 65535) throw new IOException("执行服务忙，稍后重试");
-                return (pool, port);
+                if ((string?)result?["id"] is not string id || !pending.Remove(id, out var key)) continue;
+                if ((bool?)result?["ok"] == true && result?["port"]?.GetValue<int>() is int port &&
+                    port is >= 1 and <= 65535) ports.Add(key, port);
             }
+            return (pool, ports);
         }
         catch (OperationCanceledException error) { throw new IOException("执行服务启动超时",error); }
         finally { poolPipe.Release(); }
@@ -583,8 +595,11 @@ internal sealed class ManagedAgents : IDisposable
             try { await StopChildAsync(key, child, unregister: true); }
             catch (IOException) when (child.Pooled) { /* Busy. Retry without delaying other workspaces. */ }
         }
+        var pooled = File.Exists(Path.Combine(Path.GetDirectoryName(bridge)!, "adapters", "pool-stdio.mjs"));
+        var launches = new List<Launch>(3);
         foreach (var entry in enabled.Concat(dynamicEntries))
         {
+            cancellation.ThrowIfCancellationRequested();
             var child = children.GetValueOrDefault(entry.Key) ?? (children[entry.Key] = new Child());
             if (child.Process is { Process.HasExited: false })
             {
@@ -599,15 +614,29 @@ internal sealed class ManagedAgents : IDisposable
             }
             if (DateTimeOffset.UtcNow < child.NextSpawn) continue;
             if (child.Process is { } stale) { if (!child.Pooled) stale.Dispose(); child.Process = null; }
-            try { await SpawnAsync(entry, child, cancellation); }
-            catch (Exception error) when (error is IOException or Win32Exception or InvalidOperationException
-                or HttpRequestException or TimeoutException or JsonException
-                || error is OperationCanceledException && !cancellation.IsCancellationRequested)
+            try { launches.Add(PrepareLaunch(entry, child, pooled)); }
+            catch (Exception error) when (LaunchError(error, cancellation))
             {
-                child.Detail = "启动失败：" + error.Message;
-                child.NextSpawn = DateTimeOffset.UtcNow + RespawnCooldown;
+                Failed(child, error);
+                continue;
+            }
+            if (!pooled || launches.Count == 3)
+            {
+                await StartBatchAsync(launches, cancellation);
+                launches.Clear();
             }
         }
+        if (launches.Count > 0) await StartBatchAsync(launches, cancellation);
+    }
+
+    private static bool LaunchError(Exception error, CancellationToken cancellation) =>
+        error is IOException or Win32Exception or InvalidOperationException or HttpRequestException or
+            TimeoutException or JsonException || error is OperationCanceledException && !cancellation.IsCancellationRequested;
+
+    private static void Failed(Child child, Exception error)
+    {
+        child.Detail = "启动失败：" + error.Message;
+        child.NextSpawn = DateTimeOffset.UtcNow + RespawnCooldown;
     }
 
     /// Bridge-declared discovery (worker-adapter/1 §detect): `cli-bridge.mjs
@@ -738,7 +767,7 @@ internal sealed class ManagedAgents : IDisposable
         }
     }
 
-    private async Task SpawnAsync(Entry entry, Child child, CancellationToken cancellation)
+    private Launch PrepareLaunch(Entry entry, Child child, bool pooled)
     {
         if (!File.Exists(nodeExe)) throw new IOException("安装缺少 gateway-node.exe");
         if (!File.Exists(bridge)) throw new IOException("安装缺少 cli-bridge 组件");
@@ -748,7 +777,6 @@ internal sealed class ManagedAgents : IDisposable
             if (!AcpAvailable(entry.Engine) || !TryGetAcpCandidate(entry.Engine, out acp))
                 throw new IOException("ACP Agent 未安装或检测失败，请重新扫描。");
         }
-        var pooled = File.Exists(Path.Combine(Path.GetDirectoryName(bridge)!, "adapters", "pool-stdio.mjs"));
         var port = pooled ? 0 : FreePort();
         child.Token = Convert.ToHexStringLower(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
@@ -829,23 +857,51 @@ internal sealed class ManagedAgents : IDisposable
         var model = entry.Model
             ?? (child.CcRoute is { Proxied: true } ? child.CcRoute.Models?.FirstOrDefault() : null);
         if (model is { }) { launch.ArgumentList.Add("--model"); launch.ArgumentList.Add(model); }
-        OwnedProcess owned;
-        if (pooled)
+        var command = !pooled ? null : new PoolCommand(entry.Key, new {
+            args = launch.ArgumentList.Skip(1).ToArray(), state = Path.Combine(stateRoot,entry.Key),
+            cwd = launch.WorkingDirectory, env = launch.Environment.Where(pair => pair.Value != null)
+                .ToDictionary(pair => pair.Key,pair => pair.Value),
+            engine = entry.Engine, project = entry.Project, fingerprint = acp?.ProviderFingerprint
+        }, null);
+        return new(entry, child, acp, launch, port, command);
+    }
+
+    private async Task StartBatchAsync(List<Launch> launches, CancellationToken cancellation)
+    {
+        OwnedProcess? supervisor = null;
+        Dictionary<string, int>? ports = null;
+        if (launches[0].Command != null)
         {
-            (owned,port) = await PoolAsync(entry.Key, new {
-                args = launch.ArgumentList.Skip(1).ToArray(), state = Path.Combine(stateRoot,entry.Key),
-                cwd = launch.WorkingDirectory, env = launch.Environment.Where(pair => pair.Value != null)
-                    .ToDictionary(pair => pair.Key,pair => pair.Value),
-                engine = entry.Engine, project = entry.Project, fingerprint = acp?.ProviderFingerprint
-            }, null);
+            try { (supervisor, ports) = await PoolAsync(launches.Select(row => row.Command!)); }
+            catch (Exception error) when (LaunchError(error, cancellation))
+            {
+                foreach (var row in launches) Failed(row.Child, error);
+                return;
+            }
         }
-        else
+        foreach (var row in launches)
         {
-            owned = new OwnedProcess(launch, signalStart:false);
+            try
+            {
+                var port = row.Port;
+                if (ports != null && !ports.TryGetValue(row.Entry.Key, out port))
+                    throw new IOException("执行服务忙，稍后重试");
+                await ConnectAsync(row, supervisor, port, cancellation);
+            }
+            catch (Exception error) when (LaunchError(error, cancellation)) { Failed(row.Child, error); }
+        }
+    }
+
+    private async Task ConnectAsync(Launch row, OwnedProcess? supervisor, int port, CancellationToken cancellation)
+    {
+        var (entry, child, acp, launch, _, _) = row;
+        var owned = supervisor ?? new OwnedProcess(launch, signalStart:false);
+        if (supervisor == null)
+        {
             _ = owned.Process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             _ = owned.Process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         }
-        child.Pooled = pooled;
+        child.Pooled = supervisor != null;
         child.Lease = null;
         child.Process = owned;
         child.Port = port;
@@ -896,7 +952,10 @@ internal sealed class ManagedAgents : IDisposable
     private async Task StopChildAsync(string key, Child child, bool unregister)
     {
         if (child.Pooled && child.Process is { Process.HasExited: false })
-            await PoolAsync(key,null,child.Lease);
+        {
+            var (_, ports) = await PoolAsync([new(key, null, child.Lease)]);
+            if (!ports.ContainsKey(key)) throw new IOException("执行服务忙，稍后重试");
+        }
         children.Remove(key);
         if (unregister && child.Registered)
         {
