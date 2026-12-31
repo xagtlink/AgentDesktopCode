@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync,symlinkSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync,symlinkSync,utimesSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {approved,browse,rootsFor} from '../src/phone-directories.js';
@@ -85,6 +85,18 @@ describe('per-phone directory delegation',()=>{
     await expect(browse('phone',{cursor:first.nextCursor,query:'unit-'})).rejects.toThrow();
     writeFileSync(policy,JSON.stringify({phone:[{...rootsFor('phone')[0],create:false}]}));
     await expect(browse('phone',{cursor:second.nextCursor,query:'unit-'})).rejects.toThrow();
+  });
+  it('refreshes after mkdir and expires partial listings even when the directory timestamp is unchanged',async()=>{
+    for(let i=0;i<101;i++) mkdirSync(join(path,'unit-'+i));
+    const stamp=new Date('2026-01-01T00:00:00Z');
+    utimesSync(path,stamp,stamp);
+    const first=await browse('phone',{query:'unit-'});
+    expect(first.nextCursor).toBeTruthy();
+    const name='unit-000-new';
+    await browse('phone',{operation:'mkdir',path,name});
+    utimesSync(path,stamp,stamp);
+    expect((await browse('phone',{query:name})).items).toEqual([{path:join(path,name),engines:['codex']}]);
+    await expect(browse('phone',{query:'unit-',cursor:first.nextCursor})).rejects.toThrow();
   });
   it('checks live delegated Mac and Windows grants before Link can resync',()=>{
     const file=process.env.DEVICE_GATEWAY_PHONE_GROUPS!;

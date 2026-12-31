@@ -205,7 +205,7 @@ it.skipIf(!windows)('returns the phone decision through the Windows hook and kee
 }, 30000);
 
 it.skipIf(!windows)('probes Codex hook trust through a .cmd binary with normalized Windows paths', () => {
-  const home = mkdtempSync(join(tmpdir(), 'link-hook-status-'));
+  const home = mkdtempSync(join(tmpdir(), 'link-hook-status-中文-'));
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const codexDir = join(home, '.codex');
   mkdirSync(codexDir);
@@ -239,11 +239,12 @@ it.skipIf(!windows)('probes Codex hook trust through a .cmd binary with normaliz
     '});',
   ].join('\n'));
   const shim = join(home, 'codex.cmd');
-  writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fake}" %*\r\n`);
+  // Keep the batch source ASCII. cmd.exe decodes literal paths using its active code page.
+  writeFileSync(shim, '@echo off\r\n"%TEST_CODEX_NODE%" "%~dp0fake-codex.cjs" %*\r\n');
   const check = (mode: string) => {
     writeFileSync(join(codexDir, 'status'), mode);
     return spawnSync(process.execPath, [join(scripts, 'codex-status.mjs'), shim], {
-      env: cleanEnv(home), encoding: 'utf8', timeout: 15000,
+      env: cleanEnv(home, { TEST_CODEX_NODE: process.execPath }), encoding: 'utf8', timeout: 15000,
     }).stdout.trim();
   };
   expect(check('trusted')).toBe('trusted');

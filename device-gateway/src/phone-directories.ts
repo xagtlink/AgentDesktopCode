@@ -73,21 +73,25 @@ export function approved(device:string,request:Record<string,unknown>) {
 }
 
 const cache=new Map<string,{at:number,mtime:number,children:string[]}>();
+let creationRevision=0;
 async function children(path:string) {
   const mtime=statSync(path).mtimeMs;
   const entry=cache.get(path);
   if(entry && entry.mtime===mtime && Date.now()-entry.at<30000) return entry.children;
+  const revision=creationRevision;
   const names:string[]=[];
   for await(const item of await opendir(path)) {
     if(item.isDirectory() && !item.isSymbolicLink() && safeSegment(item.name)) names.push(item.name);
     if(names.length>=4096) break;
   }
   names.sort();
+  // A concurrent mkdir may have invalidated this in-flight directory scan.
+  if(revision!==creationRevision) return names;
   if(cache.size>=512) cache.delete(cache.keys().next().value!);
   cache.set(path,{at:Date.now(),mtime,children:names});
   return names;
 }
-type Node = {path:string,root:Root,depth:number,index:number,mtime?:number};
+type Node = {path:string,root:Root,depth:number,index:number,mtime?:number,names?:string[]};
 const pages = new Map<string,{signature:string,expires:number,queue:Node[]}>();
 export const policyVersion=(roots:Root[])=>createHash('sha256').update(JSON.stringify(roots)).digest('hex');
 const running=new Set<string>();
@@ -105,6 +109,9 @@ export async function browse(device:string,body:Record<string,unknown>) {
     const path=join(base,name);
     if(!under(root,path)) return deny();
     try { await mkdir(path,{mode:0o700}); } catch { return fail('DIRECTORY_UNAVAILABLE',409); }
+    // Windows can report the same parent mtime across successive creations.
+    creationRevision++;
+    cache.delete(base);
     resolveRoot(roots,path);
     return {created:path,engines:root.engines};
   }
@@ -128,7 +135,12 @@ export async function browse(device:string,body:Record<string,unknown>) {
       try { mtime=statSync(node.path).mtimeMs; names=await children(node.path); }
       catch { queue.shift(); continue; }
       if(node.mtime!==undefined && node.mtime!==mtime) return fail('DIRECTORY_PAGE_EXPIRED',409);
+      // Only a partially scanned directory carries a position into a sorted list.
+      const previous=node.names;
+      if(previous && previous!==names && (previous.length!==names.length || previous.some((name,i)=>names[i]!==name)))
+        return fail('DIRECTORY_PAGE_EXPIRED',409);
       node.mtime=mtime;
+      node.names=names;
       if(names.length>=4096) limited=true;
       while(node.index<names.length) {
         if(--remaining<0 || Date.now()>deadline || items.length>=100) break outer;
