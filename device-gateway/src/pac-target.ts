@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import * as https from 'node:https';
 import { isRecord } from './protocol.js';
+import { bridgeFiles } from './file-socket.js';
 
 export const PAC_SCHEMA = 'pac-relay/1';
 export const PAC_OPERATIONS = new Set(['pac.read', 'pac.write']);
@@ -43,6 +44,7 @@ export interface TargetResult {
 /** Duck-typed connector target — the interface relay-connector consumes;
  *  future targets (worker-local /local/v1 ops) implement the same shape. */
 export interface ConnectorTarget {
+  files?(node: string, ticket: string, done: () => void): () => void;
   readonly OPERATIONS: ReadonlySet<string>;
   readonly chunkSize: number;
   readonly chunkDelayMs: number;
@@ -125,6 +127,10 @@ export class PacTarget implements ConnectorTarget {
     // would fail closed. maxCachedSessions:0 forces a full handshake.
     this.agent = new https.Agent({ maxCachedSessions: 0 });
     this.open = opts.opener ?? ((method, path, headers, payload) => this.http(method, path, headers, payload));
+  }
+
+  files(node: string, ticket: string, done: () => void) {
+    return bridgeFiles(node, ticket, this.origin, this.certificatePem, this.pin, done);
   }
 
   manifest(serviceId: string): Record<string, string[]> {

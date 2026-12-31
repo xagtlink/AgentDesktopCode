@@ -27,11 +27,12 @@ export const DIRECTIONS = ['PHONE_TO_PC', 'PC_TO_PHONE'] as const;
 export const RECEIVE_STATUS = ['RECEIVED', 'DUPLICATE', 'REJECTED'] as const;
 export const FRAME_TYPES = [
   'AUTH', 'AUTH_OK', 'OPEN', 'DATA', 'WINDOW', 'ACK', 'RESULT',
-  'END', 'ERROR', 'CLOSE', 'PING', 'PONG',
+  'END', 'ERROR', 'CLOSE', 'PING', 'PONG', 'FILE_BIND',
 ] as const;
 
 const REQUIRED: Record<string, readonly string[]> = {
   AUTH: ['ticket'],
+  FILE_BIND: ['ticket'],
   AUTH_OK: ['sessionId', 'assignmentId', 'routeEpoch', 'expiresAt'],
   OPEN: ['streamId', 'serviceId', 'operation', 'requestKey'],
   DATA: ['streamId', 'direction', 'sequence', 'offset', 'bodyLength', 'bytes'],

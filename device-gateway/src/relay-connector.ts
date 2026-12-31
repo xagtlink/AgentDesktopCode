@@ -208,6 +208,7 @@ export class PacConnector {
   readonly errors: RelayFrame[] = [];
   authOk?: RelayFrame;
   private readonly streams = new Map<string, ConnectorStream>();
+  private readonly files = new Set<() => void>();
   private readonly executions = new Set<Promise<void>>();
   private ws?: RelaySocket;
   private inbound = false;
@@ -269,7 +270,7 @@ export class PacConnector {
       const ws = this.ws;
       ws.send(protocol.encode({
         type: 'AUTH', ticket: this.cfg.ticket,
-        metadata: { servicesManifest: manifest },
+        metadata: { servicesManifest: manifest, ...(this.cfg.target.files ? {fileProtocol: 'xagt-file-1'} : {}) },
       }));
       const raw = await Promise.race([
         ws.next(),
@@ -287,6 +288,7 @@ export class PacConnector {
       await this.loop(ws);
     } finally {
       this.watchdogStop.stopped = true;
+      for (const close of this.files) close();
       // Release anything parked on stream credit so executions unwind
       // instead of hanging the session teardown.
       for (const st of this.streams.values()) {
@@ -327,7 +329,13 @@ export class PacConnector {
         this.markInbound();
         const frame = protocol.validateFrame(protocol.decode(raw));
         const kind = frame.type;
-        if (kind === 'OPEN') {
+        if (kind === 'FILE_BIND') {
+          if (this.cfg.target.files && typeof frame.ticket === 'string' &&
+              /^[A-Za-z0-9_-]{43}$/.test(frame.ticket) && this.files.size < 16) {
+            const close = this.cfg.target.files(this.cfg.nodeUrl, frame.ticket, () => this.files.delete(close));
+            this.files.add(close);
+          }
+        } else if (kind === 'OPEN') {
           await this.onOpen(ws, frame);
         } else if (kind === 'DATA') {
           await this.onData(ws, frame);
