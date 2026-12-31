@@ -71,7 +71,7 @@ export function requiresCommercialAccess(req: Pick<HttpRequest,'method'|'path'|'
     }
     // Local voice history uses the same scoped grant as a local attachment.
     if (req.method === 'POST' && !req.rawQuery &&
-        new RegExp(`^/personal/v1/local-tasks/${id}/voice-notes/[a-f0-9]{32}/(?:[0-9]|delete)$`).test(req.path)) return false;
+        new RegExp(`^/personal/v1/local-tasks/${id}/voice-notes/[a-f0-9]{32}/(?:[0-9]|1[0-4]|delete)$`).test(req.path)) return false;
     // Task-bound material uploads ride the free lane like task messages —
     // PUT chunks and DELETE remove are the same upload session's verbs.
     if (['POST', 'PUT', 'DELETE'].includes(req.method)

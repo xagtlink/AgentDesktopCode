@@ -4,7 +4,8 @@ import type { LocalAuthLike, LocalStoreLike, LocalResult } from './local-tasks';
 // A note is private history on this Link, never a task launch. The transcript
 // carries only a random handle, not a bearer URL, audio bytes or a local path.
 const META = 'voice-note-v1', AUDIO = 'voice-audio-v1';
-const CHUNK = 192 * 1024, MAX = 1_920_044;
+// Base64 plus metadata must fit a 256 KiB relay request.
+const CHUNK = 128 * 1024, MAX = 1_920_044;
 interface Note {
   owner: string; member?: string; backend: string; project: string; engine: string;
   size: number; durationMs: number; sha256: string; mediaType: string;
@@ -42,7 +43,7 @@ export async function voiceNote(
 ): Promise<LocalResult> {
   if (!/^[a-f0-9]{32}$/.test(note) || !d.actions?.includes('OBSERVE')) fail('DEVICE_SCOPE_DENIED', 403);
   const writing = method === 'POST', remove = writing && action === 'delete';
-  if (!remove && (!/^[0-9]$/.test(action) || (!writing && method !== 'GET'))) fail('INVALID_REQUEST', 400);
+  if (!remove && (!/^(?:[0-9]|1[0-4])$/.test(action) || (!writing && method !== 'GET'))) fail('INVALID_REQUEST', 400);
   const index = Number(action);
   const b = writing ? exact(body, 'requestKey', ...(remove ? [] :
     ['projectId','engineId','size','durationMs','mediaType','sha256','dataBase64'])) : {};
@@ -75,7 +76,7 @@ export async function voiceNote(
         typeof durationMs !== 'number' || !Number.isInteger(durationMs) || durationMs < 200 || durationMs > 61000 ||
         typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) ||
         (mediaType !== 'audio/wav' && mediaType !== 'audio/mp4') ||
-        typeof dataBase64 !== 'string' || dataBase64.length > CHUNK * 4 / 3) fail('INVALID_AUDIO', 400);
+        typeof dataBase64 !== 'string' || dataBase64.length > 4 * Math.ceil(CHUNK / 3)) fail('INVALID_AUDIO', 400);
     const bytes = Buffer.from(dataBase64, 'base64');
     const offset = index * CHUNK;
     if (offset >= size || bytes.length !== Math.min(size - offset, CHUNK) ||
