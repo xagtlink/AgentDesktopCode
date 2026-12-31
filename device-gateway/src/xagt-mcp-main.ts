@@ -43,6 +43,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SendJournal } from './xagt/send-journal.js';
 
+import { runQuery } from './xagt/query-stdio.js';
+if (process.argv[2] === '--link-query') await runQuery(process.argv[3]!);
+
 const READ_PATH = '/api/xagt/v1/read';
 const INTERACT_PATH = '/api/xagt/v1/interact';
 const DELEGATION_PATH = '/api/xagt/v1/delegations';

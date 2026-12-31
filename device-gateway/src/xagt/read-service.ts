@@ -55,6 +55,9 @@ export interface XagtReadDeps {
   usage?: GatewayUsage;
 }
 
+const dialogue = (item: Json) => ['user','assistant'].includes(String(item.role).toLowerCase())
+  && (!item.kind || ['message','live'].includes(String(item.kind))) && !item.tool;
+
 const PAGE_CAP = 20; // vendor transcript route serves ≤20 messages per call.
 
 const optString = (args: Json, name: string, max: number): string | undefined => {
@@ -797,7 +800,7 @@ export class XagtReadService {
       remaining--;
       emittedTasks++;
     }
-    if (taskOffset + emittedTasks < tasks.length) cursorState.tc = taskOffset + emittedTasks;
+    cursorState.tc = taskOffset + emittedTasks;
     // Vendor sessions page through the source's own cursor — the upstream
     // requires the paged engine alongside its cursor, so `ve` rides along.
     if (remaining > 0) {
@@ -808,7 +811,7 @@ export class XagtReadService {
           ...(query !== undefined ? { q: query } : {}),
           ...(vendorEngine !== undefined ? { engine: vendorEngine } : {}),
           ...(vendorCursor !== undefined ? { cursor: vendorCursor } : {}),
-          limit: Math.min(50, remaining + 1),
+          limit: Math.min(50, remaining),
         },
         storeId, deadline);
       for (const row of page.items.slice(0, remaining)) {
@@ -823,7 +826,7 @@ export class XagtReadService {
       }
     }
     const moreTasks = taskOffset + emittedTasks < tasks.length;
-    const hasNext = moreTasks || cursorState.vc !== undefined;
+    const hasNext = moreTasks || remaining === 0 || cursorState.vc !== undefined;
     const next = hasNext
       ? this.cursor(reader, { kind: 'sessions', for: forKey, q: qHash, ...cursorState })
       : undefined;
@@ -862,6 +865,7 @@ export class XagtReadService {
       source: row.source,
       at: row.at,
       liveHint: row.live === true,
+      ...(row.runState ? {state:row.runState} : {}),
       ...(row.cwd !== undefined ? { cwd: row.cwd } : {}),
       facts: { activity: 'PARTIAL', history: 'SUPPORTED', search: 'SUPPORTED', materials: 'SUPPORTED' },
     };
@@ -1040,7 +1044,8 @@ export class XagtReadService {
     text: string, sourceTruncated: boolean,
   ): { text: string; truncated: boolean; nextContentCursor?: string } {
     const off = typeof marker.off === 'number' ? marker.off : 0;
-    const slice = text.slice(off, off + LIMITS.messageTextMax);
+    let slice = text.slice(off, off + LIMITS.messageTextMax);
+    if (off+slice.length < text.length && /[\uD800-\uDBFF]$/.test(slice)) slice = slice.slice(0,-1);
     const done = off + slice.length >= text.length;
     const truncated = sourceTruncated || !done;
     return {
@@ -1197,7 +1202,11 @@ export class XagtReadService {
     const forKey = bindingKey(binding);
     let before: number | undefined;
     let highWater = typeof opened?.hw === 'number' ? opened.hw : 0;
-    if (around !== undefined) {
+    if (opened?.kind === 'content') {
+      if (typeof opened.idx !== 'number') xfail('CURSOR_EXPIRED');
+      before = opened.idx + 1;
+      limit = 1;
+    } else if (around !== undefined) {
       before = this.parseMessageSeq(around, 'v') + 6;
     } else if (opened !== undefined && opened.kind === 'history' && typeof opened.next === 'number') {
       before = opened.next;
@@ -1207,25 +1216,34 @@ export class XagtReadService {
       // An around read is a fixed ±5 window, matching the managed path.
       connectionId, sessionId, engine, before, around !== undefined ? 11 : limit, storeId, deadline);
     if (items.length === 0 && before !== undefined) xfail('CURSOR_EXPIRED', '会话内容已轮换或游标越界。');
+    const center = around === undefined ? undefined : this.parseMessageSeq(around,'v');
+    if (center !== undefined && !items.some(item => Number(item.id)===center)) xfail('CURSOR_EXPIRED');
     const maxIndex = items.length > 0 ? Number(items.at(-1)!.id) : 0;
     if (highWater === 0) highWater = maxIndex;
     const limitations: string[] = [];
-    const messages = items.map((item) => {
+    const messages: Json[] = [];
+    let bytes = 0;
+    for (const item of [...items].reverse()) {
       const idx = Number(item.id);
-      const messageRef = `v${idx}`;
-      const text = typeof item.text === 'string' ? item.text : '';
-      const truncated = item.truncated === true;
-      if (truncated) limitations.push('SOURCE_TRUNCATES_MESSAGES');
-      // The source caps message text at 4000 chars — no continuation exists.
-      return {
-        messageRef, role: item.role, kind: this.mapMessage(item.role),
-        text: text.slice(0, LIMITS.messageTextMax), truncated,
-        ...(truncated ? { sourceLimit: 4000 } : {}),
+      if (center!==undefined && Math.abs(center-idx)>5) continue;
+      const full = await this.deps.source.expanded(connectionId,sessionId,engine,item,storeId,deadline);
+      const text = typeof full.text === 'string' ? full.text : '';
+      const key = cursorBind('v'+idx+':'+text);
+      if (opened?.kind === 'content' && (opened.idx !== idx || opened.msg !== key)) xfail('CURSOR_EXPIRED');
+      const message = {
+        messageRef:'v'+idx, role:item.role, kind:this.mapMessage(item.role),
+        ...(item.occurredAt ? {occurredAt:item.occurredAt} : {}),
+        ...this.messagePage(reader,forKey,key,opened?.kind==='content' ? opened : {idx},text,full.truncated===true),
       };
-    });
-    const hasOlder = oldestIndex !== null && oldestIndex > 1;
+      bytes += Buffer.byteLength(JSON.stringify(message));
+      if (bytes > LIMITS.mcpResponseMax - 4096 && messages.length && !around) break;
+      if (full.truncated) limitations.push('SOURCE_TRUNCATES_MESSAGES');
+      messages.unshift(message);
+    }
+    const nextBefore = Number(String(messages[0]?.messageRef).slice(1));
+    const hasOlder = opened?.kind !== 'content' && nextBefore > 1;
     const next = hasOlder
-      ? this.cursor(reader, { kind: 'history', for: forKey, hw: highWater, next: oldestIndex })
+      ? this.cursor(reader, { kind: 'history', for: forKey, hw: highWater, next: nextBefore })
       : undefined;
     return this.envelope(
       this.localSource(String(binding.c), sessionRef),
@@ -1273,6 +1291,7 @@ export class XagtReadService {
     let highWater = typeof opened?.hw === 'number' ? opened.hw : 0;
     let exhausted = false;
     let complete = false;
+    let partial = opened?.partial === true;
 
     const pushMatch = (messageRef: string, role: unknown, text: string, occurredAt?: unknown): void => {
       const idx = text.toLowerCase().indexOf(needle);
@@ -1295,7 +1314,7 @@ export class XagtReadService {
       if (binding.k === 'v') {
         const page = await this.deps.source.transcript(
           connectionId,
-          { sessionId: String(binding.s), engine: String(binding.e), ...(before !== undefined ? { before } : {}), limit: PAGE_CAP },
+          { sessionId: String(binding.s), engine: String(binding.e), ...(before !== undefined ? { before } : {}), limit: Math.min(PAGE_CAP, limit - matches.length) },
           storeId, deadline);
         if (page.items.length === 0) {
           if (before !== undefined) xfail('CURSOR_EXPIRED', '会话内容已轮换或游标越界。');
@@ -1305,9 +1324,12 @@ export class XagtReadService {
         // Iterate newest-first inside the page so matches arrive in strict
         // recency order; `before` still anchors on the oldest index.
         for (const item of [...page.items].reverse()) {
-          const text = typeof item.text === 'string' ? item.text : '';
-          scannedBytes += text.length;
-          pushMatch(`v${String(item.id)}`, item.role, text);
+          if (!dialogue(item)) continue;
+          const full = await this.deps.source.expanded(connectionId,String(binding.s),String(binding.e),item,storeId,deadline);
+          const text = typeof full.text === 'string' ? full.text : '';
+          partial ||= full.truncated === true;
+          scannedBytes += Buffer.byteLength(text);
+          pushMatch('v'+String(item.id), item.role, text,item.occurredAt);
         }
         const first = Number(page.items[0]!.id);
         if (highWater === 0) highWater = Number(page.items.at(-1)!.id);
@@ -1319,7 +1341,7 @@ export class XagtReadService {
           before = highWater + 1;
         }
         const page = await this.deps.source.messages(
-          connectionId, String(binding.t), { before: before!, limit: 100 }, storeId, deadline);
+          connectionId, String(binding.t), { before: before!, limit: Math.min(100, limit - matches.length) }, storeId, deadline);
         // An empty continuation page means the window below `before` was
         // truncated/rotated — never report it as a finished scan (A11).
         if (page.items.length === 0) {
@@ -1331,7 +1353,9 @@ export class XagtReadService {
         }
         for (const item of [...page.items].reverse()) {
           const text = typeof item.text === 'string' ? item.text : '';
-          scannedBytes += text.length;
+          if (!dialogue(item)) continue;
+          partial ||= item.textTruncated === true;
+          scannedBytes += Buffer.byteLength(text);
           pushMatch(`m${String(item.sequence)}`, item.role, text, item.occurredAt);
         }
         const first = Number(page.items[0]!.sequence);
@@ -1340,19 +1364,19 @@ export class XagtReadService {
       }
     }
     const next = !complete && before !== undefined && before > 1
-      ? this.cursor(reader, { kind: 'search', for: forKey, q: qHash, hw: highWater, next: before })
+      ? this.cursor(reader, { kind: 'search', for: forKey, q: qHash, hw: highWater, next: before, partial })
       : undefined;
     return this.envelope(
       this.localSource(String(binding.c), sessionRef),
       {
-        level: complete ? 'FULL' : 'PARTIAL', basis: 'TRANSCRIPT',
+        level: complete && !partial ? 'FULL' : 'PARTIAL', basis: 'TRANSCRIPT',
         limitations: [
-          ...(binding.k === 'v' ? ['SOURCE_TRUNCATES_MESSAGES'] : []),
+          ...(partial ? ['SOURCE_TRUNCATES_MESSAGES'] : []),
           ...(exhausted ? ['SCAN_BUDGET_EXHAUSTED'] : []),
         ],
         range: { highWater, scannedBytes, reachedOldest: complete },
       },
-      { matches: matches.slice(0, limit), searchComplete: complete, query },
+      { matches: matches.slice(0, limit), searchComplete: complete && !partial, query },
       next,
     );
   }

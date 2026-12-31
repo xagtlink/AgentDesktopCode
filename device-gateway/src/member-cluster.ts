@@ -142,6 +142,13 @@ export class MemberCluster {
       }
     } catch { /* best effort; reads remain fail-closed */ }
   }
+  queryInstance(): string { return this.identity().instanceId; }
+
+  queryRequest(operation:'route'|'proof'|'ticket', body:Json):Promise<Json> {
+    const path=operation==='ticket'?'/api/daily/v1/member/relay/tickets':route+'/query-'+operation;
+    return this.request(this.identity(),'POST',path,body);
+  }
+
   async directory(): Promise<Json> {
     return this.request(this.identity(), 'GET', route);
   }

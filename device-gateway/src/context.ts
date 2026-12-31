@@ -589,6 +589,7 @@ export interface GatewayContext {
   usage?: GatewayUsage;
   desktopUsage?: () => Promise<unknown>;
   /** Undefined → POST /api/xagt/v1/read and xagt owner routes fail. */
+  linkQuery?: import('./xagt/link-query.js').LinkQuery;
   xagt?: GatewayXagt;
   xagtOfflineOrigin?: OfflineOrigin;
   xagtOfflineTarget?: OfflineTargetService;

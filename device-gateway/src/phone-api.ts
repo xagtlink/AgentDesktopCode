@@ -558,6 +558,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // Fixed xagt read RPC — peer Links reach it here with a reader credential
   // (its own grant domain; a device token never matches). The same path on
   // the loopback owner listener serves the local MCP stdio adapter.
+  if (path === '/personal/v1/link-query' && method === 'POST') {
+    rate(ctx,req);
+    if (!ctx.linkQuery) fail('OPERATION_NOT_ALLOWED',403);
+    return {status:200,body:await ctx.linkQuery.rpc(bearer(req),jsonBody(req),true)};
+  }
   if (path === '/api/xagt/v1/read' && method === 'POST') {
     if (ctx.xagt === undefined) fail('OPERATION_NOT_ALLOWED', 403);
     return ctx.xagt.read(req);
