@@ -226,6 +226,12 @@ class Fixture {
           contextUsage: { usedTokens: 100, windowTokens: 400, privateInfo: 'private' } });
         return;
       }
+      if (params.has('handoffCount')) {
+        send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
+          projectId: params.get('projectId'), handoff: { preview: 'visible', privateInfo: 'hidden',
+            sizeBytes: 2, index: 0, sha256: 'a'.repeat(64), dataBase64: 'YWI=' } });
+        return;
+      }
       if (params.get('display') === 'control') {
         const turnId = params.get('reviewTurn'), ref = params.get('imageRef');
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
@@ -1101,6 +1107,12 @@ describe('LocalTaskAccess session history', () => {
       projection: 'codex-desktop-timeline/1', backendStoreId: STORE, projectId: 'desktop-project',
     });
     expect(fx.gets(worker + '?' + query + '&after=8&wait=2&liveSeq=0')).toHaveLength(1);
+    const handoff = query.replace('display=control', 'handoffCount=50&handoffFiles=1');
+    expect((await read(handoff)).body).toMatchObject({ handoff: { preview: 'visible', dataBase64: 'YWI=' } });
+    const textOnly = (await read(handoff.replace('Files=1', 'Files=0'))).body;
+    expect(textOnly).toMatchObject({ handoff: { preview: 'visible' } });
+    expect(textOnly).not.toHaveProperty('handoff.dataBase64');
+    expect(await codeOf(read(handoff.replace('desktop-project','other')))).toEqual({code:'DEVICE_SCOPE_DENIED',status:403});
     const part = '&textRef=3.' + ref + '&textIndex=0';
     expect((await read(query + part)).body).toMatchObject({textPart: {ref: '3.' + ref}});
     expect(await codeOf(read(query.replace('desktop-project', 'other') + part)))
@@ -1113,6 +1125,9 @@ describe('LocalTaskAccess session history', () => {
       'engine=codex-desktop&display=control',
       query.replace('codex-desktop', 'codex'),
       query.replace('display=control', 'display=workbench'),
+      handoff + '&before=2', handoff + '&handoffIndex=1', handoff + '&handoffRef=' + ref,
+      handoff.replace('Count=50','Count=51'), handoff + '&handoffCount=10',
+      handoff.replace('Files=1','Files=0') + '&handoffRef=' + ref + '&handoffIndex=1',
       query + part + '&before=3', query + part + '&reviewTurn=turn-1', query + part + '&textIndex=1',
       query + '&textIndex=0', query + '&textRef=live.' + ref, query + part.replace('3.', '0.'),
       query + part.replace('Index=0','Index=43'),
