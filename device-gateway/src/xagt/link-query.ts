@@ -248,6 +248,28 @@ export class LinkQuery {
       return { ok: false, error: errorBody(error) };
     }
   }
+  handoffStatus(engine: string): Json {
+    const cfg = this.config();
+    const family = families.find(f => engine === f || engine === f + '-desktop');
+    try {
+      const enabled = cfg.enabled && !!family && !cfg.disabled.includes(family);
+      const files = cfg.filesGrant?.owner === this.cluster.delegationIdentity();
+      const usage = family && cfg.status[family];
+      return { enabled, detected: !!(usage?.connectedAt || usage?.queriedAt), files };
+    } catch { return { enabled:false }; }
+  }
+
+  // Portable locator, not a bearer credential. The source keeps the binding.
+  // Resolution still goes through the normal authenticated Link query path.
+  handoffOrigin(connection: string, store: string, engine: string, session: string): string {
+    this.guard();
+    const ref = issueRef(this.deps.store, 'state', {
+      kind: 'phone-origin', owner: this.cluster.delegationIdentity(),
+      source: { v:1, o:'l', k:'v', c:connection, b:store, e:engine, s:session },
+    });
+    return 'xho.' + Buffer.from(this.cluster.queryInstance()).toString('base64url') + '.' + ref;
+  }
+
   private async dispatch(body: Json): Promise<Json> {
     const owner = this.cluster.delegationIdentity(),
       self = this.cluster.queryInstance();
@@ -287,7 +309,14 @@ export class LinkQuery {
     if (fields.length !== (tool === 'xagt_list_targets' ? 0 : 1)) xfail('INVALID_REQUEST', '请指定一个查询范围。');
     let instance = self;
     const field = fields[0];
-    if (field) {
+    const locator = tool === 'xagt_resolve_origin' && typeof args.handoffRef === 'string'
+      ? /^xho\.([a-zA-Z0-9_-]{1,300})\.(xst-[a-f0-9]{40})$/.exec(args.handoffRef) : null;
+    if (locator) {
+      instance = Buffer.from(locator[1]!, 'base64url').toString();
+      if (!/^[A-Za-z0-9._-]{1,200}$/.test(instance)) xfail('INVALID_REQUEST');
+      args.handoffRef = locator[2];
+      body = {};
+    } else if (field) {
       const binding = resolveRef(this.deps.store, args[field], 'state');
       if (binding.owner !== owner || binding.field !== field || typeof binding.instance !== 'string')
         xfail('SCOPE_DENIED');
@@ -313,7 +342,7 @@ export class LinkQuery {
       if (!isRecord(item)) return;
       for (const [k, v] of Object.entries(item)) {
         if (typeof v === 'string' && (refs.includes(k as (typeof refs)[number]) || k === 'fileRef'))
-          item[k] = ref(k, instance, v);
+          item[k] = k === 'handoffRef' && v.startsWith('xho.') ? v : ref(k, instance, v);
         else if (typeof v === 'object') wrap(v);
       }
     }
@@ -442,7 +471,9 @@ export class LinkQuery {
   private async origins(reader: ReaderGrant, tool: QueryTool, args: Json, single: unknown) {
     if (tool === 'xagt_resolve_origin') {
       const b = resolveRef(this.deps.store, args.handoffRef, 'state');
-      if (b.kind !== 'origin' || b.owner !== reader.readerId || !isRecord(b.source)) xfail('SCOPE_DENIED');
+      const owned = b.kind === 'phone-origin' ? b.owner === this.cluster.delegationIdentity()
+        : b.kind === 'origin' && b.owner === reader.readerId;
+      if (!owned || !isRecord(b.source)) xfail('SCOPE_DENIED');
       return {
         data: {
           engine: b.source.e,
@@ -460,6 +491,9 @@ export class LinkQuery {
         String(single.b),
         Date.now() + 5000,
       );
+      const linked = typeof facts.instruction === 'string' && facts.instruction.startsWith('交接资料已随附。请从 conversation.md')
+        ? /\nLink origin: (xho\.[a-zA-Z0-9_-]{1,300}\.xst-[a-f0-9]{40})\n/.exec(facts.instruction.split('\n\n请只处理本轮用户要求')[0]!) : null;
+      if (linked) origins.push({handoffRef:linked[1]});
       const a = facts.adoption;
       if (isRecord(a) && typeof a.from === 'string' && typeof a.sessionId === 'string') {
         const source = { v: 1, o: 'l', c: single.c, b: single.b, k: 'v', e: a.from, s: a.sessionId };

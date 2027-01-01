@@ -54,7 +54,7 @@ export const queryTools = {
     { computerRef: ref, path: z.string().max(4096).optional(), query: filter, extension: filter, ...time, ...paging },
   ],
   xagt_list_handoff_origins: ['List known handoff origins for a receiving session.', { sessionRef: ref }],
-  xagt_resolve_origin: ['Resolve a known handoff to its source.', { handoffRef: ref }],
+  xagt_resolve_origin: ['Resolve a Link origin (xho.) from a handoff instruction or a recorded handoff to its source sessionRef.', { handoffRef: ref }],
 } as const;
 export type QueryTool = keyof typeof queryTools;
 export type Json = Record<string, unknown>;

@@ -1198,7 +1198,10 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         ...(memberCluster !== undefined ? { cluster: memberCluster } : {}),
         ...(origins === undefined ? {} : { origins }),
     };
-    if (directoryCluster) ctx.linkQuery = new LinkQuery(readDeps, directoryCluster, opts.dataDir, opts.ownerPort);
+    if (directoryCluster) {
+      ctx.linkQuery = new LinkQuery(readDeps, directoryCluster, opts.dataDir, opts.ownerPort);
+      if (localTasks) localTasks.handoffLink = ctx.linkQuery;
+    }
     ctx.xagt = createXagtHandlers({
       readers: xagtReaders,
       peers: xagtPeers,
