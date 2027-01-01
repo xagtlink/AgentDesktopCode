@@ -37,3 +37,24 @@ it('publishes stable agent identities and reads the member directory', async () 
   await expect(cluster.directory()).resolves.toMatchObject({ schemaVersion: 'member-cluster/1' });
   expect(requests[1]).toMatchObject({ url: 'https://member.example/api/daily/v1/member/link/v2/cluster', method: 'GET' });
 });
+
+it('keeps all GUI workspaces in their profile, even above the per-agent target limit', async () => {
+  const targets = Array.from({ length: 37 }, (_, i) => ({
+    sourceKind: 'NATIVE', engineId: 'codex', profileId: 'one', backendId: 'store-' + i, projectId: 'p',
+  }));
+  targets.push({ ...targets[0]! }, { ...targets[0]!, profileId: 'two' });
+  const snapshots: { agentId: string; targets: { backendId: string }[] }[][] = [];
+  const cluster = new MemberCluster(
+    () => ({ origin: 'https://member.example', instanceId: 'gui', memberId: 'm', workspaceId: 'w', bearer: 'test' }),
+    async () => ({ targets }), () => 'Desktop', async (_, init) => {
+      snapshots.push(JSON.parse(String(init?.body)).agents);
+      return Response.json({});
+    }, undefined, 'profile');
+  await cluster.sync();
+  targets.reverse();
+  await cluster.sync();
+  const first = snapshots[0]!;
+  expect(first.map(a => a.targets.length)).toEqual([32, 5, 1]);
+  expect(new Set(first.flatMap(a => a.targets.map(t => t.backendId))).size).toBe(37);
+  for (const agent of first) expect(snapshots[1]).toContainEqual(agent);
+});
