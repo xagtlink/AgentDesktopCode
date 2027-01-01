@@ -14,17 +14,19 @@ import { installation, updatePort } from '../src/xagt/query-install.js';
 it('installs only Link-owned profiles, isolates stdio from other credentials and survives a new owner port', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'query fixture '));
   const token = randomBytes(32).toString('hex');
+  const fileToken = randomBytes(32).toString('hex');
   const calls: Record<string, unknown>[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (data) => chunks.push(data));
     req.on('end', () => {
-      if (req.url !== '/api/xagt/v1/link-query' || req.headers.authorization !== 'Bearer ' + token) {
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const required = body.tool === 'xagt_send_files' ? fileToken : token;
+      if (req.url !== '/api/xagt/v1/link-query' || req.headers.authorization !== 'Bearer ' + required) {
         res.writeHead(401);
         res.end();
         return;
       }
-      const body = JSON.parse(Buffer.concat(chunks).toString());
       calls.push(body);
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ ok: true, result: { data: { computers: [] } } }));
@@ -63,6 +65,26 @@ it('installs only Link-owned profiles, isolates stdio from other credentials and
     expect(reply.isError).toBe(false);
     expect(calls).toContainEqual({ family: 'claude', initialized: true, client: 'fixture-host' });
     expect(calls).toContainEqual({ family: 'claude', tool: 'xagt_list_cluster', args: {} });
+    const upgraded = new Client({ name: 'upgraded', version: '1' });
+    try {
+      installation(
+        dir,
+        (server.address() as { port: number }).port,
+        () => token,
+        join(dir, 'gateway.mjs'),
+        () => fileToken,
+      );
+      await upgraded.connect(new StdioClientTransport(mcp));
+      const all = (await upgraded.listTools()).tools;
+      expect(all).toHaveLength(17);
+      expect(all.find((t) => t.name === 'xagt_send_files')?.annotations?.readOnlyHint).toBe(false);
+      const args = { computerRef: 'remote', items: [{ path: dir, exclude: ['build'] }] };
+      expect((await upgraded.callTool({ name: 'xagt_send_files', arguments: args })).isError).toBe(false);
+      expect(calls).toContainEqual({ family: 'claude', tool: 'xagt_send_files', args });
+      expect(readFileSync(files.guide, 'utf8')).not.toContain(fileToken);
+    } finally {
+      await upgraded.close();
+    }
     writeFileSync(mcp.args[2], '{}');
     expect((await client.callTool({ name: 'xagt_list_cluster', arguments: {} })).isError).toBe(true);
   } finally {

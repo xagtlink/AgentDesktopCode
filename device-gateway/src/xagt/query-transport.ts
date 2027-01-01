@@ -8,7 +8,9 @@ import { decode, encode, validateFrame } from '../relay-protocol.js';
 import { xfail, XagtError } from './common.js';
 
 type Json = Record<string, unknown>;
-const path = '/personal/v1/link-query';
+const endpoint = (body: Json) =>
+  body.protocol === 'link-files/1' ? '/personal/v1/link-files' : '/personal/v1/link-query';
+const operation = (body: Json) => (body.protocol === 'link-files/1' ? 'pac.write' : 'pac.read');
 const digest = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 const MAX = 512 * 1024;
 class ConnectionLost extends Error {}
@@ -24,10 +26,17 @@ function response(status: unknown, value: unknown): Json {
 function direct(agent: Agent, origin: string, pin: string, ticket: string, body: Json): Promise<Json> {
   return new Promise((resolve, reject) => {
     const url = new URL(origin);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash
+    )
       throw new ConnectionLost();
     const data = Buffer.from(JSON.stringify(body));
-    const req = request(new URL(path, url), {
+    const req = request(new URL(endpoint(body), url), {
       agent,
       method: 'POST',
       rejectUnauthorized: false,
@@ -126,7 +135,7 @@ class Lane {
         JSON.stringify({
           schemaVersion: 'pac-relay/1',
           method: 'POST',
-          path,
+          path: endpoint(body),
           key,
           bearer: route.ticket,
           body,
@@ -143,7 +152,7 @@ class Lane {
         type: 'OPEN',
         streamId,
         serviceId: route.serviceId,
-        operation: 'pac.read',
+        operation: operation(body),
         requestKey: key,
         declaredTotalLength: String(bytes.length),
         bodyDigest: digest(bytes),
@@ -222,6 +231,7 @@ export class QueryTransport {
   private readonly agent = new Agent({ keepAlive: true, maxCachedSessions: 0, timeout: 30000, maxFreeSockets: 2 });
   private readonly lanes = new Map<string, Lane>();
   private readonly preferred = new Map<string, string>();
+  private readonly relayUntil = new Map<string, number>();
   constructor(
     private readonly cluster: MemberCluster,
     private readonly socket: RelaySocketFactory = webSocketFactory,
@@ -230,6 +240,7 @@ export class QueryTransport {
     this.agent.destroy();
     for (const lane of this.lanes.values()) lane.close();
     this.preferred.clear();
+    this.relayUntil.clear();
   }
   async call(instanceId: string, body: Json): Promise<Json> {
     const identity = this.cluster.delegationIdentity();
@@ -250,7 +261,29 @@ export class QueryTransport {
     const origins = Array.isArray(route.origins)
       ? route.origins.filter((o): o is string => typeof o === 'string').slice(0, 8)
       : [];
+    const file = operation(body) === 'pac.write';
+    // A lost HTTP response can consume the one-use proof. Keep the content and
+    // transfer id fixed, but obtain a fresh proof before switching routes.
+    const renew = async () => {
+      check();
+      route = await this.cluster.queryRequest('route', args);
+      check();
+      if (
+        route.instanceId !== instanceId ||
+        typeof route.ticket !== 'string' ||
+        !isRecord(route.target) ||
+        route.target.certificateSha256 !== pin
+      )
+        xfail('PEER_TLS_MISMATCH');
+    };
     const prior = this.preferred.get(instanceId);
+    if (
+      file &&
+      (this.relayUntil.get(instanceId) ?? 0) > Date.now() &&
+      Array.isArray(route.routes) &&
+      route.routes.length
+    )
+      origins.length = 0;
     if (prior && origins.includes(prior)) origins.unshift(...origins.splice(origins.indexOf(prior), 1));
     for (const origin of origins) {
       check();
@@ -261,6 +294,7 @@ export class QueryTransport {
         return { ...reply, route: 'direct' };
       } catch (e) {
         if (!(e instanceof ConnectionLost)) throw e;
+        if (file) await renew();
       }
     }
     const routes = Array.isArray(route.routes) ? route.routes.filter(isRecord) : [];
@@ -270,7 +304,7 @@ export class QueryTransport {
       const { assignmentId, nodeId } = candidates.shift()!;
       check();
       if (typeof assignmentId !== 'string') continue;
-      const key = [identity, instanceId, assignmentId, pin].join('/');
+      const key = [identity, instanceId, assignmentId, pin, operation(body)].join('/');
       const lane = this.lanes.get(key);
       let channel = lane && !lane.busy ? lane : undefined;
       let ticket;
@@ -279,7 +313,7 @@ export class QueryTransport {
           .queryRequest('ticket', {
             assignmentId,
             role: 'client',
-            operations: ['pac.read'],
+            operations: [operation(body)],
             idempotencyKey: randomUUID(),
           })
           .catch((error) => {
@@ -311,6 +345,7 @@ export class QueryTransport {
       try {
         const reply = await channel.read(route, body, ticket, assignmentId);
         check();
+        if (file && origins.length) this.relayUntil.set(instanceId, Date.now() + 30000);
         return { ...reply, route: 'relay', nodeId };
       } catch (e) {
         if (!(e instanceof ConnectionLost)) throw e;
@@ -318,10 +353,10 @@ export class QueryTransport {
         // fresh proof, after trying other ready nodes.
         if (lane && channel === lane) candidates.push({ assignmentId, nodeId });
         if (candidates.length === 0) break;
-        route = await this.cluster.queryRequest('route', args);
-        if (!isRecord(route.target) || route.target.certificateSha256 !== pin) xfail('PEER_TLS_MISMATCH');
+        await renew();
       }
     }
+    this.relayUntil.delete(instanceId);
     xfail('SOURCE_OFFLINE', '直连和 Relay 均不可达。', true);
   }
 }

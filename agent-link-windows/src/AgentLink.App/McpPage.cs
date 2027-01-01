@@ -42,6 +42,24 @@ public partial class MainWindow
                 Toggle(null, "跨机查询", "同账号电脑可互查会话和文件名。单项开关控制本机对应入口。", enabled);
                 if (enabled)
                 {
+                    if (state["inbox"]?.GetValue<string>() is { } path)
+                    {
+                        var files = new CheckBox { Content = "启用", IsChecked = state["filesEnabled"]?.GetValue<bool>() == true,
+                            VerticalAlignment = VerticalAlignment.Center };
+                        files.Click += async (_, _) => await Refresh(new JsonObject { ["filesEnabled"] = files.IsChecked == true });
+                        query.Children.Add(SettingsRow("允许同账号电脑收发文件",
+                            "开启后，其他已开启收发的电脑可按路径取走本机文件和目录，也可直接发来文件。两端都要开启。发起端需重新生成接入说明并重启 MCP。",
+                            LibraryGlyph(icon, "LinkLibraryAccent", 19), files));
+                        var controls = new StackPanel { Orientation = Orientation.Horizontal };
+                        controls.Children.Add(Action("选择…", () =>
+                        {
+                            var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择本机收件目录" };
+                            if (picker.ShowDialog(this) == true)
+                                _ = Refresh(new JsonObject { ["inbox"] = picker.FolderName });
+                        }));
+                        controls.Children.Add(Action("恢复默认", () => _ = Refresh(new JsonObject { ["inbox"] = "" })));
+                        query.Children.Add(SettingsRow("收件目录", path, LibraryGlyph(icon, "LinkLibraryAccent", 19), controls));
+                    }
                     foreach (var (id, title) in new[] { ("codex", "Codex"), ("claude", "Claude"), ("grok", "Grok Build") })
                     {
                         var record = state["status"]?[id];
@@ -58,7 +76,7 @@ public partial class MainWindow
             catch (Exception)
             {
                 query.Children.Clear();
-                query.Children.Add(Action("请确认 Link 已登录，点击重试", () => _ = Refresh()));
+                query.Children.Add(Action("请检查收件目录和 Link 登录状态，点击重试", () => _ = Refresh()));
             }
             finally { query.IsEnabled = true; }
         }

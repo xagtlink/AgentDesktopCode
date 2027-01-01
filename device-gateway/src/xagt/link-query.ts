@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { MemberCluster } from '../member-cluster.js';
 import { isRecord } from '../protocol.js';
@@ -10,8 +10,13 @@ import { QueryPage } from './query-page.js';
 import { QueryTransport } from './query-transport.js';
 import { families, queryTools, type Family, type QueryTool, type Json } from './query-tools.js';
 import { installation, updatePort } from './query-install.js';
+import { LinkFiles } from './link-files.js';
+import { isFileTool } from './link-file-tools.js';
+import { allowedPath, defaultInbox } from './link-file-io.js';
 
 interface Settings {
+  inbox?: string;
+  filesGrant?: { owner: string; revision: string };
   enabled: boolean;
   disabled: string[];
   status: Record<string, { client?: string; connectedAt?: string; queriedAt?: string }>;
@@ -59,6 +64,7 @@ export class LinkQuery {
   private readonly page: QueryPage;
   private readonly transport: QueryTransport;
   private readonly reads: XagtReadService;
+  private readonly files: LinkFiles;
   private active = 0;
   private generation = 0;
   constructor(
@@ -71,6 +77,28 @@ export class LinkQuery {
     this.reads = new XagtReadService(deps);
     this.transport = transport ?? new QueryTransport(cluster);
     this.page = new QueryPage(deps);
+    this.files = new LinkFiles(
+      deps.store,
+      cluster,
+      this.transport,
+      directory,
+      () => this.fileConfig().inbox ?? defaultInbox,
+      async (item, reader, check) => {
+        if (item.materialRef) return this.reads.transferMaterial(scopedReader(reader), item.materialRef);
+        const b = resolveRef(deps.store, item.fileRef, 'state');
+        if (
+          b.kind !== 'attachment' ||
+          b.owner !== reader ||
+          !isRecord(b.b) ||
+          b.b.o !== 'l' ||
+          b.b.k !== 'v' ||
+          typeof b.sha256 !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(b.sha256)
+        )
+          xfail('NOT_FOUND');
+        return deps.source.sessionAttachment(b.b, Number(b.ordinal), b.sha256, check);
+      },
+    );
     updatePort(directory, port);
   }
   private config(): Settings {
@@ -82,23 +110,46 @@ export class LinkQuery {
     try {
       return {
         ...cfg,
-        status: this.deps.store.get<Settings['status']>('link-query-status', this.cluster.delegationIdentity()) ?? {},
+        status:
+          this.deps.store.get<Settings['status']>('link-query-status', this.cluster.delegationIdentity()) ?? {},
       };
     } catch {
       return { ...cfg, status: {} };
     }
   }
-  private token(agent: Family) {
+  private fileConfig() {
+    const cfg = this.guard();
+    if (cfg.filesGrant?.owner !== this.cluster.delegationIdentity())
+      xfail('SCOPE_DENIED', '请在两台电脑的 Link 设置中开启同账号文件收发。');
+    return cfg;
+  }
+  private token(agent: Family, files = false) {
+    const purpose = files ? 'link-files:' + this.fileConfig().filesGrant!.revision + ':' : 'query:';
     return createHmac('sha256', this.deps.cursorSecret)
-      .update('query:' + this.cluster.delegationIdentity() + ':' + agent)
+      .update(purpose + this.cluster.delegationIdentity() + ':' + agent)
       .digest('hex');
   }
   settings(change?: Json) {
     const cfg = this.config();
     if (change) {
-      if (change.install === true) return installation(this.directory, this.port, (agent) => this.token(agent));
-      if (typeof change.enabled !== 'boolean') xfail('INVALID_REQUEST');
-      if (change.agent === undefined) cfg.enabled = change.enabled;
+      if (change.install === true) {
+        const allowed = cfg.filesGrant?.owner === this.cluster.delegationIdentity();
+        return installation(
+          this.directory,
+          this.port,
+          (agent) => this.token(agent),
+          undefined,
+          allowed ? (agent) => this.token(agent, true) : undefined,
+        );
+      }
+      if (typeof change.filesEnabled === 'boolean') {
+        if (change.filesEnabled)
+          cfg.filesGrant = { owner: this.cluster.delegationIdentity(), revision: randomUUID() };
+        else delete cfg.filesGrant;
+      } else if (typeof change.inbox === 'string' && change.inbox.length <= 4096) {
+        cfg.inbox = change.inbox ? allowedPath(change.inbox, this.directory) : defaultInbox;
+      } else if (typeof change.enabled !== 'boolean') xfail('INVALID_REQUEST');
+      else if (change.agent === undefined) cfg.enabled = change.enabled;
       else {
         const agent = change.agent as Family;
         if (!families.includes(agent)) xfail('INVALID_REQUEST');
@@ -106,11 +157,19 @@ export class LinkQuery {
         if (!change.enabled) cfg.disabled.push(agent);
       }
       this.generation++;
+      this.files.clear();
       this.page.clear();
       this.transport.clear();
       this.deps.store.put('link-query', 'preferences', { ...cfg, status: {} });
     }
-    return { ...cfg };
+    const { filesGrant, ...info } = cfg;
+    let filesEnabled = false;
+    try {
+      filesEnabled = filesGrant?.owner === this.cluster.delegationIdentity();
+    } catch {
+      /* signed out */
+    }
+    return { ...info, filesEnabled, inbox: cfg.inbox ?? defaultInbox };
   }
   private guard(family?: Family) {
     const cfg = this.config();
@@ -135,11 +194,19 @@ export class LinkQuery {
       this.active--;
     }
   }
-  async rpc(token: string | undefined, body: Json, incoming = false) {
+  async rpc(token: string | undefined, body: Json, incoming = false, files = false) {
     try {
       const reply = await this.bounded(async () => {
         if (incoming) {
-          this.guard();
+          if (files) {
+            this.fileConfig();
+            if (body.protocol !== 'link-files/1') xfail('VERSION_UNSUPPORTED');
+          } else {
+            this.guard();
+            if (body.protocol !== undefined) xfail('INVALID_REQUEST');
+          }
+          const generation = this.generation,
+            owner = this.cluster.delegationIdentity();
           if (!token?.startsWith('link-query-')) xfail('ACCESS_UNAUTHORIZED');
           const proof = await this.cluster.queryRequest('proof', {
             ticket: token,
@@ -147,6 +214,9 @@ export class LinkQuery {
           });
           if (!proof.caller || proof.instanceId !== this.cluster.queryInstance()) xfail('SCOPE_DENIED');
           this.guard();
+          if (generation !== this.generation || owner !== this.cluster.delegationIdentity())
+            xfail('GRANT_EXPIRED');
+          if (files) return { ok: true, result: await this.files.peer(body, String(proof.caller)) };
           return this.execute(body, String(proof.caller));
         }
         const family = body.family as Family;
@@ -154,7 +224,7 @@ export class LinkQuery {
           !families.includes(family) ||
           !token ||
           !/^[a-f0-9]{64}$/.test(token) ||
-          !timingSafeEqual(Buffer.from(token), Buffer.from(this.token(family)))
+          !timingSafeEqual(Buffer.from(token), Buffer.from(this.token(family, isFileTool(body.tool))))
         )
           xfail('ACCESS_UNAUTHORIZED');
         this.guard(family);
@@ -166,7 +236,9 @@ export class LinkQuery {
           return {};
         }
         const identity = this.cluster.delegationIdentity();
-        const value = await this.dispatch(body);
+        const value = isFileTool(body.tool)
+          ? { ok: true, result: await this.files.run(body.tool, body.args, family) }
+          : await this.dispatch(body);
         if (value.ok === true && identity === this.cluster.delegationIdentity())
           this.observe(family, { queriedAt: new Date().toISOString() });
         return value;
@@ -258,7 +330,8 @@ export class LinkQuery {
   private async execute(body: Json, caller: string): Promise<Json> {
     const { tool, args } = parse({
       ...body,
-      args: isRecord(body.args) && toolNeedsComputer(body.tool) ? { ...body.args, computerRef: 'local' } : body.args,
+      args:
+        isRecord(body.args) && toolNeedsComputer(body.tool) ? { ...body.args, computerRef: 'local' } : body.args,
     });
     delete args.computerRef;
     const owner = this.cluster.delegationIdentity();

@@ -93,7 +93,7 @@ export class SourceReader {
     if (result.status !== 200 || !isRecord(result.data)) {
       const code = isRecord(result.data) && typeof result.data.code === 'string'
         ? result.data.code : '';
-      if (code === 'ARTIFACT_CHANGED' || code === 'FILE_CHANGED' || code === 'FILE_NOT_AVAILABLE') {
+      if (code === 'MATERIAL_CHANGED' || code === 'ARTIFACT_CHANGED' || code === 'FILE_CHANGED' || code === 'FILE_NOT_AVAILABLE') {
         xfail('MATERIAL_CHANGED');
       }
       xfail('SOURCE_UNAVAILABLE', `来源返回 ${result.status}。`, true);
@@ -351,6 +351,30 @@ export class SourceReader {
     const data = await this.get(c,'/history/sessions/'+encodeURIComponent(session)+'?'+query,b,deadline);
     if (!isRecord(data.materials) || !Array.isArray(data.materials.items)) xfail('UNSUPPORTED');
     return {items:data.materials.items.filter(isRecord),next:num(data.materials.next)};
+  }
+
+  async sessionAttachment(b: Record<string, unknown>, ordinal: number, sha256: string, check: () => void) {
+    const parts: Buffer[] = [];
+    let size = -1, name = '';
+    for (let index = 0; ; index++) {
+      check();
+      const query = new URLSearchParams({engine:String(b.e),linkQuery:'1',materialOffset:String(ordinal),
+        materialSha256:sha256, materialIndex:String(index)});
+      const data = await this.get(String(b.c), '/history/sessions/'+encodeURIComponent(String(b.s))+'?'+query,
+        String(b.b), Date.now()+10000);
+      const part = data.materials;
+      if (!isRecord(part) || typeof part.dataBase64 !== 'string') xfail('UNSUPPORTED', '请更新来源电脑的会话桥接组件。');
+      if (!index) { size = Number(part.size); name = String(part.name); }
+      const bytes = Buffer.from(part.dataBase64, 'base64');
+      if (!Number.isSafeInteger(size) || size < 0 || size > 20 * 1024 * 1024 ||
+          part.sha256 !== sha256 || part.index !== index || part.name !== name || part.size !== size ||
+          bytes.length !== Math.min(131072, size - index * 131072)) xfail('MATERIAL_CHANGED');
+      parts.push(bytes);
+      if (size <= (index + 1) * 131072) break;
+    }
+    const bytes = Buffer.concat(parts);
+    if (hashBytes(bytes) !== sha256) xfail('MATERIAL_CHANGED');
+    return { bytes, name };
   }
 
   async stagedFiles(connectionId: string, taskId: string, storeId: string | undefined, deadlineMillis: number): Promise<Record<string, unknown>[]> {

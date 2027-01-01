@@ -36,6 +36,7 @@ export function installation(
   port: number,
   token: (agent: Family) => string,
   gateway = process.argv[1]!,
+  fileToken?: (agent: Family) => string,
 ) {
   const root = resolve(dataDir, 'query-mcp');
   const script = join(dirname(resolve(gateway)), 'xagt-collab-mcp.mjs');
@@ -57,13 +58,22 @@ export function installation(
     return path;
   };
   const profile = (agent: Family) => join(root, agent + '.json');
-  const command = (agent: Family) => ({ command: process.execPath, args: [script, '--link-query', profile(agent)] });
+  const command = (agent: Family) => ({
+    command: process.execPath,
+    args: [script, '--link-query', profile(agent)],
+  });
   const spec = (agent: Family) => JSON.stringify({ mcpServers: { 'xagt-link': command(agent) } }, null, 2);
   folder();
-  for (const agent of families) save(profile(agent), JSON.stringify({ port, family: agent, token: token(agent) }));
+  for (const agent of families)
+    save(
+      profile(agent),
+      JSON.stringify({ port, family: agent, token: token(agent), fileToken: fileToken?.(agent) }),
+    );
   const name = 'xagt-link',
     version = '1.0.0',
-    description = 'Read sessions and list files on your own Link computers.';
+    description = fileToken
+      ? 'Query and transfer files between your own Link computers.'
+      : 'Read sessions and list files on your own Link computers.';
   const market = save(
     join(folder('market', '.agents', 'plugins'), 'marketplace.json'),
     JSON.stringify({
@@ -118,6 +128,12 @@ export function installation(
       '',
       '这是本机安装说明，可直接交给本机 AI。只安装你选择的客户端。保留已有配置，不要上传或展示同目录的凭证文件。换账号后在 Link 重新生成。',
       '',
+      ...(fileToken
+        ? [
+            '已开启同账号文件收发。重启 MCP 后可用 xagt_fetch_files 取件，xagt_send_files 发送。用 xagt_transfer_status 查询保存路径。仅按用户明确指定的范围传输。',
+            '',
+          ]
+        : []),
       '## Codex',
       '在桌面版打开 [安装 xagt Link](' +
         codex +

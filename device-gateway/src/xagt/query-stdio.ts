@@ -2,12 +2,13 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { fileTools, isFileTool } from './link-file-tools.js';
 import { queryTools, families, type Json } from './query-tools.js';
 
 // This mode is isolated from the optional send, Bot, and selected-share credentials.
 export async function runQuery(file: string): Promise<never> {
   const server = new McpServer({ name: 'xagt-link', version: '1.0.0' });
-  const call = async (body: Json) => {
+  const profile = () => {
     const info = lstatSync(file);
     if (
       !isAbsolute(file) ||
@@ -16,7 +17,7 @@ export async function runQuery(file: string): Promise<never> {
       (process.platform !== 'win32' && (info.mode & 0o077) !== 0)
     )
       throw new Error('Invalid local profile');
-    const { family, token, port } = JSON.parse(readFileSync(file, 'utf8'));
+    const { family, token, port, fileToken } = JSON.parse(readFileSync(file, 'utf8'));
     if (
       !families.includes(family) ||
       !/^[0-9a-f]{64}$/.test(token) ||
@@ -25,10 +26,21 @@ export async function runQuery(file: string): Promise<never> {
       port > 65535
     )
       throw new Error('Invalid local profile');
+    return {
+      family,
+      token,
+      port,
+      fileToken: typeof fileToken === 'string' && /^[0-9a-f]{64}$/.test(fileToken) ? fileToken : undefined,
+    };
+  };
+  const call = async (body: Json) => {
+    const { family, token, port, fileToken } = profile();
+    const grant = isFileTool(body.tool) ? fileToken : token;
+    if (!grant) throw new Error('File access disabled');
     const response = await fetch('http://127.0.0.1:' + port + '/api/xagt/v1/link-query', {
       method: 'POST',
       redirect: 'error',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + grant },
       body: JSON.stringify({ family, ...body }),
       signal: AbortSignal.timeout(35000),
     });
@@ -38,10 +50,18 @@ export async function runQuery(file: string): Promise<never> {
   server.server.oninitialized = () => {
     void call({ initialized: true, client: server.server.getClientVersion()?.name }).catch(() => {});
   };
-  for (const [tool, [description, inputSchema]] of Object.entries(queryTools)) {
+  const tools = profile().fileToken ? { ...queryTools, ...fileTools } : queryTools;
+  for (const [tool, [description, inputSchema]] of Object.entries(tools)) {
     server.registerTool(
       tool,
-      { description, inputSchema, annotations: { readOnlyHint: true, destructiveHint: false } },
+      {
+        description,
+        inputSchema,
+        annotations: {
+          readOnlyHint: !isFileTool(tool) || tool === 'xagt_list_transfers' || tool === 'xagt_transfer_status',
+          destructiveHint: false,
+        },
+      },
       async (args: Json) => {
         const reply = await call({ tool, args }).catch(() => ({
           ok: false,
