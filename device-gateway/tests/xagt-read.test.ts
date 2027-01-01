@@ -1422,7 +1422,8 @@ import { PacTarget } from '../src/pac-target.js';
 import { provisionTlsMaterial } from '../src/tls.js';
 import type { LocalTransportLike } from '../src/local-tasks.js';
 import { QueryPage } from '../src/xagt/query-page.js';
-import { symlinkSync } from 'node:fs';
+import { realpathSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
+import { unzipSync } from 'fflate';
 
 function queryDeps(w: World) {
   const transport = w.transport as unknown as LocalTransportLike;
@@ -1443,10 +1444,11 @@ describe('Link account query', () => {
       const params = new URLSearchParams(tail.split('?')[1]);
       const from = Number(params.get('cursor') ?? 0);
       if (from && params.get('engine') !== 'pi') throw new Error('missing engine');
-      const items = Array.from({ length: 65 }, (_, i) => ({ id: 'v-' + i, engine: 'pi', title: 'title-' + i })).slice(
-        from,
-        from + 50,
-      );
+      const items = Array.from({ length: 65 }, (_, i) => ({
+        id: 'v-' + i,
+        engine: 'pi',
+        title: 'title-' + i,
+      })).slice(from, from + 50);
       return { status: 200, data: { items, pages: [{ engine: 'pi', ...(from ? {} : { cursor: '50' }) }] } };
     });
     const page = new QueryPage(queryDeps(w));
@@ -1539,7 +1541,7 @@ describe('Link account query', () => {
   });
 
   it('searches names only, ignores sensitive names and never follows a symlink', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'link-query-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'link-query-')));
     try {
       writeFileSync(join(root, 'cost.csv'), 'hello');
       writeFileSync(join(root, 'other.txt'), 'cost');
@@ -1558,8 +1560,8 @@ describe('Link account query', () => {
     }
   });
 
-  it('reads the same hit using pinned TLS, PAC relay frames and recovered direct access, then denies disabled tools', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'link-query-'));
+  it('reads and transfers over pinned TLS and PAC, recovers lost receipts and denies disabled tools', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'link-query-')));
     const tls = provisionTlsMaterial(root, { commonName: '127.0.0.1', days: 1 });
     const cert = tls.fingerprints.certSha256;
     let origins: string[] = [],
@@ -1606,7 +1608,7 @@ describe('Link account query', () => {
             return Response.json({ caller: 'a', instanceId: 'b' });
           if (path.endsWith('/tickets')) {
             tickets++;
-            expect(body.operations).toEqual(['pac.read']);
+            expect(body.operations).toEqual([mode]);
             return Response.json({ ticket: 'ticket', endpoint: 'https://node.invalid' });
           }
           return Response.json({ code: 'SCOPE_DENIED' }, { status: 403 });
@@ -1614,14 +1616,50 @@ describe('Link account query', () => {
       );
     const a = cluster('a'),
       b = cluster('b');
-    const target = new LinkQuery(queryDeps(world(standardRoutes)), b, root, 1);
+    let mode = 'pac.read',
+      drop = '';
+    const attachment = Buffer.alloc(180000, 17);
+    const bDeps = queryDeps(
+        world((tail) => {
+          if (!tail.includes('materialOffset=')) return standardRoutes(tail);
+          const q = new URLSearchParams(tail.split('?')[1]);
+          const item = {
+            name: 'evidence.png',
+            size: attachment.length,
+            sha256: hashBytes(attachment),
+            kind: 'image',
+            state: 'copy',
+          };
+          if (!q.has('materialIndex')) return { status: 200, data: { materials: { items: [item] } } };
+          const index = Number(q.get('materialIndex'));
+          if (q.get('materialSha256') !== item.sha256) return { status: 409, data: { code: 'MATERIAL_CHANGED' } };
+          return {
+            status: 200,
+            data: {
+              materials: {
+                ...item,
+                index,
+                dataBase64: attachment.subarray(index * 131072, (index + 1) * 131072).toString('base64'),
+              },
+            },
+          };
+        }),
+      ),
+      aDeps = queryDeps(world(standardRoutes));
+    const target = new LinkQuery(bDeps, b, join(root, 'b'), 1);
     const server = createServer(tls, (req, res) => {
       const bytes: Buffer[] = [];
       req.on('data', (part) => bytes.push(part));
       req.on('end', async () => {
         const token = req.headers.authorization?.slice(7);
         expect(token).toMatch(/^link-query-/);
-        const reply = await target.rpc(token, JSON.parse(Buffer.concat(bytes).toString()), true);
+        const incoming = JSON.parse(Buffer.concat(bytes).toString());
+        const reply = await target.rpc(token, incoming, true, req.url === '/personal/v1/link-files');
+        if (drop && incoming.op === drop) {
+          drop = '';
+          res.destroy();
+          return;
+        }
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(reply));
       });
@@ -1638,7 +1676,8 @@ describe('Link account query', () => {
     const transport = new QueryTransport(a, async () => {
       const queue: Promise<string>[] = [];
       let key = '',
-        out: Buffer;
+        size = 0,
+        chunks: Buffer[] = [];
       return {
         close() {},
         next: async () => queue.shift(),
@@ -1646,33 +1685,55 @@ describe('Link account query', () => {
           const f = JSON.parse(s);
           const feed = (r: object) => queue.push(Promise.resolve(JSON.stringify(r)));
           if (f.type === 'AUTH')
-            feed({ type: 'AUTH_OK', sessionId: 'sess', assignmentId: 'asg', routeEpoch: '1', expiresAt: 'tomorrow' });
+            feed({
+              type: 'AUTH_OK',
+              sessionId: 'sess',
+              assignmentId: 'asg',
+              routeEpoch: '1',
+              expiresAt: 'tomorrow',
+            });
           if (f.type === 'OPEN') {
-            expect(f.operation).toBe('pac.read');
+            expect(f.operation).toBe(mode);
             key = f.requestKey;
-            feed({ type: 'WINDOW', streamId: f.streamId, allowedReceiveBytes: '65536' });
+            size = Number(f.declaredTotalLength);
+            chunks = [];
+            feed({ type: 'WINDOW', streamId: f.streamId, allowedReceiveBytes: String(size) });
           }
           if (f.type === 'DATA') {
+            chunks.push(Buffer.from(f.bytes, 'base64'));
+            if (Number(f.offset) + Number(f.bodyLength) !== size) return;
+            const received = Buffer.concat(chunks);
+            const op = JSON.parse(received.toString()).body.op;
             queue.push(
-              pac.execute('pac.read', key, Buffer.from(f.bytes, 'base64')).then((result) => {
-                out = result.body;
-                return JSON.stringify({
-                  type: 'DATA',
-                  streamId: f.streamId,
-                  direction: 'PC_TO_PHONE',
-                  sequence: '1',
-                  offset: '0',
-                  bodyLength: String(out.length),
-                  bytes: out.toString('base64'),
-                });
+              pac.execute(mode, key, received).then((result) => {
+                if (drop && op === drop) {
+                  drop = '';
+                  return JSON.stringify({ type: 'CLOSE', code: 'CONNECTION_UNAVAILABLE', retryable: true });
+                }
+                let first = '';
+                for (let offset = 0, seq = 1; offset < result.body.length; offset += 16384, seq++) {
+                  const out = result.body.subarray(offset, offset + 16384);
+                  const frame = {
+                    type: 'DATA',
+                    streamId: f.streamId,
+                    direction: 'PC_TO_PHONE',
+                    sequence: String(seq),
+                    offset: String(offset),
+                    bodyLength: String(out.length),
+                    bytes: out.toString('base64'),
+                  };
+                  if (offset) feed(frame);
+                  else first = JSON.stringify(frame);
+                }
+                feed({ type: 'END', streamId: f.streamId, requestKey: key, status: 'completed' });
+                return first;
               }),
             );
-            feed({ type: 'END', streamId: f.streamId, requestKey: key, status: 'completed' });
           }
         },
       };
     });
-    const local = new LinkQuery(queryDeps(world(standardRoutes)), a, root, 1, transport);
+    const local = new LinkQuery(aDeps, a, join(root, 'a'), 1, transport);
     const token = createHmac('sha256', CURSOR_KEY)
       .update('query:' + a.delegationIdentity() + ':codex')
       .digest('hex');
@@ -1701,6 +1762,133 @@ describe('Link account query', () => {
       expect((await run('xagt_read_history', { sessionRef })).error.code).toBe('PEER_TLS_MISMATCH');
       expect(tickets).toBe(1);
       pin = cert;
+      const base = realpathSync(root);
+      const computerRef = list.result.data.computers[1].computerRef;
+      expect(local.settings()).toMatchObject({ filesEnabled: false });
+      local.settings({ filesEnabled: true });
+      const config = aDeps.store.get<{ filesGrant: { revision: string } }>('link-query', 'preferences')!;
+      const filesToken = createHmac('sha256', CURSOR_KEY)
+        .update('link-files:' + config.filesGrant.revision + ':' + a.delegationIdentity() + ':codex')
+        .digest('hex');
+      const rpc = async (tool: string, args: object) =>
+        (await local.rpc(filesToken, { tool, args, family: 'codex' })) as any;
+      expect((await run('xagt_list_transfers', {})).error.code).toBe('ACCESS_UNAUTHORIZED');
+      expect(
+        (await rpc('xagt_send_files', { computerRef, items: [{ path: base }], inbox: base })).error.code,
+      ).toBe('INVALID_REQUEST');
+      const transfer = async (tool: string, item: object) => {
+        const result = await rpc(tool, { computerRef, items: [item] });
+        const id = result.result.transfers[0].transferId;
+        let status;
+        await vi.waitFor(
+          async () => {
+            status = (await rpc('xagt_transfer_status', { transferId: id })).result;
+            expect(['completed', 'failed', 'cancelled']).toContain(status.state);
+          },
+          { timeout: 5000, interval: 25 },
+        );
+        return status as any;
+      };
+      const path = join(base, '项目'),
+        inbox = join(base, 'inbox');
+      mkdirSync(path);
+      const file = join(path, '成本表.bin'),
+        bytes = Buffer.alloc(600000, 123);
+      writeFileSync(file, bytes);
+      expect((await transfer('xagt_send_files', { path: file })).error.code).toBe('SCOPE_DENIED');
+      target.settings({ filesEnabled: true });
+      target.settings({ inbox });
+      local.settings({ inbox: join(base, 'local-inbox') });
+      const page = await run('xagt_search_files', { computerRef, path, query: '成本' });
+      const fileRef = page.result.data.items[0].fileRef;
+      const fetched = await transfer('xagt_fetch_files', { fileRef });
+      expect(fetched).toMatchObject({
+        state: 'completed',
+        route: 'direct',
+        savedPath: join(base, 'local-inbox', '成本表.bin'),
+      });
+      expect(readFileSync(fetched.savedPath).equals(bytes)).toBe(true);
+      const materials = await run('xagt_list_materials', { sessionRef });
+      const imageRef = materials.result.data.materials[0].fileRef;
+      const image = await transfer('xagt_fetch_files', { fileRef: imageRef });
+      expect(image).toMatchObject({ state: 'completed', sha256: hashBytes(attachment) });
+      expect(readFileSync(image.savedPath).equals(attachment)).toBe(true);
+      writeFileSync(file, 'new');
+      expect((await transfer('xagt_fetch_files', { fileRef })).error.code).toBe('MATERIAL_CHANGED');
+      for (const dir of ['.git', 'node_modules', 'build', 'dist', 'target', 'vendor', '空文件夹'])
+        mkdirSync(join(path, dir));
+      writeFileSync(join(path, '.hidden'), 'ok');
+      writeFileSync(join(path, '.env.local'), 'hidden');
+      writeFileSync(join(path, 'env.properties'), 'hidden');
+      writeFileSync(join(path, '.DS_Store'), 'cache');
+      writeFileSync(join(path, 'settings.ini'), 'api_key=' + randomUUID());
+      if (process.platform !== 'win32') symlinkSync(base, join(path, 'loop'));
+      const sent = await transfer('xagt_send_files', { path });
+      expect(sent).toMatchObject({
+        state: 'completed',
+        directory: true,
+        savedPath: join(inbox, '项目.zip'),
+        filtered: { junk: 1, credentials: 3, excluded: 0 },
+      });
+      const entries = unzipSync(readFileSync(sent.savedPath));
+      expect(Object.keys(entries).sort()).toEqual(
+        [
+          '项目/',
+          '项目/.git/',
+          '项目/.hidden',
+          '项目/node_modules/',
+          '项目/build/',
+          '项目/dist/',
+          '项目/vendor/',
+          '项目/target/',
+          '项目/空文件夹/',
+          '项目/成本表.bin',
+        ].sort(),
+      );
+      expect(Buffer.from(entries['项目/成本表.bin']).toString()).toBe('new');
+      const smaller = await transfer('xagt_send_files', { path, exclude: ['build', 'node_modules'] });
+      expect(smaller).toMatchObject({ savedPath: join(inbox, '项目 (1).zip'), filtered: { excluded: 2 } });
+      expect(Object.keys(unzipSync(readFileSync(smaller.savedPath)))).not.toContain('项目/build/');
+      mode = 'pac.write';
+      writeFileSync(file, bytes);
+      drop = 'append';
+      const relay = await transfer('xagt_send_files', { path: file });
+      expect(relay).toMatchObject({
+        state: 'completed',
+        route: 'relay',
+        nodeId: 'node',
+        savedPath: join(inbox, '成本表.bin'),
+      });
+      expect(drop).toBe('');
+      expect(readFileSync(relay.savedPath).equals(bytes)).toBe(true);
+      origins = [];
+      drop = 'finish';
+      expect(await transfer('xagt_send_files', { path: file })).toMatchObject({
+        state: 'completed',
+        reused: true,
+        savedPath: relay.savedPath,
+      });
+      expect(drop).toBe('');
+      expect(await transfer('xagt_fetch_files', { path: file })).toMatchObject({
+        state: 'completed',
+        route: 'relay',
+        reused: true,
+      });
+      expect(bDeps.store.get<any[]>('link-file-history', b.delegationIdentity())![0].savedPath).toBe(
+        relay.savedPath,
+      );
+      expect(readdirSync(inbox)).toHaveLength(3);
+      const pending = await rpc('xagt_fetch_files', { computerRef, items: [{ path: file }] });
+      const transferId = pending.result.transfers[0].transferId;
+      await rpc('xagt_cancel_transfer', { transferId });
+      await vi.waitFor(async () =>
+        expect((await rpc('xagt_transfer_status', { transferId })).result.state).toBe('cancelled'),
+      );
+      local.settings({ filesEnabled: false });
+      local.settings({ filesEnabled: true });
+      expect((await rpc('xagt_list_transfers', {})).error.code).toBe('ACCESS_UNAUTHORIZED');
+      mode = 'pac.read';
+      origins = [url];
       target.settings({ enabled: false });
       expect((await run('xagt_read_history', { sessionRef })).error.code).toBe('SCOPE_DENIED');
       local.settings({ agent: 'codex', enabled: false });
@@ -1711,5 +1899,5 @@ describe('Link account query', () => {
       server.close();
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 15000);
 });

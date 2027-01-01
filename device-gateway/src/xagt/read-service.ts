@@ -1572,9 +1572,16 @@ export class XagtReadService {
     return { text: out, offset: offsetBytes, ...(nextOffset !== undefined ? { nextOffset } : {}), lineStart, lineEnd };
   }
 
-  /** Fetch + verify the full material bytes for local bindings (≤1 MiB cap). */
+  async transferMaterial(reader: ReaderGrant, ref: string) {
+    const binding = resolveRef(this.deps.store, ref, 'material');
+    if (binding.o !== 'l' || binding.reader !== undefined || !['f','a'].includes(String(binding.k)))
+      xfail('SCOPE_DENIED');
+    return this.materialBytes(reader, binding, String(binding.h), Date.now() + 60000, 20 * 1024 * 1024);
+  }
+
+  /** Fetch + verify the full material bytes for local bindings. */
   private async materialBytes(
-    reader: ReaderGrant, binding: Json, expectedSha256: string, deadline: number,
+    reader: ReaderGrant, binding: Json, expectedSha256: string, deadline: number, max: number = LIMITS.materialFileMax,
   ): Promise<{ bytes: Uint8Array; name: string }> {
     const { connectionId, storeId } = this.localBackend(binding);
     if (reader.sharePolicy && binding.k !== 'x') xfail('SCOPE_DENIED');
@@ -1606,14 +1613,14 @@ export class XagtReadService {
         const sha256 = typeof meta.sha256 === 'string' ? meta.sha256 : '';
         const size = typeof meta.size === 'number' ? meta.size : 0;
         if (sha256 !== expectedSha256 || sha256 !== String(binding.h)) xfail('MATERIAL_CHANGED');
-        if (size > LIMITS.materialFileMax) xfail('CONTENT_TOO_LARGE');
+        if (size > max) xfail('CONTENT_TOO_LARGE', max === LIMITS.materialFileMax ? undefined : '会话文件超过 20 MiB 上限。');
         const bytes = await this.pullChunks(
-          (off) => this.deps.source.stagedChunk(connectionId, taskId, String(binding.f), sha256, off, storeId, deadline), size);
+          (off) => this.deps.source.stagedChunk(connectionId, taskId, String(binding.f), sha256, off, storeId, deadline), size, max);
         if (hashBytes(bytes) !== sha256) xfail('MATERIAL_CHANGED');
         return { bytes, name: typeof meta.name === 'string' ? meta.name : String(binding.f) };
       }
       const artifactId = String(binding.a);
-      // Only AVAILABLE (≤512 KiB whole) or AVAILABLE_CHUNKED (≤1 MiB) — both
+      // Only AVAILABLE or AVAILABLE_CHUNKED under this caller's size limit — both
       // are read-only when the manifest already exists (it must: the ref was
       // issued from a listed manifest row).
       const manifest = await this.deps.source.artifactManifest(connectionId, taskId, storeId, deadline);
@@ -1622,7 +1629,7 @@ export class XagtReadService {
       const sha256 = typeof row.sha256 === 'string' ? row.sha256 : '';
       if (sha256 !== expectedSha256 || sha256 !== String(binding.h)) xfail('MATERIAL_CHANGED');
       const size = Number(row.size ?? 0);
-      if (size > LIMITS.materialFileMax) xfail('CONTENT_TOO_LARGE');
+      if (size > max) xfail('CONTENT_TOO_LARGE', max === LIMITS.materialFileMax ? undefined : '会话文件超过 20 MiB 上限。');
       if (row.status === 'AVAILABLE') {
         const got = await this.deps.source.artifactGet(connectionId, taskId, artifactId, storeId, deadline);
         if (got.sha256 !== sha256) xfail('MATERIAL_CHANGED');
@@ -1630,19 +1637,19 @@ export class XagtReadService {
       }
       if (row.status !== 'AVAILABLE_CHUNKED') xfail('NOT_FOUND');
       const bytes = await this.pullChunks(
-        (off) => this.deps.source.artifactChunk(connectionId, taskId, artifactId, sha256, off, storeId, deadline), size);
+        (off) => this.deps.source.artifactChunk(connectionId, taskId, artifactId, sha256, off, storeId, deadline), size, max);
       if (hashBytes(bytes) !== sha256) xfail('MATERIAL_CHANGED');
       return { bytes, name: typeof row.path === 'string' ? row.path : artifactId };
     }
     xfail('INVALID_REQUEST');
   }
 
-  /** 262144-aligned chunk pull, bounded to ≤1 MiB end-to-end. */
+  /** 262144-aligned chunk pull with a caller-specific limit. */
   private async pullChunks(
     fetcher: (offset: number) => Promise<{ bytes: Uint8Array; sizeBytes: number }>,
-    sizeBytes: number,
+    sizeBytes: number, max: number,
   ): Promise<Uint8Array> {
-    if (sizeBytes <= 0 || sizeBytes > LIMITS.materialFileMax) xfail('CONTENT_TOO_LARGE');
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0 || sizeBytes > max) xfail('CONTENT_TOO_LARGE');
     const parts: Uint8Array[] = [];
     let pulled = 0;
     while (pulled < sizeBytes) {

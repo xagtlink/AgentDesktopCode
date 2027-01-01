@@ -171,11 +171,13 @@ interface RateWindow {
 
 const RATE_WINDOWS = new WeakMap<GatewayContext, Map<string, RateWindow>>();
 
-const rate = (ctx: GatewayContext, req: HttpRequest): void => {
-  let attempts = RATE_WINDOWS.get(ctx);
+const FILE_WINDOWS = new WeakMap<GatewayContext, Map<string, RateWindow>>();
+const rate = (ctx: GatewayContext, req: HttpRequest, files = false): void => {
+  const windows = files ? FILE_WINDOWS : RATE_WINDOWS;
+  let attempts = windows.get(ctx);
   if (!attempts) {
     attempts = new Map();
-    RATE_WINDOWS.set(ctx, attempts);
+    windows.set(ctx, attempts);
   }
   const now = Date.now();
   const peer = req.clientIp;
@@ -184,7 +186,7 @@ const rate = (ctx: GatewayContext, req: HttpRequest): void => {
     window = { start: now, count: 0 };
     attempts.set(peer, window);
   }
-  if (++window.count > 20) fail('RATE_LIMITED', 429);
+  if (++window.count > (files ? 400 : 20)) fail('RATE_LIMITED', 429);
   if (attempts.size > 256) {
     const eldest = attempts.keys().next();
     if (!eldest.done) attempts.delete(eldest.value);
@@ -558,6 +560,11 @@ const route = async (ctx: GatewayContext, req: HttpRequest): Promise<HttpRespons
   // Fixed xagt read RPC — peer Links reach it here with a reader credential
   // (its own grant domain; a device token never matches). The same path on
   // the loopback owner listener serves the local MCP stdio adapter.
+  if (path === '/personal/v1/link-files' && method === 'POST') {
+    rate(ctx,req,true);
+    if (!ctx.linkQuery) fail('OPERATION_NOT_ALLOWED',403);
+    return {status:200,body:await ctx.linkQuery.rpc(bearer(req),jsonBody(req),true,true)};
+  }
   if (path === '/personal/v1/link-query' && method === 'POST') {
     rate(ctx,req);
     if (!ctx.linkQuery) fail('OPERATION_NOT_ALLOWED',403);
