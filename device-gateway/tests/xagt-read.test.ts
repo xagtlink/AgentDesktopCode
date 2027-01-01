@@ -1438,6 +1438,87 @@ function queryDeps(w: World) {
 }
 
 describe('Link account query', () => {
+  it('continues at the next worker even when the previous empty catalog exhausts the budget', async () => {
+    const w = world(standardRoutes);
+    w.transport.rows.push({ ...w.transport.rows[0]!, connectionId: 'conn2' });
+    const deps = queryDeps(w);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const catalog = deps.source.catalog.bind(deps.source);
+      deps.source.catalog = async (id, end) => {
+        if (end <= now) throw new Error('expired');
+        return catalog(id, end);
+      };
+      deps.source.listTasks = async (id) => [];
+      deps.source.listVendorSessions = async (id) => {
+        if (id === 'conn1') now += 3600;
+        return {
+          reportedEngines: [],
+          items:
+            id === 'conn1' ? [] : [{ id: 'late', engine: 'pi', title: 'later', at: '', source: 'fixture' }],
+        };
+      };
+      const service = new QueryPage(deps);
+      const run = (cursor?: unknown) =>
+        service.run({ readerId: 'fixture', grantRevision: 1 }, 'xagt_list_sessions', { cursor }, {});
+      const first = await run();
+      expect(first.coverage).toMatchObject({ limitations: ['CONTINUE_WITH_CURSOR'] });
+      expect(await run(first.nextCursor)).toMatchObject({
+        data: { sessions: [{ title: 'later' }], searchComplete: true },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    'retries a timed-out body at its exact position, bounded for permanent failures (%s)',
+    async (permanent) => {
+      const deps = queryDeps(world(standardRoutes));
+      let now = Date.now(),
+        attempts = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        deps.source.messages = async (_, id) => {
+          if (id === 'task-2' && (++attempts === 1 || permanent)) {
+            now += 9000;
+            throw new Error('expired');
+          }
+          return {
+            items: [{ sequence: 1, role: 'user', text: 'needle' }],
+            firstSequence: 1,
+            latestSequence: 1,
+            hasMore: false,
+          };
+        };
+        deps.source.listVendorSessions = async () => ({ items: [], reportedEngines: [] });
+        const service = new QueryPage(deps);
+        const hits: string[] = [];
+        let cursor: unknown;
+        for (let i = 0; i < 5; i++) {
+          const page = await service.run(
+            { readerId: 'fixture', grantRevision: 1 },
+            'xagt_search_history',
+            { query: 'needle', cursor },
+            {},
+          );
+          hits.push(...(page.data as { matches: { title: string }[] }).matches.map((m) => m.title));
+          cursor = page.nextCursor;
+          if (!cursor) {
+            expect(page.coverage).toMatchObject({ level: permanent ? 'PARTIAL' : 'FULL' });
+            break;
+          }
+        }
+        expect(cursor).toBeUndefined();
+        expect(attempts).toBe(2);
+        expect(hits).toEqual(permanent ? ['task-1'] : ['task-1', 'task-2']);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it('keeps every session across source pages and every hit across changing limits', async () => {
     const w = world((tail) => {
       if (!tail.startsWith('/history?')) return standardRoutes(tail);

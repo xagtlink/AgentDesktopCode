@@ -163,7 +163,10 @@ export class QueryPage {
     }
     const output: Json[] = [];
     data[search ? 'matches' : 'sessions'] = output;
+    // Stop scheduling new work at the page boundary. Allow an in-flight read
+    // to finish within a bounded grace period, below the transport timeout.
     const end = Date.now() + 3500;
+    const deadline = end + 1500;
     const rows = [...this.d.transport.workerLocalRows()].sort((a, b) => a.connectionId.localeCompare(b.connectionId));
     const sources = bindingKey({ ids: rows.map((r) => r.connectionId) });
     if (state.sources && state.sources !== sources) xfail('CURSOR_EXPIRED');
@@ -177,14 +180,31 @@ export class QueryPage {
     let before = number(state.before) || undefined,
       row = number(state.row),
       anchor = text(state.anchor);
-    const save = () => result(seal({ sources, index, phase, offset, token, engine, before, row, anchor }));
+    const position = () => ({ sources, index, phase, offset, token, engine, before, row, anchor });
+    const save = () => result(seal(position()));
+    // Reopen the failed operation on the next page without poisoning coverage.
+    // A slow source must not prevent subsequent workers from being visited.
+    const retry = () => {
+      if (Date.now() < end) return;
+      const progress = position();
+      const key = bindingKey(progress);
+      if (state.retry !== key) return result(seal({ ...progress, retry: key }));
+    };
     let reachable = 0;
     if (!rows.length) xfail('SOURCE_OFFLINE');
-    for (; index < rows.length; index++, phase = offset = 0, token = engine = '') {
+    for (; index < rows.length; index++) {
+      if (index !== number(state.index)) {
+        phase = offset = row = 0;
+        token = engine = anchor = '';
+        before = undefined;
+        if (Date.now() >= end || output.length === limit) return save();
+      }
       const c = rows[index]!.connectionId;
       if (isRecord(target) && target.c !== c) continue;
-      const catalog = await this.d.source.catalog(c, end).catch(() => undefined);
+      const catalog = await this.d.source.catalog(c, deadline).catch(() => undefined);
       if (!catalog) {
+        const resume = retry();
+        if (resume) return resume;
         partial = true;
         continue;
       }
@@ -194,14 +214,23 @@ export class QueryPage {
       reachable++;
       do {
         let sessions: Session[] = [],
-          next = '';
+          next = '',
+          nextEngine = engine;
         if (isRecord(target)) {
           sessions = [{ binding: target, engine: text(target.e), title: '' }];
         } else if (!phase) {
-          const tasks = await this.d.source.listTasks(c, b, end).catch(() => {
+          const tasks = await this.d.source.listTasks(c, b, deadline).catch(() => undefined);
+          if (!tasks) {
+            const resume = retry();
+            if (resume) return resume;
             partial = true;
-            return [];
-          });
+            phase = 1;
+            offset = row = 0;
+            before = undefined;
+            anchor = '';
+            if (Date.now() >= end) return save();
+            continue;
+          }
           sessions = tasks
             .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
             .map((t) => ({
@@ -219,15 +248,17 @@ export class QueryPage {
               c,
               { limit: 50, engine: text(scope.engine) || engine || undefined, cursor: token || undefined },
               b,
-              end,
+              deadline,
             )
             .catch(() => undefined);
           if (!page) {
+            const resume = retry();
+            if (resume) return resume;
             partial = true;
             break;
           }
           next = page.pageCursor ?? '';
-          engine = page.pageEngine ?? engine;
+          if (next) nextEngine = page.pageEngine ?? engine;
           sessions = page.items.map((v) => ({
             binding: { v: 1, o: 'l', c, b, k: 'v', e: v.engine, s: v.id },
             engine: v.engine,
@@ -260,8 +291,10 @@ export class QueryPage {
             continue;
           }
           do {
-            const page = await this.body(s, before, end, reader.readerId).catch(() => undefined);
+            const page = await this.body(s, before, deadline, reader.readerId).catch(() => undefined);
             if (!page) {
+              const resume = retry();
+              if (resume) return resume;
               partial = true;
               break;
             }
@@ -292,6 +325,7 @@ export class QueryPage {
         if (target || (phase && !next)) break;
         phase = 1;
         token = next;
+        engine = nextEngine;
         if (Date.now() >= end) return save();
       } while (true);
     }
