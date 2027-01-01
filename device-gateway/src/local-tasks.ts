@@ -2737,7 +2737,9 @@ export class LocalTaskAccess {
       // workspace confines, phone asks, open abstains. Forwarded verbatim;
       // the worker re-validates at spawn.
       if (body.accessMode !== undefined) {
-        if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open') fail('INVALID_REQUEST', 400);
+        if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open'
+            && !(parsed.engineId === 'grok' && body.accessMode === 'desktop'
+              && (body.sharedSession === true || body.forkHandoff === true))) fail('INVALID_REQUEST', 400);
         parsed.accessMode = body.accessMode;
       }
       // Phone-tools opt-out: false declines the bridge's files-MCP lane
@@ -2844,7 +2846,8 @@ export class LocalTaskAccess {
       const live = await authorizeBotLaunch(this.auth, token, backend, project, engine);
       if (botMcp && (!live.actions?.includes('OBSERVE') || !live.actions.includes('INTERACT')))
         fail('DEVICE_SCOPE_DENIED', 403);
-      if ((parsed.accessMode === 'phone' || parsed.workingRevision !== undefined) && !live.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
+      if ((parsed.accessMode === 'phone' || parsed.workingRevision !== undefined ||
+          (engine === 'grok' && parsed.accessMode === 'open')) && !live.actions?.includes('APPROVE')) fail('DEVICE_SCOPE_DENIED', 403);
       if (typeof parsed.adoptEngine === 'string' && !allowsEngineControl(live, parsed.adoptEngine))
         fail('DEVICE_SCOPE_DENIED', 403);
       return live;
