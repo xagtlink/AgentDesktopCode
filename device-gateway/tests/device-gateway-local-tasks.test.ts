@@ -1899,6 +1899,25 @@ describe('LocalTaskAccess inputs', () => {
     expect(fx.posts('/local/v1/tasks').map(row => (row.body as { accessMode: string }).accessMode)).toEqual(['open', 'phone', 'desktop']);
   });
 
+  it('forwards all three Grok branch modes and requires approval scope for delegation', async () => {
+    const { access, devices } = harness();
+    const device = devices.get('dev1')!;
+    device.launchScopes = ['grok', 'pi'].map(engineId => ({ backendStoreId: STORE, projectId: 'p1', engineId }));
+    fx.launchReply = { status: 200, body: { taskId: 'native-new1', engineId: 'grok' } };
+    const branchSource = { backendStoreId: STORE, engineId: 'pi', sessionId: 'sess-1' };
+    const send = (requestKey: string, accessMode: string, engineId = 'grok') => remote(access, 'POST', `${ROOT}/${STORE}/tasks`,
+      { requestKey, projectId: 'p1', engineId, optionsRevision: 'r1', instruction: 'ask', branchSource, accessMode }, requestKey);
+    expect(await codeOf(send('wrong-branch', 'desktop', 'pi'))).toMatchObject({ status: 400 });
+    for (const mode of ['phone', 'open']) await send('branch-' + mode, mode);
+    device.actions = ['OBSERVE', 'CONTROL', 'INTERACT', 'LAUNCH'];
+    for (const mode of ['phone', 'open']) {
+      expect(await codeOf(send('denied-' + mode, mode))).toEqual({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+    }
+    await send('branch-desktop', 'desktop');
+    expect(fx.posts('/local/v1/branch-tasks').map(row => (row.body as { accessMode: string }).accessMode))
+      .toEqual(['phone', 'open', 'desktop']);
+  });
+
   it('forwards launch-picked access modes and rejects mode changes without approval scope', async () => {
     const path = `${ROOT}/${STORE}/tasks`;
     for (const accessMode of ['workspace', 'phone', 'open']) {
