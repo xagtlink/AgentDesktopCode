@@ -100,13 +100,18 @@ export async function localHandoff(
         0,
       );
     }
-    const dataBase64 = text(part, 'dataBase64');
+    // A full binary page is larger than a protocol text field.
+    const dataBase64 = part.dataBase64;
+    const expected = Math.min(131072, size - offset);
+    if (typeof dataBase64 !== 'string' || dataBase64.length !== 4 * Math.ceil(expected / 3))
+      fail('MATERIAL_UPLOAD_CHANGED', 409);
     const bytes = Buffer.from(dataBase64, 'base64');
     if (
       part.index !== i ||
       part.sha256 !== digest ||
       part.sizeBytes !== size ||
-      bytes.length !== Math.min(131072, size - offset)
+      bytes.length !== expected ||
+      bytes.toString('base64') !== dataBase64
     )
       fail('MATERIAL_UPLOAD_CHANGED', 409);
     hash.update(bytes);
