@@ -1152,7 +1152,12 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
   if (guiMember && member !== undefined) ctx.guiMemberAccess = true;
   if (member && process.platform === 'win32' && windowsCloudOrigin) ctx.windowsMemberAccount = true;
   if (memberRelay !== undefined) ctx.memberRelay = memberRelay;
-  const memberCluster = (member !== undefined || (clusterSession && cloudOrigin)) && !cloudRecoveryOnly
+  const readEnabled = env('DEVICE_GATEWAY_XAGT_READ') !== 'off' && env('DEVICE_GATEWAY_XAGT_READ') !== '0';
+  // A GUI can own cloud dispatch while the enrolled gateway serves read-only queries.
+  // Do not use a recovery session file as the GUI's interactive member identity.
+  const directoryCluster = (cloudRecoveryOnly
+    ? guiMember && member !== undefined && readEnabled
+    : member !== undefined || (clusterSession && cloudOrigin))
     ? new MemberCluster(member !== undefined ? () => member.current() : clusterSession!,
       async () => localTasks
         ? localTasks.linkTargets(await localTasks.ownerCatalog())
@@ -1161,6 +1166,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       fetch,
       cloudOrigin)
     : undefined;
+
+  const memberCluster = cloudRecoveryOnly ? undefined : directoryCluster;
 
   // xagt read-only surface — reader grants + peer records + explicit material
   // entries live in the same store; the cursor key is derived from the store
@@ -1177,7 +1184,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
     ? new OriginGrants(store, xagtReaders, xagtPeers, resolveImported, () => memberCluster.delegationIdentity()) : undefined;
   const xagtInteract = memberCluster === undefined ? undefined
     : new XagtInteractService({ store, readers: xagtReaders, transport, memberCluster });
-  if (env('DEVICE_GATEWAY_XAGT_READ') !== 'off' && env('DEVICE_GATEWAY_XAGT_READ') !== '0') {
+  if (readEnabled) {
     ctx.xagtOrigins = origins;
     const readDeps = {
         store,
@@ -1190,7 +1197,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         ...(memberCluster !== undefined ? { cluster: memberCluster } : {}),
         ...(origins === undefined ? {} : { origins }),
     };
-    if (memberCluster) ctx.linkQuery = new LinkQuery(readDeps,memberCluster,opts.dataDir,opts.ownerPort);
+    if (directoryCluster) ctx.linkQuery = new LinkQuery(readDeps, directoryCluster, opts.dataDir, opts.ownerPort);
     ctx.xagt = createXagtHandlers({
       readers: xagtReaders,
       peers: xagtPeers,
@@ -1264,7 +1271,7 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
       });
     }
   }
-  return { ctx, store, devices, localTasks, inbox, config, cliSupervisor, cloudLaunch, memberCluster,
+  return { ctx, store, devices, localTasks, inbox, config, cliSupervisor, cloudLaunch, memberCluster: directoryCluster,
     memberRelay, hostedModel,
     ...(hostedFiles ? { hostedFiles: { server: hostedFiles.server, port: hostedFilePort } } : {}),
     xagtOfflineOrigin: ctx.xagtOfflineOrigin, xagtOfflineTarget: ctx.xagtOfflineTarget };
