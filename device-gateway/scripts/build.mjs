@@ -1,6 +1,7 @@
 // Standalone ESM bundles. Keep notices with each file so selective installs
 // (e.g. a gateway without the MCP probe) retain the applicable licenses.
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,10 +45,16 @@ async function bundle(entry, target, options = {}) {
   const license = notices(Object.values(result.metafile.outputs)[0].inputs);
   mkdirSync(dirname(file.path), { recursive: true });
   writeFileSync(file.path, file.text + '\n' + license + '\n');
+  execFileSync(process.execPath, ['--check', file.path], { stdio: 'inherit' });
 }
 
+// esbuild cannot rename banner bindings when dependencies import createRequire.
+const requireBanner = {
+  js: 'const require = process.getBuiltinModule("node:module").createRequire(import.meta.url);',
+};
+
 await bundle('gateway-main', 'device-gateway', {
-  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  banner: requireBanner,
 });
 await bundle('xagt-mcp-main', 'xagt-collab-mcp', {
   // Only the Mac packager embeds a default path. Windows resolves it per user.
@@ -56,5 +63,5 @@ await bundle('xagt-mcp-main', 'xagt-collab-mcp', {
     : {},
 });
 await bundle('mcp-probe', 'mcp-probe', {
-  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  banner: requireBanner,
 });
