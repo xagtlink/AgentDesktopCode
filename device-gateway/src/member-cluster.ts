@@ -52,6 +52,7 @@ export class MemberCluster {
     private readonly displayName: () => string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly expectedOrigin?: string,
+    private readonly groupBy: 'profile' | 'backend' = 'backend',
   ) {
     if (typeof session === 'string') this.sessionFile = session;
     else this.provider = session;
@@ -121,14 +122,29 @@ export class MemberCluster {
         const profile = typeof item.profileId === 'string' && identifier(item.profileId) ? item.profileId : item.engineId;
         const engineId = item.engineId;
         const backendId = item.backendId;
-        const agentId = stableId(`${identity.instanceId}:${engineId}:${profile}:${backendId}`);
+        // The GUI query directory has one Worker per workspace. Publishing each
+        // as an Agent overflows the directory even with only a few profiles.
+        // Existing dispatch identities stay scoped to their individual backend.
+        const key = `${identity.instanceId}:${engineId}:${profile}`;
+        const agentId = stableId(this.groupBy === 'profile' ? key : `${key}:${backendId}`);
         const row = grouped.get(agentId) ?? { agentId, reportedName: engineId, engineId, targets: [] };
         if (!row.targets.some(target => target.backendId === backendId && target.projectId === item.projectId)) {
           row.targets.push({ backendId, projectId: item.projectId });
         }
         grouped.set(agentId, row);
       }
-      await this.request(identity, 'PUT', selfRoute, { displayName: this.displayName().slice(0, 80), agents: [...grouped.values()] });
+      // The wire format permits 32 targets per Agent. Keep overflow pages
+      // deterministic even when sleeping Workers register in a different order.
+      const agents = [...grouped.values()].flatMap(row => {
+        if (this.groupBy !== 'profile' || row.targets.length <= 32) return [row];
+        const targets = row.targets.sort((a, b) => String(a.backendId).localeCompare(String(b.backendId))
+          || String(a.projectId).localeCompare(String(b.projectId)));
+        return Array.from({ length: Math.ceil(targets.length / 32) }, (_, i) => ({
+          ...row, agentId: i ? stableId(`${row.agentId}:${i}`) : row.agentId,
+          targets: targets.slice(i * 32, (i + 1) * 32),
+        }));
+      });
+      await this.request(identity, 'PUT', selfRoute, { displayName: this.displayName().slice(0, 80), agents });
       if (this.handoffKey) {
         const { hostRef, read } = this.handoffKey;
         const key = await read();

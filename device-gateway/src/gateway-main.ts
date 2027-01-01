@@ -1164,7 +1164,8 @@ function buildStoredContext(opts: GatewayBootstrapOptions, store: GatewayStore):
         : { targets: [] },
       () => env('DEVICE_GATEWAY_DISPLAY_NAME') ?? hostname(),
       fetch,
-      cloudOrigin)
+      cloudOrigin,
+      guiMember ? 'profile' : 'backend')
     : undefined;
 
   const memberCluster = cloudRecoveryOnly ? undefined : directoryCluster;
