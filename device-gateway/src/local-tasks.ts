@@ -2739,7 +2739,7 @@ export class LocalTaskAccess {
       if (body.accessMode !== undefined) {
         if (body.accessMode !== 'workspace' && body.accessMode !== 'phone' && body.accessMode !== 'open'
             && !(parsed.engineId === 'grok' && body.accessMode === 'desktop'
-              && (body.sharedSession === true || body.forkHandoff === true))) fail('INVALID_REQUEST', 400);
+              && (body.sharedSession === true || body.forkHandoff === true || isRecord(body.branchSource)))) fail('INVALID_REQUEST', 400);
         parsed.accessMode = body.accessMode;
       }
       // Phone-tools opt-out: false declines the bridge's files-MCP lane
