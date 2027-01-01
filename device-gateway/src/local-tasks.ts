@@ -1,3 +1,4 @@
+import { localHandoff } from './session-handoff.js';
 import { bindVoiceNote, voiceNote } from './voice-notes';
 import { delegatedEngine } from './phone-directories.js';
 import { linkHost } from './link-host.js';
@@ -256,6 +257,10 @@ async function readCatalogRows<T, R>(rows: T[], read: (row:T) => Promise<R>): Pr
 }
 
 export class LocalTaskAccess {
+  handoffLink?: {
+    handoffOrigin(connection: string, store: string, engine: string, session: string): string;
+    handoffStatus(engine: string): Json;
+  };
   controllerHandlesInput?: (backend: string, task: string, request: string) => boolean;
   botSessionInfo?: (token: string, backend: string, task: string, facts: Json) => Json | undefined;
   // Managed workers rotate this revision on every ledger commit and restart.
@@ -1240,6 +1245,7 @@ export class LocalTaskAccess {
     key: string | null,
     query: string | null,
     principal?: string,
+    localExport = false,
   ): Promise<LocalResult> {
     const d = await this.auth.authenticate(token);
     const member = principal && this.historyAttested(d.id,principal) &&
@@ -1525,6 +1531,10 @@ export class LocalTaskAccess {
       if (memberPage || memberRead) params.set('memberHistory','1');
       if (historyTranscript && crossSession(backend,project,engine,p[3])) params.set('hostSession','1');
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
+      const onlineHandoff = params.get('handoffOnline') === '1';
+      params.delete('handoffOnline');
+      if (onlineHandoff && !this.handoffLink) fail('LINK_QUERY_UNAVAILABLE',409);
+      if (localExport) params.set('handoffFormat','local');
       const suffix = params.toString();
       const pageKey = historyPage && !memberPage ? JSON.stringify([d.id,d.revision,backend,binding.connectionId,suffix]) : undefined;
       const cached = pageKey ? this.historyPages.get(pageKey) : undefined;
@@ -1556,7 +1566,13 @@ export class LocalTaskAccess {
         const page = out.handoff;
         if (!isRecord(page)) fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
         const index = Number(params.get('handoffIndex') ?? 0);
-        const files = params.get('handoffFiles') === '1';
+        const files = params.get('handoffFiles') === '1' || params.has('handoffFormat');
+        if (params.has('handoffFormat') && page.format !== params.get('handoffFormat')) fail('LOCAL_SOURCE_UPGRADE_REQUIRED',409);
+        let origin: string | undefined;
+        if (onlineHandoff && !index) {
+          try { origin = this.handoffLink!.handoffOrigin(binding.connectionId, backend, engine!, p[3]!); }
+          catch { fail('LINK_QUERY_UNAVAILABLE',409); }
+        }
         if ((!index && (typeof page.preview !== 'string' || Buffer.byteLength(page.preview) > 16384)) ||
             (files && (page.index !== index || !/^[a-f0-9]{64}$/.test(asText(page.sha256)) ||
              (index > 0 && page.sha256 !== params.get('handoffRef')) ||
@@ -1565,7 +1581,8 @@ export class LocalTaskAccess {
              typeof page.dataBase64 !== 'string' || page.dataBase64.length > 174764))) fail('LOCAL_REPLY_INVALID', 502);
         return { status: 200, body: { schemaVersion: out.schemaVersion, backendStoreId: backend,
           sessionId: p[3], projectId: project, engine, items: [],
-          handoff: LocalTaskAccess.fields(page, files ? ['preview','missing','sizeBytes','sha256','index','dataBase64'] : ['preview']) } };
+          handoff: { ...LocalTaskAccess.fields(page, files ? ['preview','missing','sizeBytes','sha256','index','dataBase64'] : ['preview']),
+            ...(origin ? { origin } : {}) } } };
       }
       if (historyTranscript && params.has('extensionsOnly')) {
         if (out.extensionsOnly !== true || !Array.isArray(out.skills) || !Array.isArray(out.servers)) {
@@ -1803,6 +1820,15 @@ export class LocalTaskAccess {
       if (chunk && !/^(0|[1-9][0-9]{0,9})$/.test(p[6]!)) fail('INVALID_REQUEST', 400);
       if (query !== null && query !== '') fail('INVALID_REQUEST', 400);
 
+      if (begin && isRecord(body) && body.localSession !== undefined) {
+        if (!isRecord(body.target) || body.target.projectId !== project) fail('INVALID_REQUEST',400);
+        await this.auth.authorizeLaunch(token, backend, project, text(body.target,'engineId'));
+        return localHandoff(ROOT,path,body,key ?? '',async (verb,route,data,k,q) => {
+          const current = await this.auth.authenticate(token);
+          if (current.id !== d.id || current.revision !== d.revision) fail('GRANT_REVISION_CONFLICT',409);
+          return this.remote(token,verb,route,data,k,q,principal,verb === 'GET');
+        });
+      }
       const sourceKey = 'mat-' + hash(
         `${await this.namespace()}|${d.id}|${d.revision}|${backend}|${project}|${clientKey}`);
       let tail: string, wire: Json | undefined, wkey: string | undefined;
@@ -1908,6 +1934,7 @@ export class LocalTaskAccess {
       const out = this.preflightView(
         this.ok(await this.source(backend, 'POST', '/task-preflights', parsed)), project, engine);
       out.backendStoreId = backend;
+      out.handoffLink = this.handoffLink?.handoffStatus(engine) ?? { enabled:false };
       if (engine === 'sage-pi' && out.sageTaskInputs === 1) out.sageTaskOptionsVersion = 1;
       const grant=await this.auth.authorizeLaunch(token,backend,project,engine);
       const revision = grant.revision;
@@ -2516,7 +2543,9 @@ export class LocalTaskAccess {
       // spawned session's streaming row actually changed.
       if (transcript && name === 'liveSeq' && /^(0|[1-9][0-9]{0,14})$/.test(value)) continue;
       if (transcript && (name === 'contextOnly' || name === 'extensionsOnly') && value === '1') continue;
-      if (transcript && name === 'handoffCount' && /^(10|20|50)$/.test(value)) continue;
+      if (transcript && name === 'handoffCount' && /^(10|20|50|all)$/.test(value)) continue;
+      if (transcript && name === 'handoffFormat' && value === 'md') continue;
+      if (transcript && name === 'handoffOnline' && value === '1') continue;
       if (transcript && name === 'handoffFiles' && /^[01]$/.test(value)) continue;
       if (transcript && name === 'handoffRef' && /^[a-f0-9]{64}$/.test(value)) continue;
       if (transcript && name === 'handoffIndex' && /^[1-9]\d{0,2}$/.test(value) && Number(value) < 160) continue;
@@ -2543,8 +2572,9 @@ export class LocalTaskAccess {
     if ([...seen].some(k => k.startsWith('handoff'))) {
       if (!seen.has('engine') || !seen.has('handoffCount') || !seen.has('handoffFiles') ||
           seen.has('handoffRef') !== seen.has('handoffIndex') ||
-          (seen.has('handoffRef') && params.get('handoffFiles') !== '1') ||
-          [...seen].some(k => !['engine', 'projectId', 'sessionRoute', 'handoffCount', 'handoffFiles', 'handoffRef', 'handoffIndex'].includes(k))) {
+          (!seen.has('handoffFormat') && (params.get('handoffCount') === 'all' || seen.has('handoffOnline') ||
+            (seen.has('handoffRef') && params.get('handoffFiles') !== '1'))) ||
+          [...seen].some(k => !['engine', 'projectId', 'sessionRoute', 'handoffCount', 'handoffFiles', 'handoffFormat', 'handoffOnline', 'handoffRef', 'handoffIndex'].includes(k))) {
         fail('INVALID_REQUEST', 400);
       }
     }

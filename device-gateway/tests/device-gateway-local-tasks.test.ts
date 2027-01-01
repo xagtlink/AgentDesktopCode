@@ -231,7 +231,8 @@ class Fixture {
       if (params.has('handoffCount')) {
         send(200, { schemaVersion: 'worker-vendor-transcript/1', engine: 'codex-desktop', sessionId: 'sess-1',
           projectId: params.get('projectId'), handoff: { preview: 'visible', privateInfo: 'hidden',
-            sizeBytes: 2, index: 0, sha256: 'a'.repeat(64), dataBase64: 'YWI=' } });
+            sizeBytes: 2, index: 0, dataBase64: 'YWI=', sha256: params.has('handoffFormat') ? hash('ab') : 'a'.repeat(64),
+            format: params.get('handoffFormat') } });
         return;
       }
       if (params.get('display') === 'control') {
@@ -421,6 +422,13 @@ class Fixture {
         const name = (b?.name as string | undefined) ?? 'notes.md';
         const sizeBytes = (b?.sizeBytes as number | undefined) ?? 4;
         const sha256 = (b?.sha256 as string | undefined) ?? 'a'.repeat(64);
+        const initial = this.posts('/local/v1/material-uploads')
+          .map(r => r.body as Record<string, unknown>).find(r => r.uploadKey === key && r.name === 'session.zip');
+        if (initial) {
+          const ready = tail === '/seal';
+          return { status: 200, body: { ...initial, schemaVersion: 'material-upload/1', nextOffset: tail ? 2 : 0,
+            state: ready ? 'SEALED' : 'OPEN', ...(ready ? {materialRef: 'material://' + key, handoffReady: true} : {}) } };
+        }
         if (tail === '/cancel') {
           return { status: 200, body: { schemaVersion: 'material-upload/1', uploadKey: key, name, sizeBytes, sha256, nextOffset: 0, state: 'CANCELLED' } };
         }
@@ -1164,6 +1172,10 @@ describe('LocalTaskAccess session history', () => {
     const textOnly = (await read(handoff.replace('Files=1', 'Files=0'))).body;
     expect(textOnly).toMatchObject({ handoff: { preview: 'visible' } });
     expect(textOnly).not.toHaveProperty('handoff.dataBase64');
+    const all = handoff.replace('Count=50&handoffFiles=1','Count=all&handoffFiles=0&handoffFormat=md');
+    expect((await read(all)).body).toMatchObject({handoff:{dataBase64:'YWI=', sha256:hash('ab')}});
+    expect(await codeOf(read(all + '&handoffOnline=1'))).toMatchObject({code:'LINK_QUERY_UNAVAILABLE'});
+    expect(await codeOf(read(all.replace('Format=md','Format=local')))).toMatchObject({status:400});
     expect(await codeOf(read(handoff.replace('desktop-project','other')))).toEqual({code:'DEVICE_SCOPE_DENIED',status:403});
     const part = '&textRef=3.' + ref + '&textIndex=0';
     expect((await read(query + part)).body).toMatchObject({textPart: {ref: '3.' + ref}});
@@ -2593,6 +2605,23 @@ describe('task-bound material uploads (material-upload/1)', () => {
     requestKey: `${key}-begin`, uploadKey: key,
     target: { taskId: 'native-t1' }, name: 'qr.png', mediaType: 'image/png',
     sizeBytes: 4, sha256: 'b'.repeat(64),
+  });
+
+  it('seals a local Markdown snapshot without shipping bytes to the caller and checks both scopes', async () => {
+    const { access, devices } = harness();
+    devices.get('dev1')!.launchScopes!.push({backendStoreId:STORE, projectId:'desktop-project', engineId:'codex-desktop'});
+    const localSession = { backendStoreId:STORE, sessionId:'sess-1', engine:'codex-desktop',
+      projectId:'desktop-project', count:'all', online:true };
+    const body = { uploadKey:'up2', requestKey:'up2-begin', target:{ projectId:'p1', engineId:'pi' }, localSession };
+    const origin = 'xho.YQ.xst-' + 'a'.repeat(40);
+    access.handoffLink = { handoffStatus: () => ({enabled:true}), handoffOrigin: () => origin };
+    const sealed = await remote(access, 'POST', matRoot, body, body.requestKey);
+    expect(sealed.body).toMatchObject({uploadKey:'up2',target:body.target,state:'SEALED',origin,handoffReady:true,sha256:hash('ab')});
+    expect(sealed.body).not.toHaveProperty('dataBase64');
+    const denied = { ...body, localSession: { ...localSession, projectId:'another' } };
+    expect(await codeOf(remote(access,'POST',matRoot,denied,body.requestKey))).toMatchObject({status:403});
+    const wrong = { ...body, target: {...body.target,projectId:'another'} };
+    expect(await codeOf(remote(access,'POST',matRoot,wrong,body.requestKey))).toMatchObject({status:400});
   });
 
   it('forwards begin/chunk/seal with namespace-rewritten keys', async () => {
