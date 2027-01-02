@@ -61,6 +61,22 @@ it('rechecks each observer, discards failed reads, and fences invalidated flight
   expect(load).toHaveBeenCalledTimes(3);
 });
 
+it.skipIf(process.platform !== 'darwin')('routes only verified archived text and its cursor through the native store', () => {
+  const nativeStore='a'.repeat(64);
+  const row={id:'s',source:'phone',engine:'claude',nativeStore,nativeReadable:false,nativeArchive:true,
+    historyOrigin:{store:'prior',project:'favorite',task:'t'}};
+  const source=resolveSessionSource(row,'reader','default','claude',()=>'owner');
+  if (!source) throw new Error('missing archive');
+  const read=(query:string)=>nativeReadStore(source.ref,new URLSearchParams(query));
+  const digest='b'.repeat(64);
+  expect(read('after=5&wait=2&liveSeq=10')).toBe(nativeStore);
+  expect(read('textRef=2.'+digest+'&textIndex=0')).toBe(nativeStore);
+  for (const query of ['textRef=live.'+digest+'&textIndex=0','after=1&extensionsOnly=1',
+      'textRef=1.'+digest+'&textIndex=0&contextOnly=1','handoffFiles=1','handoffFiles=0&handoffOnline=1']) {
+    expect(read(query)).toBeUndefined();
+  }
+});
+
 it('does not use a native locator for private, online, material or live reads', () => {
   const origin = {store:'creator',project:'project',task:'task'};
   const nativeStore = 'c'.repeat(64);

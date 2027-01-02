@@ -9,6 +9,7 @@ export interface SessionSource {
   task: string;
   nativeStore?: string;
   nativeReadable?: boolean;
+  nativeArchive?: boolean;
 }
 
 // A bad provenance claim never falls back to a local row. Legacy rows
@@ -27,14 +28,22 @@ export function resolveSessionSource(row: Json, backend: string, project: string
       /^[a-f0-9]{64}$/.test(row.nativeStore)) {
     ref.nativeStore = row.nativeStore;
     ref.nativeReadable = row.nativeReadable === true;
+    if (process.platform === 'darwin' && row.nativeArchive === true && !ref.nativeReadable) ref.nativeArchive = true;
   }
   return {owner,ref};
 }
 
 export function nativeReadStore(source: SessionSource, params: URLSearchParams) {
-  if (!source.nativeReadable || !source.nativeStore) return;
+  if ((!source.nativeReadable && !source.nativeArchive) || !source.nativeStore) return;
+  // A sealed text chunk is bound to a transcript row and its digest. Live
+  // tails still require the executing worker. An archive has no live tail.
+  const keys = [...params.keys()];
+  if (process.platform === 'darwin' && params.has('textIndex') && /^[1-9]\d{0,14}\.[a-f0-9]{64}$/.test(params.get('textRef') ?? '') &&
+      keys.every(k => ['engine','projectId','textRef','textIndex'].includes(k))) return source.nativeStore;
+  if (source.nativeArchive && params.has('after') && keys.every(k =>
+      ['engine','projectId','limit','after','wait','liveSeq','turnStatus'].includes(k))) return source.nativeStore;
   if (params.get('handoffFiles') === '0' && !params.has('handoffOnline')) return source.nativeStore;
-  if ([...params.keys()].every(k => ['engine','projectId','limit','before','turnStatus'].includes(k)))
+  if (keys.every(k => ['engine','projectId','limit','before','turnStatus'].includes(k)))
     return source.nativeStore;
 }
 

@@ -1659,7 +1659,7 @@ export class LocalTaskAccess {
           const verified = this.historySource(current,member,backend,project,engine,p[3]!);
           if (!verified || verified.store !== peer.store || verified.project !== peer.project ||
               verified.task !== peer.task || verified.nativeStore !== peer.nativeStore ||
-              verified.nativeReadable !== peer.nativeReadable) fail('DEVICE_SCOPE_DENIED',403);
+              verified.nativeReadable !== peer.nativeReadable || verified.nativeArchive !== peer.nativeArchive) fail('DEVICE_SCOPE_DENIED',403);
         }
       };
       const resolveOrigin = (row: Json) => {
@@ -1788,6 +1788,7 @@ export class LocalTaskAccess {
           if (source === false) return false;
           delete row.nativeStore;
           delete row.nativeReadable;
+          delete row.nativeArchive;
           delete row.historyOrigin;
           delete row.historyTurn;
           delete row.sessionTurn;
@@ -1800,7 +1801,8 @@ export class LocalTaskAccess {
           if (desktop) {
             const prior = this.store.get<typeof ref>('history-source',route);
             if (prior?.store !== ref.store || prior.project !== ref.project || prior.task !== ref.task ||
-                prior.nativeStore !== ref.nativeStore || prior.nativeReadable !== ref.nativeReadable)
+                prior.nativeStore !== ref.nativeStore || prior.nativeReadable !== ref.nativeReadable ||
+                prior.nativeArchive !== ref.nativeArchive)
               this.store.put('history-source',route,ref);
           }
           if (!managed && this.store.get('history-route',route) !== owner) this.store.put('history-route',route,owner);
