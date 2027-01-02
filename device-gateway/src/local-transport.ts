@@ -32,6 +32,18 @@ export interface ConnectionRowLite {
   displayName?: string;
 }
 
+export interface ProjectTicket {
+  connectionId: string;
+  storeId: string;
+  projectId: string;
+  engine: string;
+  origin: string;
+  pool: string;
+  nativeStore: string;
+  ticket: string;
+  current(): boolean;
+}
+
 export interface RawResult {
   status: number;
   data: unknown;
@@ -134,6 +146,7 @@ export class LocalTransport {
     key?: string,
     storeId?: string,
     deadlineMillis?: number,
+    projectProbe = false,
   ): Promise<RawResult> {
     const { origin, token } = this.origin(connectionId);
     const remaining = LocalTransport.remaining(deadlineMillis);
@@ -142,6 +155,7 @@ export class LocalTransport {
       authorization: `Bearer ${token}`,
       accept: 'application/json',
     };
+    if (projectProbe && method === 'GET' && tail === '/identity') headers['x-worker-project-pages'] = '1';
     if (storeId !== undefined) headers['x-worker-local-store'] = storeId;
     if (key !== undefined) headers['idempotency-key'] = key;
     let payload: string | undefined;
@@ -276,6 +290,33 @@ export class LocalTransport {
    */
   async identity(connectionId: string, deadlineMillis?: number): Promise<string> {
     const result = await this.raw(connectionId, 'GET', '/identity', undefined, undefined, undefined, deadlineMillis);
+    return this.checkedIdentity(result);
+  }
+
+  // Probe only local registrations. A ticket is short lived and scoped to
+  // the issuing pool and project. Never send another registration's token.
+  async projectIdentity(connectionId: string, deadlineMillis?:number): Promise<{storeId:string; grant?:ProjectTicket}> {
+    const {origin,token} = this.origin(connectionId);
+    if (!LOOPBACK_HOSTNAMES.has(new URL(origin).hostname)) return {storeId:await this.identity(connectionId,deadlineMillis)};
+    const result = await this.raw(connectionId,'GET','/identity',undefined,undefined,undefined,deadlineMillis,true);
+    const storeId = this.checkedIdentity(result);
+    const data = result.data;
+    if (!isRecord(data) || !isRecord(data.historyBatch) || !isRecord(data.engine)) return {storeId};
+    const {ticket,pool,nativeStore,projectId} = data.historyBatch;
+    const engine = data.engine.id;
+    if (typeof ticket !== 'string' || !/^[a-f0-9-]{36}$/.test(ticket) ||
+        typeof pool !== 'string' || !/^[a-f0-9-]{36}$/.test(pool) ||
+        typeof nativeStore !== 'string' || !/^[a-f0-9]{64}$/.test(nativeStore) ||
+        typeof projectId !== 'string' || (engine !== 'codex' && engine !== 'claude')) return {storeId};
+    return {storeId, grant:{storeId,connectionId,origin,engine,projectId,pool,nativeStore,ticket,current:() => {
+      try {
+        const actual = this.origin(connectionId);
+        return actual.origin === origin && actual.token === token;
+      } catch { return false; }
+    }}};
+  }
+
+  private checkedIdentity(result: RawResult) {
     const data = result.data;
     if (result.status !== 200 || !isRecord(data)) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
     if (data.storeGuard !== 'HEADER_V1') fail('LOCAL_SOURCE_UPGRADE_REQUIRED', 409);
