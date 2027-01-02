@@ -1,3 +1,7 @@
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { workspaceOwner } from '../src/workspace-groups.js';
 import { createClientAccess } from "../src/client-access";
 /**
@@ -20,8 +24,8 @@ import {
   fail,
   hash,
 } from '../src/protocol';
-import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { join, resolve } from 'node:path';
 import { LocalTransport, type ConnectionRowLite } from '../src/local-transport';
 import { LocalTaskAccess, type LocalAuthLike, type LocalStoreLike } from '../src/local-tasks';
 
@@ -994,6 +998,67 @@ describe('LocalTaskAccess session history', () => {
       .toMatchObject({ code: 'LOCAL_BINDING_MISMATCH', status: 409 });
     device.launchScopes = [];
     expect(await codeOf(remote(access, 'GET', history))).toMatchObject({ code: 'DEVICE_SCOPE_DENIED', status: 403 });
+  });
+
+  it('reads a managed peer session on its attested source without delegating its workspace', async () => {
+    vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const {access,devices,auth,store,transport} = harness(undefined,'managed-reader');
+    const reader = devices.get('dev1')!;
+    reader.ownerPhone = true;
+    reader.launchScopes = [{backendStoreId:STORE,projectId:'p1',engineId:'claude'}];
+    const before = structuredClone(reader);
+    workspaceOwner(auth,{catalogs:{
+      dev1:[{group:'system-default',targets:[{engineId:'claude',projectId:'p1'}]}],
+    }});
+    store.put('local-launch','one',{backendStoreId:'original',projectId:'old',engineId:'claude',
+      deviceId:'dev2',taskId:'one',operation:'LAUNCH',state:'OBSERVED'});
+    const conn = transport.workerLocalRows()[0]!;
+    vi.spyOn(transport,'workerLocalRows').mockReturnValue([conn,{...conn,connectionId:'managed-origin'}]);
+    const real = transport.raw.bind(transport);
+    const reads: string[] = [];
+    vi.spyOn(transport,'raw').mockImplementation(async (...args) => {
+      const [id,method,tail,,,expected] = args;
+      if (id !== 'managed-origin') return real(...args);
+      if (tail === '/identity') return {status:200,data:{storeId:'original',storeGuard:'HEADER_V1'}};
+      expect(method).toBe('GET');
+      expect(expected).toBe('original');
+      expect(tail).toContain('/history/sessions/s2?');
+      const params = new URLSearchParams(tail.split('?')[1]);
+      expect(params.get('projectId')).toBe('old');
+      expect(params.has('hostSession')).toBe(false);
+      reads.push(tail);
+      return {status:200,data:{schemaVersion:'worker-vendor-transcript/1',engine:'claude',sessionId:'s2',
+        projectId:'old',items:[{role:'user',text:'peer message'}],
+        ...(params.has('handoffCount') ? {handoff:{preview:'conversation.md',format:'md',sizeBytes:3,
+          index:0,sha256:'a'.repeat(64),dataBase64:'YWJj'}} : {})}};
+    });
+    const path = ROOT+'/'+STORE+'/history';
+    const scope = 'projectId=p1&engine=claude';
+    const list = async () => (await access.remote(DEVICE_TOKEN,'GET',path,null,null,scope+'&limit=20&q=originTest','member')).body;
+    const read = (extra='',principal='member') => access.remote(DEVICE_TOKEN,'GET',path+'/sessions/s2',
+      null,null,scope+extra,principal);
+    access.attestHistory(reader.id,'member');
+    expect(JSON.stringify(await list())).not.toContain('s2');
+    access.attestHistory('dev2','member');
+    expect(await list()).toMatchObject({items:[{memberHistory:true,id:'s2'}]});
+    expect(reader).toEqual(before);
+    expect((await read('&before=2')).body).toMatchObject({projectId:'p1',backendStoreId:STORE,items:[{text:'peer message'}]});
+    expect(reads[0]).toContain('before=2');
+    const origin = vi.fn(() => 'locator');
+    access.handoffLink = {handoffStatus:()=>({}),handoffOrigin:origin};
+    const result = await read('&handoffCount=all&handoffFiles=1&handoffFormat=md&handoffOnline=1');
+    expect(result.body).toMatchObject({projectId:'p1',backendStoreId:STORE,handoff:{origin:'locator'}});
+    expect(origin).toHaveBeenCalledWith('managed-origin','original','claude','s2');
+    expect((await codeOf(read('','someone-else'))).status).toBe(404);
+    reader.ownerPhone = false;
+    expect((await codeOf(read())).status).toBe(404);
+    reader.ownerPhone = true;
+    reader.engineControlBlocks = [{engineId:'claude',backendStoreIds:[STORE]}];
+    expect(JSON.stringify(await list())).not.toContain('s2');
+    reader.state = 'REVOKED';
+    expect((await codeOf(read())).status).toBe(401);
+    expect(reads).toHaveLength(2);
   });
 
   it('separates Windows owner PC history from the default phone workspace', async () => {
@@ -2866,3 +2931,111 @@ describe('retired task sources', () => {
     expect(await codeOf(agents())).toEqual({ status: 403, code: 'DEVICE_SCOPE_DENIED' });
   });
 });
+
+const sharedBridge = resolve(process.env.WORKERS_ROOT ?? '../../AgentWorkersCode','cli-bridge/host.mjs');
+
+it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed-', 'link-'])('shares scoped history and material chunks across two %s workers', async prefix => {
+  vi.stubEnv(prefix === 'managed-' ? 'DEVICE_GATEWAY_WINDOWS_LINK' : 'DEVICE_GATEWAY_LINK_HOST','1');
+  const home = mkdtempSync(join(tmpdir(),'session-owners-'));
+  const children: ChildProcess[] = [];
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await Promise.all(children.filter(c=>c.exitCode===null && c.signalCode===null).map(async child => {
+      const done = once(child,'exit');
+      child.kill();
+      await done;
+    }));
+    rmSync(home,{recursive:true,force:true});
+  });
+  const id = randomUUID(), marker = randomUUID();
+  const image = randomBytes(145000), attachment = randomUUID(), generated = randomBytes(100);
+  const embedded = (mime:string, bytes:Buffer) => 'data:' + mime + ';base64,' + bytes.toString('base64');
+  const dir = join(home,'.codex','sessions');
+  mkdirSync(dir,{recursive:true});
+  const stores = [randomUUID(), randomUUID()];
+  const bearer = randomBytes(32).toString('hex');
+  async function start(index:number) {
+    const projectId = 'Sessions-' + String(index).repeat(20);
+    const project = join(home,'XAGT',projectId), state = join(home,'workers',String(index));
+    const cwd = join(project,'task');
+    mkdirSync(cwd,{recursive:true});
+    mkdirSync(state,{recursive:true});
+    const storeId = stores[index]!;
+    const task = {engineId:'codex',nativeSessionId:id,projectId,taskId:'task',sharedSession:true,
+      state:'SUCCEEDED',quiescent:true,createdAt:new Date().toISOString(),cwd};
+    writeFileSync(join(state,'ledger.json'),JSON.stringify({storeId,requests:{},tasks:index ? {task} : {}}));
+    if (index) writeFileSync(join(dir,'rollout-'+id+'.jsonl'),[
+      {type:'session_meta',payload:{cwd}},
+      {payload:{type:'message',role:'user',content:[
+        {type:'input_text',text:marker},
+        {type:'input_image',image_url:embedded('image/png',image)},
+        {type:'input_file',filename:'input.txt',url:embedded('text/plain',Buffer.from(attachment))},
+      ]}},
+      {payload:{type:'image_generation_call',result:generated.toString('base64')}},
+      {payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'answer'}]}},
+    ].map(row=>JSON.stringify(row)).join('\n'));
+    const socket = createServer();
+    socket.listen(0,'127.0.0.1');
+    await once(socket,'listening');
+    const port = (socket.address() as AddressInfo).port;
+    await new Promise<void>(done=>socket.close(()=>done()));
+    const url = 'http://127.0.0.1:'+port;
+    const child = spawn(process.execPath,[sharedBridge,'serve','--engine','codex','--port',String(port),
+      '--state',state,'--project',project,'--project-id',projectId,'--phone-default','1','--executable',process.execPath],{
+      cwd:home,env:{HOME:home,USERPROFILE:home,PATH:home,CODEX_HOME:join(home,'.codex'),WORKER_LOCAL_TOKEN:bearer},
+      stdio:['ignore','ignore','inherit'],
+    });
+    children.push(child);
+    await vi.waitFor(async () => {
+      const r = await fetch(url+'/local/v1/identity',{headers:{authorization:'Bearer '+bearer}});
+      expect(r.ok).toBe(true);
+    },{timeout:5000});
+    return {connectionId:prefix+index,kind:'worker-local',baseUrl:url,tokenRef:'local',projectId};
+  }
+  const rows = [await start(0),await start(1)];
+  const transport = new LocalTransport({listConnections:()=>rows,getConnection:id=>rows.find(r=>r.connectionId===id)},()=>bearer);
+  const {auth,devices,store}=harness();
+  const access=new LocalTaskAccess(auth,transport,store);
+  const reader=devices.get('dev1')!;
+  reader.ownerPhone=true;
+  const projectId=rows[0]!.projectId;
+  reader.launchScopes=[{engineId:'codex',backendStoreId:stores[0]!,projectId}];
+  workspaceOwner(auth,{catalogs:{dev1:[{group:'system-default',targets:[{engineId:'codex',projectId}]}]}});
+  store.put('local-launch','one',{backendStoreId:stores[1],projectId:rows[1]!.projectId,engineId:'codex',
+    deviceId:'dev2',taskId:'task',operation:'LAUNCH',state:'OBSERVED'});
+  access.attestHistory('dev1','owner');
+  const read = async (suffix:string,query:string) => (await access.remote(DEVICE_TOKEN,'GET',
+    ROOT+'/'+stores[0]+'/history'+suffix,null,null,'projectId='+projectId+'&engine=codex&'+query,'owner')).body;
+  const query='limit=20&q='+marker;
+  expect(await read('',query)).toMatchObject({items:[]});
+  access.attestHistory('dev2','owner');
+  const source = stores[0]+',codex,'+projectId;
+  const batch = await access.remote(DEVICE_TOKEN,'GET', ROOT+'/history-pages',null,null,
+    'pack=deflate&s='+source+'&q='+marker,'owner');
+  const packed = batch.body as {data:string,schemaVersion:string};
+  const pages = packed.schemaVersion==='history-deflate/1'
+    ? JSON.parse(inflateRawSync(Buffer.from(packed.data,'base64')).toString()) : packed;
+  expect(pages).toMatchObject({items:[{source,status:200,page:{items:[{id,memberHistory:true}]}}]});
+  const path='/sessions/'+id;
+  const last = await read(path,'limit=1') as {before:string};
+  expect(last).toMatchObject({before:expect.any(String),items:[{text:'answer'}]});
+  expect(JSON.stringify(await read(path,'limit=1&before='+last.before))).toContain(marker);
+  expect((await codeOf(read(path,'memberHistory=1'))).status).toBe(400);
+  expect((await codeOf(access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+stores[1]+'/history'+path,
+    null,null,'engine=codex&projectId='+rows[1]!.projectId,'owner'))).status).toBe(403);
+  const queryPack = 'handoffCount=all&handoffFiles=1&handoffFormat=md';
+  type Pack = {handoff:{dataBase64:string,sha256:string,sizeBytes:number}};
+  const pack = await read(path,queryPack) as Pack;
+  expect(pack).toMatchObject({backendStoreId:stores[0],projectId,handoff:{preview:'conversation.md',index:0}});
+  const first = pack.handoff;
+  const tail = await read(path,queryPack+'&handoffIndex=1&handoffRef='+first.sha256) as Pack;
+  expect(tail).toMatchObject({backendStoreId:stores[0],projectId,handoff:{index:1,sha256:first.sha256}});
+  const bytes = Buffer.concat([first, tail.handoff].map(chunk=>Buffer.from(chunk.dataBase64,'base64')));
+  expect(bytes.length).toBe(first.sizeBytes);
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(first.sha256);
+  for (const value of [marker,image,attachment,generated]) expect(bytes.includes(value)).toBe(true);
+  const plain = await read(path,'handoffCount=all&handoffFiles=0&handoffFormat=md') as Pack;
+  const text = Buffer.from(plain.handoff.dataBase64,'base64');
+  expect(text.includes(marker)).toBe(true);
+  for (const value of [image,attachment,generated]) expect(text.includes(value)).toBe(false);
+},15000);
