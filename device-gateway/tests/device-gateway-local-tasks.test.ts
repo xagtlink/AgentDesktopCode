@@ -3306,9 +3306,8 @@ describe.skipIf(process.platform !== 'darwin')('Mac owner session inputs', () =>
   });
 });
 
-it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
-  'resumes a peer %s session in its original directory and routes approvals and stop to the new turn',async(engine)=>{
-  const {realpathSync,readFileSync,renameSync}=await import('node:fs');
+async function macSharedSession(engine:string, shortcut=false) {
+  const {realpathSync}=await import('node:fs');
   const {createWorkerPool}=await import(/* @vite-ignore */ resolve(sharedBridge,'../adapters/worker-pool.mjs'));
   vi.stubEnv('DEVICE_GATEWAY_LINK_HOST','1');
   const home=realpathSync(mkdtempSync(join(tmpdir(),'peer-turn-')));
@@ -3339,7 +3338,8 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
   const catalogs:Record<string,unknown>={};
   const stores=[randomUUID(),randomUUID()];
   const roots=[0,1].map(i=>join(home,'XAGT',String(i).repeat(24),'Sessions'));
-  const cwd=join(roots[1]!,'initial');
+  if (shortcut) roots[1]=join(home,'project');
+  const cwd=shortcut ? roots[1]! : join(roots[1]!,'initial');
   mkdirSync(cwd,{recursive:true});
   const sessions=engine==='claude' ? join(home,'.claude','projects','demo') : join(home,'.codex','sessions');
   mkdirSync(sessions,{recursive:true});
@@ -3350,7 +3350,8 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
   else writeFileSync(join(sessions,sid+'.jsonl'),JSON.stringify({type:'user',cwd,sessionId:sid,
     message:{role:'user',content:marker},timestamp:new Date().toISOString()})+'\n');
   for (const [i,phone] of [reader,creator].entries()) {
-    const storeId=stores[i]!, project=roots[i]!, projectId='workspace-'+String(i).repeat(10);
+    const storeId=stores[i]!, project=roots[i]!;
+    const projectId='workspace-'+createHash('sha256').update(engine+'\0'+project).digest('hex').slice(0,10);
     const state=join(home,'workers',String(i)), token=randomUUID();
     mkdirSync(state,{recursive:true});
     mkdirSync(project,{recursive:true});
@@ -3359,13 +3360,13 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
     writeFileSync(join(state,'ledger.json'),JSON.stringify({storeId,requests:{},tasks:i ? {initial} : {}}));
     await pool.add({script:sharedBridge,engine,project,state,cwd:home,
       args:['serve','--engine',engine,'--state',state,'--project',project,'--project-id',projectId,
-        '--phone-default','1','--executable',binary],
+        '--phone-default',shortcut && i ? '0' : '1','--executable',binary],
       env:{HOME:home,PATH:home,WORKER_LOCAL_TOKEN:token}});
     rows.push({connectionId:'link-'+i,kind:'worker-local',baseUrl:pool.url,tokenRef:token});
     phone.ownerPhone=true;
     phone.launchScopes=[{backendStoreId:storeId,projectId,engineId:engine}];
     phone.resources=i ? [{kind:'WORKER_LOCAL',backendStoreId:storeId,taskId:'initial'}] : [];
-    catalogs[phone.id]=[{group:'system-default',targets:[{engineId:engine,projectId}]}];
+    catalogs[phone.id]=[{group:shortcut && i ? 'favorite' : 'system-default',targets:[{engineId:engine,projectId}]}];
   }
   workspaceOwner(auth,{catalogs});
   const transport=new LocalTransport({listConnections:()=>rows,getConnection:id=>rows.find(r=>r.connectionId===id)},ref=>ref);
@@ -3373,10 +3374,86 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
   for (const phone of [reader,creator]) access.attestHistory(phone.id,'member');
   store.put('local-launch','initial',{...creator.launchScopes![0],deviceId:creator.id,taskId:'initial',
     operation:'LAUNCH',state:'OBSERVED',wire:{sharedSession:true}});
+  if (shortcut) {
+    // Remove the last shortcut before a fresh reader has ever queried the list.
+    creator.launchScopes=[];
+    catalogs[creator.id]=[];
+    rows.pop();
+    workspaceOwner(auth,{catalogs});
+  }
   const first=ROOT+'/'+stores[0], second=ROOT+'/'+stores[1];
   const query='engine='+engine+'&projectId='+reader.launchScopes![0]!.projectId;
   const call=async(path:string,params:string|null=null,body:Record<string,unknown>|null=null,token=DEVICE_TOKEN)=>
     (await access.remote(token,body?'POST':'GET',path,body,(body?.requestKey as string | undefined) ?? null,params,'member')).body as Record<string,unknown>;
+  return {call,first,second,query,sid,marker,reader,creator,cwd,trace,stores,rows,transport,access,home,sessions};
+}
+
+it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
+  'keeps %s history after shortcut removal and reads a missing directory as an archive',async(engine)=>{
+  const {renameSync,readFileSync}=await import('node:fs');
+  const {call,first,second,query,sid,marker,cwd,trace,access,reader,sessions}=await macSharedSession(engine,true);
+  const list=()=>call(first+'/history',query+'&limit=20&q='+marker);
+  const path=first+'/history/sessions/'+sid;
+  expect(await list()).toMatchObject({items:[{id:sid,memberHistory:true,cwd}]});
+  expect(JSON.stringify(await call(path,query))).toContain(marker);
+  expect(JSON.stringify(await call(path,query+'&after=0'))).toContain(marker);
+  await expect(call(second+'/history','engine='+engine)).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  const answer='answer '.repeat(1000).trim();
+  const file=join(sessions,(engine==='codex' ? 'rollout-' : '')+sid+'.jsonl');
+  const reply=engine==='codex'
+    ? {payload:{type:'message',role:'assistant',content:[{type:'output_text',text:answer}]}}
+    : {type:'assistant',cwd,sessionId:sid,message:{role:'assistant',content:answer}};
+  writeFileSync(file,readFileSync(file,'utf8').trimEnd()+'\n'+JSON.stringify(reply)+'\n');
+  const readLong=async()=>{
+    const page=await call(path,query);
+    const ref=(page.items as Record<string,string>[]).at(-1)!.textRef!;
+    expect(ref).toMatch(/^2\./);
+    const chunk=await call(path,query+'&textRef='+ref+'&textIndex=0');
+    expect(Buffer.from((chunk.textPart as {data:string}).data,'base64').toString()).toBe(answer);
+  };
+  await readLong();
+  renameSync(cwd,cwd+'-moved');
+  const archive=await call(first+'/history',query+'&limit=20');
+  expect(archive).toMatchObject({items:[{id:sid,memberHistory:true}]});
+  expect(JSON.stringify(archive)).not.toMatch(/nativeArchive|nativeStore|nativeReadable/);
+  await readLong();
+  const unavailable={continuationUnavailable:'WORKSPACE_UNAVAILABLE'};
+  for (const suffix of ['', '&before=2','&after=0']) {
+    const page=await call(path,query+suffix);
+    expect(page).toMatchObject(unavailable);
+    expect(page).not.toHaveProperty('sessionTurn');
+    expect(page).not.toHaveProperty('live');
+    expect(JSON.stringify(page.items)).toContain(marker);
+  }
+  await expect(access.remote(DEVICE_TOKEN,'GET',path,null,null,query,'different'))
+    .rejects.toMatchObject({code:'SESSION_NOT_FOUND'});
+  await expect(call(path,query+'&handoffCount=all&handoffFiles=1&handoffFormat=md'))
+    .rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
+  const text=await call(path,query+'&handoffCount=all&handoffFiles=0&handoffFormat=md');
+  const handoff=text.handoff as {dataBase64:string};
+  expect(Buffer.from(handoff.dataBase64,'base64').toString()).toContain(marker);
+  const scope={engineId:engine,projectId:reader.launchScopes![0]!.projectId};
+  const launch=async()=>{
+    const {optionsRevision}=await call(first+'/task-preflights',null,scope);
+    return call(first+'/tasks',null,{...scope,optionsRevision,requestKey:randomUUID(),instruction:'Continue',
+      sharedSession:true,adoptSessionId:sid});
+  };
+  expect(await launch()).toMatchObject({state:'REJECTED',code:'WORKSPACE_UNAVAILABLE'});
+  expect(existsSync(trace)).toBe(false);
+  renameSync(cwd+'-moved',cwd);
+  expect(await call(path,query)).not.toHaveProperty('continuationUnavailable');
+  const resumed=await launch();
+  expect(resumed).toMatchObject({state:'OBSERVED',taskId:expect.any(String)});
+  await vi.waitFor(()=>expect(existsSync(trace)).toBe(true),{timeout:5000});
+  const [directory,args]=JSON.parse(readFileSync(trace,'utf8'));
+  expect(directory).toBe(cwd);
+  expect(args).toContain(sid);
+},15000);
+
+it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
+  'resumes a peer %s session in its original directory and routes approvals and stop to the new turn',async(engine)=>{
+  const {renameSync,readFileSync}=await import('node:fs');
+  const {call,first,second,query,sid,marker,reader,creator,cwd,trace,stores,rows,transport,home,sessions}=await macSharedSession(engine);
   expect(await call(first+'/history',query+'&limit=20')).toMatchObject({items:[{id:sid,memberHistory:true}]});
   const transcript='/history/sessions/'+sid;
   expect(JSON.stringify(await call(first+transcript,query))).toContain(marker);
