@@ -3265,6 +3265,26 @@ describe.skipIf(process.platform !== 'darwin')('Mac owner session inputs', () =>
     expect(reader.resources).toEqual([]);
   });
 
+  it('requires an opted-in worker, a stopped child and both control grants to resume',async()=>{
+    const {reader,owner,facts,get}=peerFixture();
+    Object.assign(facts,{state:'PAUSED',quiescent:true,capabilities:{resume:true,followUp:true}});
+    expect(await get()).not.toHaveProperty('capabilities.resume');
+    facts.memberControl='member-turn/1';
+    expect(await get()).toMatchObject({capabilities:{resume:true,followUp:true}});
+    facts.quiescent=false;
+    expect(await get()).not.toHaveProperty('capabilities.resume');
+    facts.quiescent=true;
+    for (const phone of [reader,owner]) {
+      const actions=phone.actions;
+      phone.actions=actions!.filter(a=>a!=='INTERACT');
+      expect(await get()).toMatchObject({capabilities:{resume:true}});
+      expect(await get()).not.toHaveProperty('capabilities.followUp');
+      phone.actions=actions!.filter(a=>a!=='CONTROL');
+      expect(await get()).not.toHaveProperty('capabilities.resume');
+      phone.actions=actions;
+    }
+  });
+
   it('keeps legacy sources and unsupported turns read-only and rechecks both owners',async()=>{
     const {reader,owner,get,answer,facts,card}=peerFixture();
     delete facts.memberInputs;
@@ -3288,7 +3308,7 @@ describe.skipIf(process.platform !== 'darwin')('Mac owner session inputs', () =>
 
 it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
   'resumes a peer %s session in its original directory and routes approvals and stop to the new turn',async(engine)=>{
-  const {realpathSync,readFileSync}=await import('node:fs');
+  const {realpathSync,readFileSync,renameSync}=await import('node:fs');
   const {createWorkerPool}=await import(/* @vite-ignore */ resolve(sharedBridge,'../adapters/worker-pool.mjs'));
   vi.stubEnv('DEVICE_GATEWAY_LINK_HOST','1');
   const home=realpathSync(mkdtempSync(join(tmpdir(),'peer-turn-')));
@@ -3374,6 +3394,45 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
   const peer=async(path:string,body:Record<string,unknown>|null=null)=>call(first+'/tasks/'+task+path,null,body,'second');
   const turn=await call(second+transcript,'engine='+engine+'&projectId='+creator.launchScopes![0]!.projectId,null,'second');
   expect(turn.sessionTurn).toEqual({peer:true,backendStoreId:stores[0],taskId:task});
+  const target=(row:Record<string,unknown>)=>({generation:row.generation,nativeSessionId:sid,
+    targetCommandId:row.currentCommandId,nativeTurnId:row.nativeTurnId});
+  const live=await peer('');
+  expect(live).toMatchObject({capabilities:{stop:true,pause:true}});
+  const pause={...target(live),requestKey:randomUUID(),intent:'PAUSE'};
+  const follow={...target(live),requestKey:randomUUID(),kind:'NATIVE_FOLLOW_UP',content:'Additional step'};
+  await expect(peer('/messages',follow)).rejects.toMatchObject({code:'NATIVE_ACTION_UNSUPPORTED'});
+  const applied=await peer('/commands',pause);
+  expect(applied).toMatchObject({requestKey:pause.requestKey,state:'OBSERVED',sourceRequestKey:expect.any(String),
+    source:{taskId:task,requestKey:applied.sourceRequestKey,kind:'PAUSE',state:'APPLIED'}});
+  const paused=()=>vi.waitFor(async()=>expect(await peer('')).toMatchObject({
+    state:'PAUSED',quiescent:true,capabilities:{resume:true,followUp:true}}),{timeout:5000});
+  await paused();
+  const resume={...pause,requestKey:randomUUID(),intent:'RESUME'};
+  expect(await peer('/commands',resume)).toMatchObject({state:'OBSERVED',source:{kind:'RESUME',state:'APPLIED'}});
+  expect(await peer('/commands',resume)).toMatchObject({state:'OBSERVED',operation:'RESUME'});
+  const resumedFacts=await peer('');
+  expect(resumedFacts).toMatchObject({state:'RUNNING',nativeSessionId:sid,taskId:task});
+  expect(resumedFacts.nativeTurnId).not.toBe(live.nativeTurnId);
+  await expect(peer('/commands',{...pause,requestKey:randomUUID()})).rejects.toMatchObject({code:'NATIVE_TARGET_CHANGED'});
+  await expect(peer('/commands',{...pause,requestKey:randomUUID(),intent:'ACCESS_MODE',accessMode:'open'}))
+    .rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  expect(await peer('/commands',{...pause,...target(resumedFacts),requestKey:randomUUID()})).toMatchObject({state:'OBSERVED'});
+  await paused();
+  const message={...follow,...target(resumedFacts),requestKey:randomUUID()};
+  await expect(peer('/messages',{...message,model:'other'})).rejects.toMatchObject({code:'INVALID_REQUEST'});
+  const saved=creator.actions;
+  creator.actions=creator.actions!.filter(a=>a!=='INTERACT');
+  await expect(peer('/messages',message)).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  creator.actions=saved;
+  writeFileSync(trace,'');
+  expect(await peer('/messages',message)).toMatchObject({requestKey:message.requestKey,state:'OBSERVED',
+    taskId:task,source:{kind:'NATIVE_FOLLOW_UP',taskId:task,state:'ACCEPTED'}});
+  expect(await peer('/requests/'+message.requestKey)).toMatchObject({state:'OBSERVED',operation:'NATIVE_FOLLOW_UP'});
+  await vi.waitFor(()=>expect(readFileSync(trace,'utf8')).toContain(message.content),{timeout:5000});
+  const [followDir,followArgs]=JSON.parse(readFileSync(trace,'utf8'));
+  expect(followDir).toBe(cwd);
+  expect(followArgs).toContain(sid);
+  expect((await peer('')).nativeTurnId).not.toBe(resumedFacts.nativeTurnId);
   const raise=await transport.raw('link-0','POST','/tasks/'+task+'/input-requests',
     {inputRequestId:'question',method:'item/requestApproval',title:'Allow?',options:['yes','no']},undefined,stores[0]);
   expect(raise.status).toBe(200);
@@ -3408,7 +3467,18 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['clau
   creator.state='REVOKED';
   await expect(peer('')).rejects.toMatchObject({code:'DEVICE_REVOKED'});
   await vi.waitFor(async()=>expect(await call(first+'/tasks/'+task)).toMatchObject({quiescent:true}));
+  rows.pop();
   expect(JSON.stringify(await call(first+transcript,query))).toContain(marker);
+  expect(JSON.stringify(await call(first+transcript,query+'&after=0'))).toContain(marker);
+  // A replacement directory at the same path is a different native store.
+  const root=engine==='claude' ? join(home,'.claude','projects') : sessions;
+  renameSync(root,root+'-original');
+  mkdirSync(root);
+  await expect(call(first+transcript,query+'&after=0')).rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
+  renameSync(root,root+'-replacement');
+  renameSync(root+'-original',root);
+  await expect(call(first+transcript,query+'&handoffCount=all&handoffFiles=1&handoffFormat=md'))
+    .rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
   writeFileSync(trace,'');
   const resumed=await call(first+'/tasks',null,{...launch,requestKey:randomUUID(),instruction:'Next'});
   expect(resumed).toMatchObject({state:'OBSERVED',taskId:expect.any(String)});
