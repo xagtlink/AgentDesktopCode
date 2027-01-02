@@ -1061,6 +1061,64 @@ describe('LocalTaskAccess session history', () => {
     expect(reads).toHaveLength(2);
   });
 
+  it.each(['managed-','link-'])('fills visible pages, coalesces reads and rechecks %s member grants', async prefix => {
+    vi.stubEnv(prefix === 'managed-' ? 'DEVICE_GATEWAY_WINDOWS_LINK' : 'DEVICE_GATEWAY_LINK_HOST','1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const {access,devices,auth,store,transport} = harness(undefined,prefix+'reader');
+    const d = devices.get('dev1')!;
+    d.ownerPhone = true;
+    d.launchScopes = [{backendStoreId:STORE,projectId:'p1',engineId:'claude'}];
+    workspaceOwner(auth,{catalogs:{
+      dev1:[{group:'system-default',targets:[{engineId:'claude',projectId:'p1'}]}]
+    }});
+    access.attestHistory('dev1','member');
+    store.put('local-launch','one',{backendStoreId:'original',projectId:'old',engineId:'claude',
+      deviceId:'dev2',taskId:'one',operation:'LAUNCH',state:'OBSERVED'});
+    const raw = transport.raw.bind(transport);
+    const loads: number[] = [];
+    vi.spyOn(transport,'raw').mockImplementation(async (...args) => {
+      if (!args[2].startsWith('/history?')) return raw(...args);
+      const q = new URLSearchParams(args[2].split('?')[1]);
+      const start = Number(q.get('cursor') || 0);
+      const limit = Number(q.get('limit'));
+      loads.push(limit);
+      const items = Array.from({length:Math.min(limit,125-start)},(_,j) => ({
+        engine:'claude',source:'phone',id:'session-'+(start+j),
+        ...(start+j<25 ? { historyOrigin:{store:'original',project:'old',task:'one'} } : {})
+      }));
+      const end = start+items.length;
+      return {status:200,data:{schemaVersion:'worker-local-history/2',items,engineId:'claude',projectId:'p1',
+        pages:[{engine:'claude',...(end<125?{cursor:String(end)}:{})}]}};
+    });
+    type Page = {items:{id:string}[],pages:{cursor?:string}[]};
+    const read = async (cursor='',query='') => (await access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+STORE+'/history',
+      null,null,'projectId=p1&engine=claude&limit=20'+(cursor?'&cursor='+cursor:'')+query,'member')).body as Page;
+    const start = await Promise.all([read(),read(),read()]);
+    expect(loads).toEqual([20,20,5]);
+    expect(start[0].items).toHaveLength(20);
+    start[0].items.pop();
+    expect((await read()).items).toHaveLength(20);
+    expect(loads).toHaveLength(3);
+    const ids:string[] = [];
+    for (let page = start[1]; ; page = await read(page.pages[0].cursor)) {
+      ids.push(...page.items.map(item=>item.id));
+      if (!page.pages[0].cursor) break;
+    }
+    expect(ids).toEqual(Array.from({length:100},(_,i)=>'session-'+(i+25)));
+    access.attestHistory('dev2','member');
+    loads.length = 0;
+    for (let i=0;i<10;i++) expect((await read()).items[0].id).toBe('session-0');
+    expect(loads).toEqual([20]);
+    await read('','&q=other');
+    d.revision++;
+    await read();
+    expect(loads).toEqual([20,20,20]);
+    store.put('history-owner','dev2','different');
+    expect((await read()).items[0].id).toBe('session-25');
+    d.state='REVOKED';
+    await expect(read()).rejects.toMatchObject({code:'DEVICE_REVOKED'});
+  });
+
   it('separates Windows owner PC history from the default phone workspace', async () => {
     vi.stubEnv('DEVICE_GATEWAY_WINDOWS_LINK', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -2934,7 +2992,9 @@ describe('retired task sources', () => {
 
 const sharedBridge = resolve(process.env.WORKERS_ROOT ?? '../../AgentWorkersCode','cli-bridge/host.mjs');
 
-it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed-', 'link-'])('shares scoped history and material chunks across two %s workers', async prefix => {
+it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each([
+  ['managed-',true], ['link-',true], ['managed-',false], ['link-',false],
+] as const)('shares history and material chunks across %s workers (private=%s)', async (prefix, privateSource) => {
   vi.stubEnv(prefix === 'managed-' ? 'DEVICE_GATEWAY_WINDOWS_LINK' : 'DEVICE_GATEWAY_LINK_HOST','1');
   const home = mkdtempSync(join(tmpdir(),'session-owners-'));
   const children: ChildProcess[] = [];
@@ -2955,7 +3015,7 @@ it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed
   const stores = [randomUUID(), randomUUID()];
   const bearer = randomBytes(32).toString('hex');
   async function start(index:number) {
-    const projectId = 'Sessions-' + String(index).repeat(20);
+    const projectId = index && !privateSource ? 'ordinary' : 'Sessions-' + String(index).repeat(20);
     const project = join(home,'XAGT',projectId), state = join(home,'workers',String(index));
     const cwd = join(project,'task');
     mkdirSync(cwd,{recursive:true});
@@ -2981,7 +3041,7 @@ it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed
     await new Promise<void>(done=>socket.close(()=>done()));
     const url = 'http://127.0.0.1:'+port;
     const child = spawn(process.execPath,[sharedBridge,'serve','--engine','codex','--port',String(port),
-      '--state',state,'--project',project,'--project-id',projectId,'--phone-default','1','--executable',process.execPath],{
+      '--state',state,'--project',project,'--project-id',projectId,'--phone-default',index && !privateSource ? '0' : '1','--executable',process.execPath],{
       cwd:home,env:{HOME:home,USERPROFILE:home,PATH:home,CODEX_HOME:join(home,'.codex'),WORKER_LOCAL_TOKEN:bearer},
       stdio:['ignore','ignore','inherit'],
     });
@@ -3016,10 +3076,16 @@ it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed
   const pages = packed.schemaVersion==='history-deflate/1'
     ? JSON.parse(inflateRawSync(Buffer.from(packed.data,'base64')).toString()) : packed;
   expect(pages).toMatchObject({items:[{source,status:200,page:{items:[{id,memberHistory:true}]}}]});
+  expect(JSON.stringify(pages)).not.toContain('nativeStore');
+  expect(JSON.stringify(pages)).not.toContain('nativeReadable');
+  const calls = vi.spyOn(transport,'raw');
   const path='/sessions/'+id;
   const last = await read(path,'limit=1') as {before:string};
   expect(last).toMatchObject({before:expect.any(String),items:[{text:'answer'}]});
   expect(JSON.stringify(await read(path,'limit=1&before='+last.before))).toContain(marker);
+  expect(calls.mock.calls.filter(c=>c[2].startsWith('/history/')).map(c=>c[0]))
+    .toEqual([prefix+Number(privateSource),prefix+Number(privateSource)]);
+  expect((await codeOf(read(path,'nativeStore='+'a'.repeat(64)))).status).toBe(400);
   expect((await codeOf(read(path,'memberHistory=1'))).status).toBe(400);
   expect((await codeOf(access.remote(DEVICE_TOKEN,'GET',ROOT+'/'+stores[1]+'/history'+path,
     null,null,'engine=codex&projectId='+rows[1]!.projectId,'owner'))).status).toBe(403);
@@ -3038,4 +3104,13 @@ it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each(['managed
   const text = Buffer.from(plain.handoff.dataBase64,'base64');
   expect(text.includes(marker)).toBe(true);
   for (const value of [image,attachment,generated]) expect(text.includes(value)).toBe(false);
+  rows.pop();
+  if (privateSource) {
+    await expect(read(path,'limit=20')).rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
+  } else {
+    expect(JSON.stringify(await read(path,'limit=20'))).toContain(marker);
+    const detached = await read(path,'handoffCount=all&handoffFiles=0&handoffFormat=md') as Pack;
+    expect(Buffer.from(detached.handoff.dataBase64,'base64').includes(marker)).toBe(true);
+  }
+  await expect(read(path,queryPack)).rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
 },15000);
