@@ -1062,6 +1062,17 @@ export class LocalTaskAccess {
     return hash(JSON.stringify([principal,d.id,d.ownerPhone ? 'owner' : d.revision,backend,project,engine,session]));
   }
 
+  // Store only reader-scoped, verified session locators. A locator is neither
+  // a launch grant nor permission to browse the originating workspace.
+  private historySource(d: Device, member: string, backend: string, project: string, engine: string, session: string) {
+    const key = this.historyRoute(d,member,backend,project,engine,session);
+    const ref = this.store.get<{store:string,project:string,task:string}>('history-source',key);
+    if (!ref) return;
+    const owner = this.historyCreator(member,ref.store,ref.project,engine,ref.task);
+    if (!owner || !this.historyAttested(owner,member)) fail('DEVICE_SCOPE_DENIED',403);
+    return ref;
+  }
+
   // A peer turn is a task binding, never a workspace or file grant.
   private async memberTurn(d: Device, member: string | undefined, backend: string, task: string) {
     if (!member || !d.ownerPhone || !this.historyAttested(d.id,member)) return;
@@ -1520,16 +1531,27 @@ export class LocalTaskAccess {
       }
       // Match the existing history and create+adopt operations. Input
       // replies and task controls keep their separate action checks.
-      const memberPage = member && historyPage && project && engine && allowsEngineControl(d,engine)
-        && !binding.connectionId.startsWith('managed-') &&
-        this.historyGroup(d.id,engine,project)?.group.group === 'system-default';
+      const managed = binding.connectionId.startsWith('managed-');
+      const canShareHistory = (reader: Device) => member && project && engine &&
+        allowsEngineControl(reader,engine) && this.historyGroup(reader.id,engine,project)?.group.group === 'system-default' &&
+        (desktop ? reader.ownerPhone && workspaceAllowed(reader.id,backend,project,engine) : !managed);
+      const memberPage = historyPage && canShareHistory(d);
       if (params.has('handoffCount') && (!d.actions?.includes('OBSERVE') ||
           !grants.some(s => s.engineId === engine && (!project || s.projectId === project)))) fail('DEVICE_SCOPE_DENIED', 403);
+      // Read the creator's ledger for the exact session, including sealed
+      // attachments. Keep the phone's own identity on every returned page.
+      const peer = historyTranscript && desktop && member && project && engine && canShareHistory(d) &&
+        !params.has('extensionsOnly') && this.historySource(d,member,backend,project,engine,p[3]!);
+      const readStore = peer ? peer.store : backend;
+      if (peer) {
+        params.set('projectId',peer.project);
+        params.delete('hostSession');
+      }
       const memberRead = historyTranscript && !params.has('handoffCount') && member && d.ownerPhone && project && engine &&
         !params.has('extensionsOnly') && !params.has('contextOnly') && !params.has('textRef') &&
-        !binding.connectionId.startsWith('managed-') && allowsEngineControl(d,engine);
+        (!managed || !!peer) && allowsEngineControl(d,engine);
       if (memberPage || memberRead) params.set('memberHistory','1');
-      if (historyTranscript && crossSession(backend,project,engine,p[3])) params.set('hostSession','1');
+      if (!peer && historyTranscript && crossSession(backend,project,engine,p[3])) params.set('hostSession','1');
       const route = historyTranscript ? '/history/sessions/' + p[3] : '/history';
       const onlineHandoff = params.get('handoffOnline') === '1';
       params.delete('handoffOnline');
@@ -1542,16 +1564,21 @@ export class LocalTaskAccess {
         if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT',409);
         return {status:200,body:structuredClone(cached.page)};
       }
-      const out = this.ok(await this.source(backend, 'GET', route + (suffix ? '?' + suffix : '')));
+      const out = this.ok(await this.source(readStore, 'GET', route + (suffix ? '?' + suffix : '')));
       if (historyTranscript && (out.schemaVersion !== 'worker-vendor-transcript/1'
           || out.sessionId !== p[3] || out.engine !== engine)) {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
-      if (project !== null && (out.projectId !== project || !historyTranscript
+      if (project !== null && (out.projectId !== (peer ? peer.project : project) || !historyTranscript
           && (out.schemaVersion !== 'worker-local-history/2' || out.engineId !== engine))) {
         fail('LOCAL_BINDING_MISMATCH', 409);
       }
-      if ((await this.auth.authenticate(token)).revision !== d.revision) fail('GRANT_REVISION_CONFLICT', 409);
+      const current = await this.auth.authenticate(token);
+      if (current.id !== d.id || current.revision !== d.revision) fail('GRANT_REVISION_CONFLICT',409);
+      if (member && (memberPage || peer) && (!this.historyAttested(current.id,member) || !canShareHistory(current))) {
+        fail('DEVICE_SCOPE_DENIED',403);
+      }
+      if (peer) out.projectId = project;
       if (historyTranscript && params.has('imageVariant')) {
         // Older hosts may ignore the new option and return part of an original.
         const image = out.image;
@@ -1570,7 +1597,8 @@ export class LocalTaskAccess {
         if (params.has('handoffFormat') && page.format !== params.get('handoffFormat')) fail('LOCAL_SOURCE_UPGRADE_REQUIRED',409);
         let origin: string | undefined;
         if (onlineHandoff && !index) {
-          try { origin = this.handoffLink!.handoffOrigin(binding.connectionId, backend, engine!, p[3]!); }
+          const source = peer ? await this.connectionForStore(readStore) : binding;
+          try { origin = this.handoffLink!.handoffOrigin(source.connectionId, readStore, engine!, p[3]!); }
           catch { fail('LINK_QUERY_UNAVAILABLE',409); }
         }
         if ((!index && (typeof page.preview !== 'string' || Buffer.byteLength(page.preview) > 16384)) ||
@@ -1636,7 +1664,13 @@ export class LocalTaskAccess {
           const owner = this.historyCreator(member,origin.store,origin.project,engine,origin.task);
           if (!owner || !this.historyAttested(owner,member)) return false;
           const route = this.historyRoute(d,member,backend,project,engine,row.id);
-          if (this.store.get('history-route',route) !== owner) this.store.put('history-route',route,owner);
+          if (desktop) {
+            const ref = {store:origin.store,project:origin.project,task:origin.task};
+            const prior = this.store.get<typeof ref>('history-source',route);
+            if (prior?.store !== ref.store || prior.project !== ref.project || prior.task !== ref.task)
+              this.store.put('history-source',route,ref);
+          }
+          if (!managed && this.store.get('history-route',route) !== owner) this.store.put('history-route',route,owner);
           row.memberHistory = true;
           row.originDeviceLabel = this.store.get<Device>('device',owner)?.label?.trim() || '';
           delete row.taskId;
