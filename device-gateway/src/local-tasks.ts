@@ -1695,7 +1695,12 @@ export class LocalTaskAccess {
         try {
           out = this.ok(await transcript(readStore));
         } catch (error) {
-          if (!(error instanceof MissingRegistration) || process.platform !== 'darwin' ||
+          // The creator can still be registered when its working directory
+          // disappears between listing and the next delta. Only a session
+          // miss may use the same verified native read as a missing route.
+          const missing = error instanceof MissingRegistration ||
+            (error instanceof GatewayError && error.httpStatus === 404 && error.code === 'SESSION_NOT_FOUND');
+          if (!missing || process.platform !== 'darwin' ||
               process.env.DEVICE_GATEWAY_LINK_HOST !== '1' || !creator?.nativeReadable || !creator.nativeStore ||
               !project || !params.has('after') || [...params.keys()].some(k =>
                 !['engine','projectId','limit','after','wait','liveSeq','turnStatus','display','memberHistory'].includes(k)))

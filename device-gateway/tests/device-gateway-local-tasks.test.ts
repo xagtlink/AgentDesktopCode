@@ -3389,6 +3389,37 @@ async function macSharedSession(engine:string, shortcut=false) {
 }
 
 it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
+  'reads a peer %s delta when its registered workspace disappears after listing',async(engine)=>{
+  const {renameSync}=await import('node:fs');
+  const {call,first,query,sid,marker,cwd,trace,transport}=await macSharedSession(engine);
+  const path=first+'/history/sessions/'+sid;
+  expect(await call(first+'/history',query+'&limit=20')).toMatchObject({items:[{id:sid,memberHistory:true}]});
+  expect(JSON.stringify(await call(path,query))).toContain(marker);
+  // A denied read, unrelated 404 or changed binding must not try the reader's store.
+  const raw=transport.raw.bind(transport);
+  for (const [status,code] of [[403,'SESSION_NOT_FOUND'],[404,'NOT_FOUND'],[409,'LOCAL_SOURCE_IDENTITY_CHANGED']] as const) {
+    const reads:string[]=[];
+    const spy=vi.spyOn(transport,'raw').mockImplementation(async (...args)=>{
+      if (!args[2].startsWith('/history/sessions/')) return raw(...args);
+      reads.push(args[0]);
+      return {status,data:{code}};
+    });
+    await expect(call(path,query+'&after=0')).rejects.toMatchObject({code,httpStatus:status});
+    expect(reads).toEqual(['link-1']);
+    spy.mockRestore();
+  }
+  // The creator is still registered. The reader has not refreshed its list.
+  renameSync(cwd,cwd+'-moved');
+  const delta=await call(path,query+'&limit=20&after=0');
+  expect(delta).toMatchObject({sessionId:sid,continuationUnavailable:'WORKSPACE_UNAVAILABLE'});
+  expect(JSON.stringify(delta)).toContain(marker);
+  expect(delta).not.toHaveProperty('nativeStore');
+  expect(existsSync(trace)).toBe(false);
+  renameSync(cwd+'-moved',cwd);
+  expect(await call(path,query+'&after=0')).not.toHaveProperty('continuationUnavailable');
+},15000);
+
+it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
   'keeps %s history after shortcut removal and reads a missing directory as an archive',async(engine)=>{
   const {renameSync,readFileSync}=await import('node:fs');
   const {call,first,second,query,sid,marker,cwd,trace,access,reader,sessions}=await macSharedSession(engine,true);
