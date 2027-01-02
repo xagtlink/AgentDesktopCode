@@ -63,7 +63,8 @@ import {
 } from './protocol';
 import { ref as clientRef, VERSION as CLIENT_ACCESS_VERSION } from './client-wire';
 import type { ConnectionRowLite, RawResult } from './local-transport';
-import { LocalTransportError } from './local-transport';
+import { LocalTransportError, type ProjectTicket } from './local-transport';
+import { ProjectPageBatch, type ProjectRead } from './project-pages.js';
 import type { GatewayAuth, GatewayStoreView } from './context';
 
 type Json = Record<string, unknown>;
@@ -116,6 +117,7 @@ export interface LocalTransportLike {
     deadlineMillis?: number,
   ): Promise<RawResult>;
   identity(connectionId: string, deadlineMillis?: number): Promise<string>;
+  projectIdentity?(connectionId: string, deadlineMillis?: number): Promise<{storeId:string; grant?:ProjectTicket}>;
 }
 
 export interface LocalResult {
@@ -335,7 +337,8 @@ export class LocalTaskAccess {
    * candidate cannot mask a reachable match, and a matchless request reports
    * the first probe failure (or IDENTITY_CHANGED when every probe succeeded).
    */
-  private async connectionForStore(expectedStore: string, deadlineMillis?: number): Promise<ConnectionRowLite> {
+  private async connectionForStore(expectedStore: string, deadlineMillis?: number,
+      probe?: (id:string) => Promise<string>): Promise<ConnectionRowLite> {
     const rows = this.transport.workerLocalRows();
     if (rows.length === 0) fail('LOCAL_SOURCE_UNAVAILABLE', 503);
     const cached = this.connectionCache.get(expectedStore);
@@ -345,7 +348,7 @@ export class LocalTaskAccess {
     for (const row of ordered) {
       let store: string;
       try {
-        store = await this.transport.identity(row.connectionId, deadlineMillis);
+        store = probe ? await probe(row.connectionId) : await this.transport.identity(row.connectionId, deadlineMillis);
       } catch (error) {
         firstFailure ??= error;
         continue;
@@ -1122,6 +1125,7 @@ export class LocalTaskAccess {
   // regular dispatcher for access checks, history projection and cursors.
   private async firstPages(token: string, device: Device, query: string | null, principal?: string): Promise<LocalResult> {
     if (!query || query.length > 6144) fail('INVALID_REQUEST', 400);
+    const revision = device.revision;
     const params = new URLSearchParams(query);
     const sources = params.getAll('s');
     const packed = params.get('pack') === 'deflate';
@@ -1146,27 +1150,46 @@ export class LocalTaskAccess {
       if (project) args.set('projectId',project);
       if (term !== null) args.set('q', term);
       const questions = parts.length === 1;
-      return { source, path: ROOT + '/' + backend + (questions ? '/history/questions' : '/history'),
+      return { source, backend, engine, project, path: ROOT + '/' + backend + (questions ? '/history/questions' : '/history'),
         query: questions ? null : args.toString() };
     });
     const items: Json[] = [];
-    let next = 0;
-    const run = async () => {
-      while (next < requests.length) {
-        const i = next++;
-        const request = requests[i]!;
-        try {
-          const page = await this.remote(token, 'GET', request.path, null, null, request.query, principal);
-          items[i] = { source: request.source, status: page.status, page: page.body };
-        } catch (error) {
-          if (!(error instanceof GatewayError)) throw error;
-          items[i] = { source: request.source, status: error.httpStatus, code: error.code };
-        }
+    const fetchPage = async (i:number, batch?:ProjectRead) => {
+      const request = requests[i]!;
+      try {
+        const page = await this.remote(token, 'GET', request.path, null, null, request.query, principal, false, batch);
+        items[i] = { source: request.source, status: page.status, page: page.body };
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw error;
+        items[i] = { source: request.source, status: error.httpStatus, code: error.code };
       }
     };
-    await Promise.all(Array.from({length: Math.min(4, requests.length)}, run));
+    const ready = new Map<number,ProjectRead>();
+    const single = new Map<number,ProjectRead>();
+    if (process.platform === 'darwin' && process.env.DEVICE_GATEWAY_LINK_HOST === '1' &&
+        this.transport.projectIdentity && device.actions?.includes('LAUNCH')) {
+      const eligible = requests.map((request,i) => ({...request,i})).filter(({backend,engine,project}) =>
+        project && (engine === 'codex' || engine === 'claude') && permitsLaunch(device,backend,project,engine));
+      if (eligible.length > 1) {
+        const batch = new ProjectPageBatch(this.transport);
+        await readCatalogRows(eligible, async ({backend,engine,project,i}) => {
+          const row = await this.connectionForStore(backend,undefined,batch.probe);
+          const read = batch.project(row,backend,engine!,project!);
+          if (read) ready.set(i,read);
+          else single.set(i,{binding:row, load:(_params,fallback) => fallback()});
+        });
+      }
+    }
+    // Only ticketed reads join the same dispatch turn. Legacy paths keep
+    // their four-request bound. Every source still runs the normal ACLs.
+    const queue = requests.keys();
+    const run = async () => {
+      for (const i of queue) if (!ready.has(i)) await fetchPage(i,single.get(i));
+    };
+    await Promise.all([...Array.from(ready, ([i,read]) => fetchPage(i,read)),
+      ...Array.from({length:Math.min(4,requests.length-ready.size)},run)]);
     const current = await this.auth.authenticate(token);
-    if (current.id !== device.id || current.revision !== device.revision) fail('GRANT_REVISION_CONFLICT',409);
+    if (current.id !== device.id || current.revision !== revision) fail('GRANT_REVISION_CONFLICT',409);
     // Leave room for the envelope. Never truncate a source or move its cursor.
     let budget = 244_000;
     for (const item of items) {
@@ -1248,6 +1271,7 @@ export class LocalTaskAccess {
     query: string | null,
     principal?: string,
     localExport = false,
+    projectRead?: ProjectRead,
   ): Promise<LocalResult> {
     const d = await this.auth.authenticate(token);
     const member = principal && this.historyAttested(d.id,principal) &&
@@ -1470,7 +1494,7 @@ export class LocalTaskAccess {
           }
         }
       }
-      const binding = await this.connectionForStore(backend);
+      const binding = projectRead?.binding ?? await this.connectionForStore(backend);
       let managedProject: string | undefined;
       let windowsHostPage = false;
       if (binding.connectionId.startsWith('managed-') &&
@@ -1591,7 +1615,8 @@ export class LocalTaskAccess {
           hostReader: !project && !params.has('q') && !params.has('cursor') ? d.id : undefined,
           load: async args => {
             const suffix = args.toString();
-            const page = this.ok(await this.source(backend,'GET','/history' + (suffix ? '?' + suffix : '')));
+            const read = () => this.source(backend,'GET','/history' + (suffix ? '?' + suffix : ''));
+            const page = this.ok(projectRead ? await projectRead.load(args,read) : await read());
             if (project !== null && (page.projectId !== project || page.schemaVersion !== 'worker-local-history/2' ||
                 page.engineId !== engine)) fail('LOCAL_BINDING_MISMATCH',409);
             return page;

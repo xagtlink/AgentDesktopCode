@@ -3114,3 +3114,105 @@ it.skipIf(!existsSync(sharedBridge) && !process.env.WORKERS_ROOT).each([
   }
   await expect(read(path,queryPack)).rejects.toMatchObject({code:'LOCAL_SOURCE_IDENTITY_CHANGED'});
 },15000);
+
+const pageAdapter = resolve(sharedBridge,'../adapters/idle-history.mjs');
+it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter))(
+  'batches parked first pages by native store and projects each authorized result independently', async () => {
+  const {realpathSync} = await import('node:fs');
+  const {createWorkerPool} = await import(/* @vite-ignore */ resolve(sharedBridge,'../adapters/worker-pool.mjs'));
+  vi.stubEnv('DEVICE_GATEWAY_LINK_HOST','1');
+  const home = realpathSync(mkdtempSync(join(tmpdir(),'project-pages-')));
+  const ended:Promise<unknown>[] = [];
+  const starts:string[] = [];
+  const slots:Array<{park(force:boolean):Promise<boolean>}> = [];
+  let slices = 0;
+  const pool = await createWorkerPool({idleHistory:true,onChild(child:ChildProcess) {
+    starts.push(child.spawnargs[2]!);
+    ended.push(once(child,'close'));
+    child.on('message',(message:any) => { if (message?.channel === 'native-history/1' && message.done) slices++; });
+  }});
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    pool.close();
+    await Promise.all(ended);
+    rmSync(home,{recursive:true,force:true});
+  });
+  const {auth,devices,store} = harness();
+  const device = devices.get('dev1')!;
+  const rows:ConnectionRowLite[] = [];
+  const sources:string[] = [], owners = new Map<string,string>();
+  device.launchScopes = [];
+  for (let i=0; i<5; i++) {
+    const state = join(home,'workers',String(i)), projectId = 'project-'+i, project = join(home,projectId);
+    const root = join(home, i < 2 ? 'one' : 'two'), token = randomUUID();
+    for (const dir of [state,project,join(root,'sessions')]) mkdirSync(dir,{recursive:true});
+    for (let n=0; n<23; n++) {
+      const id = randomUUID();
+      owners.set(id,projectId);
+      writeFileSync(join(root,'sessions','rollout-'+id+'.jsonl'),[
+        {type:'session_meta',payload:{cwd:project}},
+        {payload:{type:'message',role:'user',content:[{type:'input_text',text:projectId+' sample '+n}]}},
+        {payload:{type:'message',role:'assistant',content:[{type:'output_text',text:id}]}}
+      ].map(v=>JSON.stringify(v)).join('\n'));
+    }
+    slots.push(await pool.add({script:sharedBridge,cwd:home,state,engine:'codex',project,
+      args:['serve','--engine','codex','--state',state,'--project',project,'--project-id',projectId,'--executable',process.execPath],
+      env:{HOME:home,PATH:home,CODEX_HOME:root,WORKER_LOCAL_TOKEN:token}}));
+    const {storeId} = await (await fetch(pool.url+'/local/v1/identity',{headers:{authorization:'Bearer '+token}})).json() as {storeId:string};
+    rows.push({connectionId:'link-'+i,kind:'worker-local',baseUrl:pool.url,tokenRef:token});
+    sources.push([storeId,'codex',projectId].join(','));
+    if (i!==4) device.launchScopes.push({engineId:'codex',projectId,backendStoreId:storeId});
+  }
+  const sent:any[] = [];
+  let mode = 'normal';
+  const transport = new LocalTransport({listConnections:()=>rows,getConnection:id=>rows.find(row=>row.connectionId===id)},
+    ref=>ref, async (url,init) => {
+      if (String(url).endsWith('/local/v1/history-pages')) {
+        sent.push(JSON.parse(String(init!.body)));
+        if (mode==='unavailable') return Response.json({}, {status:503});
+        const response = await fetch(url,init);
+        if (mode==='revoked') device.revision++;
+        return response;
+      }
+      return fetch(url,init);
+    });
+  const raw = vi.spyOn(transport,'raw');
+  const access = new LocalTaskAccess(auth,transport,store);
+  const read = async (term='') => {
+    const params = new URLSearchParams({pack:'deflate'});
+    for (const source of sources) params.append('s',source);
+    if (term) params.set('q',term);
+    const {body} = await remote(access,'GET',ROOT+'/history-pages',null,null,params.toString());
+    const wire = body as any;
+    return wire.schemaVersion==='history-deflate/1' ? JSON.parse(inflateRawSync(Buffer.from(wire.data,'base64')).toString()) : wire;
+  };
+  starts.length=0;
+  const first = await read();
+  expect(first.items.map((r:any)=>r.status)).toEqual([200,200,200,200,403]);
+  expect(sent).toHaveLength(2);
+  expect(new Set(sent.map(row=>row.nativeStore)).size).toBe(2);
+  expect(sent.every(row=>row.items.length===2)).toBe(true);
+  expect(raw.mock.calls.filter(c=>c[2].startsWith('/history?'))).toHaveLength(0);
+  expect(starts).toEqual(['history-reader','history-reader']);
+  expect(slices).toBeLessThanOrEqual(5);
+  for (const row of rows) expect(JSON.stringify(sent)).not.toContain(row.tokenRef);
+  expect(JSON.stringify(first)).not.toMatch(/ticket|historyBatch|nativeStore/);
+  expect(first.items.map((r:any)=>r.source)).toEqual(sources);
+  for (const {page} of first.items.slice(0,4)) {
+    expect(page.items).toHaveLength(20);
+    expect(page.items.every((item:any)=>owners.get(item.id)===page.projectId)).toBe(true);
+    expect(page.pages[0].cursor).toBeTruthy();
+  }
+  expect(await read()).toEqual(first);
+  expect(sent).toHaveLength(2);
+  const hits = await read('project-1');
+  expect(hits.items.slice(0,4).map((r:any)=>r.page.items.length)).toEqual([0,20,0,0]);
+  expect(sent).toHaveLength(4);
+  mode = 'unavailable';
+  const fallback = await read('sample');
+  expect(fallback.items.slice(0,4).map((r:any)=>r.page.items)).toEqual(first.items.slice(0,4).map((r:any)=>r.page.items));
+  expect(raw.mock.calls.filter(c=>c[2].startsWith('/history?'))).toHaveLength(4);
+  await Promise.all(slots.map(slot=>slot.park(true)));
+  mode = 'revoked';
+  expect(await codeOf(read('sample 1'))).toEqual({code:'GRANT_REVISION_CONFLICT',status:409});
+},30000);
