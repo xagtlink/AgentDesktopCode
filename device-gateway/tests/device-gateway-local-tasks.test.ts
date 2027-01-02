@@ -3216,3 +3216,211 @@ it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter))(
   mode = 'revoked';
   expect(await codeOf(read('sample 1'))).toEqual({code:'GRANT_REVISION_CONFLICT',status:409});
 },30000);
+
+describe.skipIf(process.platform !== 'darwin')('Mac owner session inputs', () => {
+  function peerFixture() {
+    vi.stubEnv('DEVICE_GATEWAY_LINK_HOST','1');
+    onTestFinished(()=>{vi.unstubAllEnvs();});
+    const {access,devices,store}=harness();
+    const reader=devices.get('dev1')!;
+    reader.ownerPhone=true;
+    reader.resources=[];
+    reader.launchScopes=[{backendStoreId:'different',engineId:'codex',projectId:'other'}];
+    const owner={...makeDevice(),id:'dev2',ownerPhone:true};
+    owner.launchScopes=[{backendStoreId:STORE,engineId:'codex',projectId:'p1'}];
+    devices.set(owner.id,owner);
+    for (const phone of [reader,owner]) access.attestHistory(phone.id,'member');
+    const task='native-t1';
+    store.put('local-launch','turn',{backendStoreId:STORE,projectId:'p1',engineId:'codex',
+      deviceId:owner.id,taskId:task,operation:'LAUNCH',state:'OBSERVED',wire:{sharedSession:true}});
+    const card=inputBody({inputRequestId:'card',title:'Proceed?',method:'item/requestApproval',
+      options:['allow','deny'],state:'PENDING',answer:'private'});
+    const facts=fx.tasks[task]!;
+    Object.assign(facts,{engineId:'codex',sharedSession:true,memberInputs:[card]});
+    const path=ROOT+'/'+STORE+'/tasks/'+task;
+    const get=async ()=>(await access.remote(DEVICE_TOKEN,'GET',path,null,null,null,'member')).body;
+    const answer=(key:string,extra={},member='member')=>access.remote(DEVICE_TOKEN,'POST',
+      path+'/input-requests/card/responses',inputBody({response:{decision:'allow'},requestKey:key,...extra}),key,null,member);
+    return {reader,owner,card,facts,get,answer};
+  }
+
+  it('projects only current cards and sends a pinned answer once without granting the task',async()=>{
+    const {card,get,answer,reader,facts}=peerFixture();
+    facts.memberInputs=[card,{...card,inputRequestId:'old',targetCommandId:'old'},
+      {...card,inputRequestId:'bot',toolReview:{}},{...card,inputRequestId:'done',state:'RESPONDED'},
+      {...card,inputRequestId:'timeout',expiresAt:Date.now()-1},{...card,inputRequestId:'other',nativeSessionId:'other'}];
+    const page=await get();
+    expect(page).toMatchObject({memberTurn:true,memberInputs:[{inputRequestId:'card',options:['allow','deny']}]});
+    expect(JSON.stringify(page)).not.toContain('private');
+    await expect(answer('wrong',{response:{confirmed:true}})).rejects.toMatchObject({code:'INVALID_REQUEST'});
+    await expect(answer('moved',{nativeTurnId:'old'})).rejects.toMatchObject({code:'NATIVE_TARGET_CHANGED'});
+    await expect(answer('different',{},'other')).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    expect((await answer('send')).body).toMatchObject({operation:'INPUT_RESPONSE',state:'OBSERVED'});
+    card.state='RESPONDED';
+    expect((await answer('send')).body).toMatchObject({operation:'INPUT_RESPONSE'});
+    await expect(answer('duplicate')).rejects.toMatchObject({code:'NATIVE_INPUT_EXPIRED'});
+    const posts=fx.posts('/local/v1/tasks/native-t1/input-requests/card/responses');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.body).toMatchObject(inputBody({memberInput:true,response:{decision:'allow'}}));
+    expect(reader.resources).toEqual([]);
+  });
+
+  it('keeps legacy sources and unsupported turns read-only and rechecks both owners',async()=>{
+    const {reader,owner,get,answer,facts,card}=peerFixture();
+    delete facts.memberInputs;
+    expect(await get()).not.toHaveProperty('memberInputs');
+    await expect(answer('old')).rejects.toMatchObject({code:'NATIVE_INPUT_EXPIRED'});
+    facts.memberInputs=[card];
+    for (const phone of [reader,owner]) {
+      const actions=phone.actions;
+      phone.actions=['OBSERVE','LAUNCH'];
+      expect(await get()).not.toHaveProperty('memberInputs');
+      await expect(answer('denied')).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+      phone.actions=actions;
+    }
+    fx.requestHook=req=>{
+      if (req.url.includes('memberInputs')) owner.ownerPhone=false;
+    };
+    await expect(answer('revoked')).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+    expect(fx.posts('/local/v1/tasks/native-t1/input-requests/card/responses')).toHaveLength(0);
+  });
+});
+
+it.skipIf(process.platform !== 'darwin' || !existsSync(pageAdapter)).each(['claude','codex'])(
+  'resumes a peer %s session in its original directory and routes approvals and stop to the new turn',async(engine)=>{
+  const {realpathSync,readFileSync}=await import('node:fs');
+  const {createWorkerPool}=await import(/* @vite-ignore */ resolve(sharedBridge,'../adapters/worker-pool.mjs'));
+  vi.stubEnv('DEVICE_GATEWAY_LINK_HOST','1');
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'peer-turn-')));
+  const closed: Promise<unknown>[]=[];
+  const pool=await createWorkerPool({idleHistory:true,onChild(child:ChildProcess){closed.push(once(child,'close'));}});
+  onTestFinished(async()=>{
+    vi.unstubAllEnvs();
+    pool.close();
+    await Promise.all(closed);
+    rmSync(home,{recursive:true,force:true});
+  });
+  const sid=randomUUID(), marker=randomUUID(), binary=join(home,'fixture-cli');
+  const trace=join(home,'trace');
+  const init=engine==='claude' ? {type:'system',subtype:'init',session_id:sid} : {type:'thread.started',thread_id:sid};
+  writeFileSync(binary,`#!${process.execPath}
+    if (process.argv.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+    if (process.argv.includes('debug')) { console.log('{"models":[]}'); process.exit(0); }
+    require('node:fs').writeFileSync(${JSON.stringify(trace)},JSON.stringify([process.cwd(),process.argv]));
+    console.log(JSON.stringify(${JSON.stringify(init)}));
+    setInterval(()=>{},500);
+  `,{mode:0o700});
+  const {auth,devices,store}=harness();
+  const reader=devices.get('dev1')!, creator={...makeDevice(),id:'dev2'};
+  devices.set(creator.id,creator);
+  const authenticate=auth.authenticate.bind(auth);
+  auth.authenticate=token=>token==='second' ? auth.activeDevice(creator.id) : authenticate(token);
+  const rows:ConnectionRowLite[]=[];
+  const catalogs:Record<string,unknown>={};
+  const stores=[randomUUID(),randomUUID()];
+  const roots=[0,1].map(i=>join(home,'XAGT',String(i).repeat(24),'Sessions'));
+  const cwd=join(roots[1]!,'initial');
+  mkdirSync(cwd,{recursive:true});
+  const sessions=engine==='claude' ? join(home,'.claude','projects','demo') : join(home,'.codex','sessions');
+  mkdirSync(sessions,{recursive:true});
+  if (engine==='codex') writeFileSync(join(sessions,'rollout-'+sid+'.jsonl'),[
+    {type:'session_meta',payload:{id:sid,cwd}},
+    {payload:{type:'message',role:'user',content:[{type:'input_text',text:marker}]}},
+  ].map(row=>JSON.stringify(row)).join('\n'));
+  else writeFileSync(join(sessions,sid+'.jsonl'),JSON.stringify({type:'user',cwd,sessionId:sid,
+    message:{role:'user',content:marker},timestamp:new Date().toISOString()})+'\n');
+  for (const [i,phone] of [reader,creator].entries()) {
+    const storeId=stores[i]!, project=roots[i]!, projectId='workspace-'+String(i).repeat(10);
+    const state=join(home,'workers',String(i)), token=randomUUID();
+    mkdirSync(state,{recursive:true});
+    mkdirSync(project,{recursive:true});
+    const initial={taskId:'initial',engineId:engine,nativeSessionId:sid,projectId,
+      sharedSession:true,state:'SUCCEEDED',cwd,quiescent:true,createdAt:new Date(Date.now()-30000).toISOString()};
+    writeFileSync(join(state,'ledger.json'),JSON.stringify({storeId,requests:{},tasks:i ? {initial} : {}}));
+    await pool.add({script:sharedBridge,engine,project,state,cwd:home,
+      args:['serve','--engine',engine,'--state',state,'--project',project,'--project-id',projectId,
+        '--phone-default','1','--executable',binary],
+      env:{HOME:home,PATH:home,WORKER_LOCAL_TOKEN:token}});
+    rows.push({connectionId:'link-'+i,kind:'worker-local',baseUrl:pool.url,tokenRef:token});
+    phone.ownerPhone=true;
+    phone.launchScopes=[{backendStoreId:storeId,projectId,engineId:engine}];
+    phone.resources=i ? [{kind:'WORKER_LOCAL',backendStoreId:storeId,taskId:'initial'}] : [];
+    catalogs[phone.id]=[{group:'system-default',targets:[{engineId:engine,projectId}]}];
+  }
+  workspaceOwner(auth,{catalogs});
+  const transport=new LocalTransport({listConnections:()=>rows,getConnection:id=>rows.find(r=>r.connectionId===id)},ref=>ref);
+  const access=new LocalTaskAccess(auth,transport,store);
+  for (const phone of [reader,creator]) access.attestHistory(phone.id,'member');
+  store.put('local-launch','initial',{...creator.launchScopes![0],deviceId:creator.id,taskId:'initial',
+    operation:'LAUNCH',state:'OBSERVED',wire:{sharedSession:true}});
+  const first=ROOT+'/'+stores[0], second=ROOT+'/'+stores[1];
+  const query='engine='+engine+'&projectId='+reader.launchScopes![0]!.projectId;
+  const call=async(path:string,params:string|null=null,body:Record<string,unknown>|null=null,token=DEVICE_TOKEN)=>
+    (await access.remote(token,body?'POST':'GET',path,body,(body?.requestKey as string | undefined) ?? null,params,'member')).body as Record<string,unknown>;
+  expect(await call(first+'/history',query+'&limit=20')).toMatchObject({items:[{id:sid,memberHistory:true}]});
+  const transcript='/history/sessions/'+sid;
+  expect(JSON.stringify(await call(first+transcript,query))).toContain(marker);
+  const scope={engineId:engine,projectId:reader.launchScopes![0]!.projectId};
+  const {optionsRevision}=await call(first+'/task-preflights',null,scope);
+  const launch={...scope,optionsRevision,requestKey:randomUUID(),instruction:'Continue',sharedSession:true,adoptSessionId:sid};
+  const result=await call(first+'/tasks',null,launch);
+  expect(result).toMatchObject({state:'OBSERVED',taskId:expect.any(String)});
+  const task=result.taskId as string;
+  expect((await call(first+'/tasks',null,launch)).taskId).toBe(task);
+  await vi.waitFor(()=>expect(existsSync(trace)).toBe(true),{timeout:5000});
+  const [directory,args]=JSON.parse(readFileSync(trace,'utf8'));
+  expect(directory).toBe(cwd);
+  expect(args).toContain(sid);
+  const peer=async(path:string,body:Record<string,unknown>|null=null)=>call(first+'/tasks/'+task+path,null,body,'second');
+  const turn=await call(second+transcript,'engine='+engine+'&projectId='+creator.launchScopes![0]!.projectId,null,'second');
+  expect(turn.sessionTurn).toEqual({peer:true,backendStoreId:stores[0],taskId:task});
+  const raise=await transport.raw('link-0','POST','/tasks/'+task+'/input-requests',
+    {inputRequestId:'question',method:'item/requestApproval',title:'Allow?',options:['yes','no']},undefined,stores[0]);
+  expect(raise.status).toBe(200);
+  const facts=await peer('');
+  expect(facts).toMatchObject({memberTurn:true,nativeSessionId:sid,memberInputs:[{inputRequestId:'question'}]});
+  const pins={generation:facts.generation,nativeSessionId:sid,targetCommandId:facts.currentCommandId,
+    ...(facts.nativeTurnId ? {nativeTurnId:facts.nativeTurnId} : {})};
+  const respond='/input-requests/question/responses';
+  const answer={...pins,requestKey:randomUUID(),response:{decision:'yes'}};
+  expect(await peer(respond,answer)).toMatchObject({state:'OBSERVED',source:{state:'ACKNOWLEDGED',inputRequestId:'question'}});
+  expect(await peer('')).not.toHaveProperty('memberInputs');
+  await expect(peer(respond,{...answer,requestKey:randomUUID()})).rejects.toMatchObject({code:'NATIVE_INPUT_EXPIRED'});
+  expect(await peer('/requests/'+answer.requestKey)).toMatchObject({state:'OBSERVED',source:{inputRequestId:'question'}});
+  await expect(peer('/files')).rejects.toMatchObject({code:'DEVICE_SCOPE_DENIED'});
+  const next=await transport.raw('link-0','POST','/tasks/'+task+'/input-requests',
+    {inputRequestId:'text',method:'input',title:'Name?'},undefined,stores[0]);
+  expect(next.status).toBe(200);
+  const textAnswer={...pins,requestKey:randomUUID(),response:{text:'Example'}};
+  expect(await peer('/input-requests/text/responses',textAnswer)).toMatchObject({
+    state:'OBSERVED',source:{state:'ACKNOWLEDGED',inputRequestId:'text'}});
+  await transport.raw('link-0','POST','/tasks/'+task+'/input-requests',
+    {inputRequestId:'later',method:'confirm',title:'Proceed?'},undefined,stores[0]);
+  expect(await peer('')).toMatchObject({memberInputs:[{inputRequestId:'later'}]});
+  expect(await peer('/commands',{...pins,intent:'STOP',requestKey:randomUUID()})).toMatchObject({state:'OBSERVED'});
+  await vi.waitFor(async()=>expect(await peer('')).toMatchObject({state:'CANCELLED'}));
+  expect(await peer('')).not.toHaveProperty('memberInputs');
+  await expect(peer('/input-requests/later/responses',{...pins,requestKey:randomUUID(),response:{confirmed:true}}))
+    .rejects.toMatchObject({code:'NATIVE_INPUT_EXPIRED'});
+  expect(creator.resources).toHaveLength(1);
+
+  // Revoking the creator does not remove the other owner's session route.
+  creator.state='REVOKED';
+  await expect(peer('')).rejects.toMatchObject({code:'DEVICE_REVOKED'});
+  await vi.waitFor(async()=>expect(await call(first+'/tasks/'+task)).toMatchObject({quiescent:true}));
+  expect(JSON.stringify(await call(first+transcript,query))).toContain(marker);
+  writeFileSync(trace,'');
+  const resumed=await call(first+'/tasks',null,{...launch,requestKey:randomUUID(),instruction:'Next'});
+  expect(resumed).toMatchObject({state:'OBSERVED',taskId:expect.any(String)});
+  expect(resumed.taskId).not.toBe(task);
+  await vi.waitFor(()=>expect(readFileSync(trace,'utf8')).not.toBe(''),{timeout:5000});
+  const [nextCwd,nextArgs]=JSON.parse(readFileSync(trace,'utf8'));
+  expect(nextCwd).toBe(cwd);
+  expect(nextArgs).toContain(sid);
+  const fresh=await call(first+transcript,query);
+  expect(fresh.sessionTurn).toEqual({peer:false,backendStoreId:stores[0],taskId:resumed.taskId});
+  const newer=await call(first+'/tasks/'+resumed.taskId);
+  expect(await call(first+'/tasks/'+resumed.taskId+'/commands',null,{intent:'STOP',requestKey:randomUUID(),
+    generation:newer.generation,nativeSessionId:sid,targetCommandId:newer.currentCommandId,
+    ...(newer.nativeTurnId ? {nativeTurnId:newer.nativeTurnId} : {})})).toMatchObject({state:'OBSERVED'});
+},15000);
